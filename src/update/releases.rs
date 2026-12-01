@@ -13,7 +13,6 @@ use std::{
     time::Duration,
 };
 
-const ORIGIN: &str = "https://git.magicbean.dev";
 const CDN: &str = "https://git-cdn.magicbean.dev";
 /// The release mirror: the published releases' files at the forge's own paths, and `<owner>/<repo>/releases.json` (the
 /// published releases as the forge lists them, links here), served by Cloudflare with no Worker in front. Written by the
@@ -189,9 +188,11 @@ fn api(repo: &str) -> Result<String> {
         matches!(repo, "Longshot" | "LongshotLauncher"),
         "Unknown release repository."
     );
-    Ok(format!(
-        "{ORIGIN}/api/v1/repos/MagicBeanDev/{repo}/releases"
-    ))
+    let full = match repo {
+        "Longshot" => "juliotec/L-Upstream",
+        _ => "juliotec/LL-Upstream",
+    };
+    Ok(format!("https://api.github.com/repos/{full}/releases"))
 }
 
 /// The published releases from the mirror's `releases.json`, or None when it cannot be had (the caller asks the forge).
@@ -255,7 +256,7 @@ pub fn list_releases(repo: &str) -> Result<Vec<ListedRelease>> {
     let mut releases = Vec::new();
     for page in 1..=20 {
         let list: Vec<ListedRelease> =
-            serde_json::from_slice(&bytes(&format!("{base}?limit=50&page={page}"), 16 << 20)?)?;
+            serde_json::from_slice(&bytes(&format!("{base}?per_page=50&page={page}"), 16 << 20)?)?;
         let last = list.len() < 50;
         releases.extend(list.into_iter().filter(|r| !r.draft));
         if last {

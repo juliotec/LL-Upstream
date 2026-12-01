@@ -89,15 +89,13 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.ref }}
           persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: '10.0.x'
+      - name: The Rust toolchain (the launcher is Rust now; the C# build is gone)
+        run: |
+          scripts/ci-rust-toolchain.sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: The Windows setup, the portable zip and the AppImage
-        env:
-          WINE_CHECK_EXE: ${{ runner.temp }}/wine-check/LongshotLauncher.exe
         run: scripts/package.sh "${{ needs.version.outputs.tag }}" dist
-      # (the same code built to unpack itself to disk: Wine cannot load the shipped program, whose code .NET maps from the
-      # uncompressed file, "Incorrect alignment (0x8007046C)". The shipped file is not started here: RELEASING.md)
+      # (the Rust build is a self-contained executable: Wine runs the shipped file directly, no separate copy)
       - name: The Windows program starts (--self-check, under Wine)
         env:
           TAG: ${{ needs.version.outputs.tag }}
@@ -110,7 +108,7 @@ jobs:
           wine=$(command -v wine64 || command -v wine)
           export WINEDEBUG=-all WINEPREFIX="$RUNNER_TEMP/wine"
           "$wine" wineboot --init >/dev/null 2>&1 || true
-          out=$("$wine" "$RUNNER_TEMP/wine-check/LongshotLauncher.exe" --self-check | tr -d '\r')
+          out=$("$wine" "dist/LongshotLauncher-$TAG-windows-x64.exe" --self-check | tr -d '\r')
           echo "$out"
           grep -qxF "LongshotLauncher $TAG" <<<"$out" || { echo "::error::the Windows launcher does not answer --self-check with $TAG"; exit 1; }
       # (an artifact goes to Forgejo by its public address, ROOT_URL, behind Cloudflare, whatever address the runner has: a

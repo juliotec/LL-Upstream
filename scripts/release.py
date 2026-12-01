@@ -33,7 +33,7 @@ Files and signatures:
         the signature, by the key given or a key the launcher trusts (trusted_keys); with --files, every file's SHA-256 too
     python -I scripts/release.py keygen <out folder>
         a new ECDSA P-256 key pair, release.pem (private: keep it out of every repository) and release.pub.pem, and the lines
-        for the launcher's Core/ReleaseTrust.cs and Longshot's scripts/release_keys.json
+        for the launcher's assets/keys/release_keys.json and Longshot's scripts/release_keys.json
     python -I scripts/release.py key-id <.pem>
 
 The release on Forgejo ($RELEASE_TOKEN: in CI the job's own token, forgejo.token; $GITHUB_REPOSITORY or the repository
@@ -102,8 +102,9 @@ def fail(message):
 
 
 def product_of(root=ROOT):
-    """launcher in the launcher's repository (it has Core/ReleaseTrust.cs), else longshot"""
-    return "launcher" if os.path.isfile(os.path.join(root, "Core", "ReleaseTrust.cs")) else "longshot"
+    """launcher in the launcher's repository (it has Core/ReleaseTrust.cs, or the Rust tree's assets/keys/release_keys.json), else longshot"""
+    return "launcher" if (os.path.isfile(os.path.join(root, "Core", "ReleaseTrust.cs"))
+                          or os.path.isfile(os.path.join(root, "assets", "keys", "release_keys.json"))) else "longshot"
 
 
 # ---- versions ----
@@ -496,8 +497,9 @@ def keys_from_cs(text):
 
 
 def trusted_keys(root=ROOT):
-    """The keys the launcher is built with: Core/ReleaseTrust.cs in the launcher's repository; in Longshot's,
-    scripts/release_keys.json ({"keys": ["<base64 SubjectPublicKeyInfo>"]}), which must list the same keys"""
+    """The keys the launcher is built with: Core/ReleaseTrust.cs in the launcher's C# repository, or the Rust tree's
+    assets/keys/release_keys.json; in Longshot's, scripts/release_keys.json ({"keys": ["<base64 SubjectPublicKeyInfo>"]}),
+    which must list the same keys"""
     cs = os.path.join(root, "Core", "ReleaseTrust.cs")
     if os.path.isfile(cs):
         with open(cs, encoding="utf-8") as f:
@@ -805,7 +807,7 @@ def released_as(commit, product, root=ROOT, but=None):
         except ValueError:
             fail("%s, a release of %s: %s is not base64" % (tag, commit[:8], SIG))
         if not keys:
-            fail("no key to check %s with (Core/ReleaseTrust.cs, scripts/release_keys.json)" % tag)
+            fail("no key to check %s with (assets/keys/release_keys.json, scripts/release_keys.json)" % tag)
         if not verify_sig(sums, der, keys):
             fail("%s, a release of %s: its %s is not signed by a trusted key" % (tag, commit[:8], SUMS))
         named = set(read_sums(sums.decode("utf-8", "replace")))
@@ -922,7 +924,7 @@ def main(argv=None):
     elif a.cmd == "verify":
         keys = [spki_der(k) for k in a.pub] if a.pub else trusted_keys()
         if not keys:
-            fail("no key to check with: the launcher trusts no key yet (Core/ReleaseTrust.cs, scripts/release_keys.json), and no --pub")
+            fail("no key to check with: the launcher trusts no key yet (assets/keys/release_keys.json, scripts/release_keys.json), and no --pub")
         with open(a.file, "rb") as f:
             data = f.read()
         with open(a.sig or a.file + ".sig", encoding="ascii") as f:
@@ -950,7 +952,7 @@ def main(argv=None):
             f.write(pem_of(spki))
         b64 = base64.b64encode(spki).decode()
         print("%s (private: the RELEASE_SIGNING_KEY secret, and a safe copy offline) and %s; key id %s" % (private, public, key_id(spki)))
-        print("for the launcher's Core/ReleaseTrust.cs, ReleaseKeys.BuiltIn:\n    ReleaseKey.FromSpki(\"%s\")," % b64)
+        print("for the launcher's assets/keys/release_keys.json, \"keys\":\n    \"%s\"" % b64)
         print("for Longshot's scripts/release_keys.json, \"keys\":\n    \"%s\"" % b64)
     elif a.cmd == "key-id":
         spki = spki_der(a.pem)
