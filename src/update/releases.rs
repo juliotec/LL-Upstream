@@ -13,7 +13,6 @@ use std::{
     time::Duration,
 };
 
-const ORIGIN: &str = "https://git.magicbean.dev";
 const CDN: &str = "https://git-cdn.magicbean.dev";
 const RELEASE_KEYS: &str = include_str!("../../assets/keys/release_keys.json");
 const MAX_ASSET: u64 = 16 << 30;
@@ -150,9 +149,11 @@ fn api(repo: &str) -> Result<String> {
         matches!(repo, "Longshot" | "LongshotLauncher"),
         "Unknown release repository."
     );
-    Ok(format!(
-        "{ORIGIN}/api/v1/repos/MagicBeanDev/{repo}/releases"
-    ))
+    let full = match repo {
+        "Longshot" => "juliotec/L-Upstream",
+        _ => "juliotec/LL-Upstream",
+    };
+    Ok(format!("https://api.github.com/repos/{full}/releases"))
 }
 
 pub fn list_releases(repo: &str) -> Result<Vec<ListedRelease>> {
@@ -160,7 +161,7 @@ pub fn list_releases(repo: &str) -> Result<Vec<ListedRelease>> {
     let mut releases = Vec::new();
     for page in 1..=20 {
         let list: Vec<ListedRelease> =
-            serde_json::from_slice(&bytes(&format!("{base}?limit=50&page={page}"), 16 << 20)?)?;
+            serde_json::from_slice(&bytes(&format!("{base}?per_page=50&page={page}"), 16 << 20)?)?;
         let last = list.len() < 50;
         releases.extend(list.into_iter().filter(|r| !r.draft));
         if last {
