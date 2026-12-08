@@ -213,7 +213,8 @@ fn finish(ui: &MainWindow, state: &SharedWork, home_dir: &Path, result: Result<P
     match result {
         Ok(Progress::ModTrust(request, grant)) => {
             if let Err(error) = super::mod_review::ready(ui, home_dir, state, request, grant) {
-                ui.set_notice(format!("{error:#}").into());
+                let language = ui.global::<crate::Locale>().get_language();
+                ui.set_notice(crate::mods::trust::say(&error, &language).into());
             }
         }
         Ok(Progress::Review(s)) => {
@@ -249,7 +250,9 @@ fn finish(ui: &MainWindow, state: &SharedWork, home_dir: &Path, result: Result<P
                 Ok(needed) => g.set_mod_review_needed(needed),
                 Err(error) => {
                     g.set_mod_review_needed(false);
-                    ui.set_notice(format!("Could not check mod permissions. {error:#}").into());
+                    let language = ui.global::<crate::Locale>().get_language();
+                    let said = crate::mods::trust::say(&error, &language);
+                    ui.set_notice(format!("Could not check mod permissions. {said}").into());
                 }
             }
             state.guard().prepared = Some(*p);

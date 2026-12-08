@@ -2357,8 +2357,6 @@
   "Loading more…": "正在載入更多…",
   "Loading…": "正在載入…",
   "With keys or a controller, Ctrl+Space or Y grabs a mod, then Up and Down move it.": "使用鍵盤或手把時，按 Ctrl+空白鍵或 Y 抓取模組，再按上、下鍵移動它。",
-  "Off until you accept its warning.": "在你接受其警告之前保持關閉。",
-  "Waiting for a rebuild: Update on the home page applies it.": "等待重新建置：在首頁點選「更新」即可套用。",
   "Added from a file": "從檔案新增",
   "GameBanana lists more than one file for this mod: choose the one to install in Add mods.": "GameBanana 上此模組有多個檔案：請在「新增模組」中選擇要安裝的檔案。",
   "Choose a folder for the portable launcher": "為可攜版啟動器選擇資料夾",
@@ -2419,5 +2417,13 @@
   "Uninstall will remove these files and folders. Your builds, profiles and save backups will be kept.": "解除安裝將移除這些檔案和資料夾。您的建置、設定檔和存檔備份將予以保留。",
   "This removes this portable launcher and the shortcuts and Steam tile it made. The Longshot folder beside it, with your builds and saves, stays where it is.": "這會移除這個可攜版啟動器，以及它建立的捷徑和 Steam 磚。旁邊的 Longshot 資料夾（包含你的建置和存檔）會原樣保留。",
   "This removes the launcher, its Start menu shortcut, the Longshot shortcuts and Steam tile it made, and its entry in Apps & features. Your builds (the game folders) and your saves stay where they are.": "這會移除啟動器、它的「開始」功能表捷徑、它建立的 Longshot 捷徑和 Steam 磚，以及「應用程式與功能」中的項目。你的建置（遊戲資料夾）和存檔會原樣保留。",
-  "This removes the launcher, its applications menu entry, and the desktop shortcut and Steam tile it made. Your builds (the game folders) and your saves stay where they are.": "這會移除啟動器、它在應用程式選單中的項目，以及它建立的桌面捷徑和 Steam 磚。你的建置（遊戲資料夾）和存檔會原樣保留。"
+  "This removes the launcher, its applications menu entry, and the desktop shortcut and Steam tile it made. Your builds (the game folders) and your saves stay where they are.": "這會移除啟動器、它在應用程式選單中的項目，以及它建立的桌面捷徑和 Steam 磚。你的建置（遊戲資料夾）和存檔會原樣保留。",
+  "It does not run until you allow it: it has full access to the running game.": "在你允許之前它不會執行：它對執行中的遊戲擁有完整存取權。",
+  "Press Play to build it into the game.": "點選「開始遊戲」即可將其編譯進遊戲。",
+  "Needs your OK": "需要你允許",
+  "Review and enable": "檢視並啟用",
+  "Allow and turn on": "允許並開啟",
+  "This mod's files could not be checked, so it was not allowed. Keep its folder, check the files in it, then open Mods again.": "無法檢查此模組的檔案，因此未予允許。請保留其資料夾，檢查其中的檔案，然後重新開啟模組頁面。",
+  "It is allowed, but could not be turned on: {0}": "已允許，但無法開啟：{0}",
+  "Code mods changed: the next Play rebuilds the game to apply your mods.": "程式碼模組已變更：下次開始遊戲時會重新編譯遊戲以套用你的模組。"
 }

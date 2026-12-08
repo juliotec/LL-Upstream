@@ -153,6 +153,8 @@ export global Mods {
     in property <string> update-version;
     // The selected mod is on, but its code waits for its warning again: its button says Allow.
     in property <bool> asks-again;
+    // The selected mod is off and asks to be allowed: its button shows the warning, whose answer turns it on.
+    in property <bool> asks-first;
     in property <bool> selected-system;
     in property <bool> selected-pinned;
     in property <[string]> selected-tags;
@@ -1322,7 +1324,7 @@ component ModActions inherits VerticalLayout {
     }
     if Mods.selected-installed && Mods.selected-switchable && !Mods.needs-import: ModButton {
         // (Enable shows a waiting warning first; a mod that is on but asks again is allowed here, not switched off)
-        label: Mods.asks-again ? Locale.t("Allow") : Mods.selected-on ? Locale.t("Disable") : Locale.t("Enable");
+        label: Mods.asks-again ? Locale.t("Allow") : Mods.selected-on ? Locale.t("Disable") : Mods.asks-first ? Locale.t("Review and enable") : Locale.t("Enable");
         command: Mods.asks-again ? "allow" : "toggle";
         primary: true;
         sidebar-action: true;

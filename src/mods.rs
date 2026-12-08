@@ -209,6 +209,8 @@ struct Review {
     /// The code mods whose warning and permissions this review showed: its confirm accepts them too, so an install
     /// asks one question (never a replacement's: its review says the game asks again).
     accepts: Vec<trust::Shown>,
+    /// The mod its confirm switches on after allowing it: one that was off when its warning was asked for.
+    switch_on: Option<String>,
     /// The mods its confirm adds, imports or removes, by id: where they came from is remembered or forgotten with it.
     ids: Vec<String>,
     /// An import's mods as it writes them: each one's slug and name (the confirm checks the profile has none again).
@@ -343,6 +345,9 @@ impl Screen {
                 .words
                 .refusal(&refused.code)
                 .unwrap_or_else(|| refused.text.clone());
+        }
+        if error.is::<trust::Unchecked>() {
+            return self.words.t(trust::Unchecked::TEXT);
         }
         format!("{error:#}")
     }

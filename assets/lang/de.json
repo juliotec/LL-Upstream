@@ -2408,8 +2408,6 @@
   "Loading more…": "Weitere werden geladen…",
   "Loading…": "Wird geladen…",
   "With keys or a controller, Ctrl+Space or Y grabs a mod, then Up and Down move it.": "Mit Tastatur oder Controller greift Strg+Leertaste oder Y einen Mod, dann verschieben ihn Auf und Ab.",
-  "Off until you accept its warning.": "Aus, bis du seine Warnung akzeptierst.",
-  "Waiting for a rebuild: Update on the home page applies it.": "Wartet auf einen neuen Build: Aktualisieren auf der Startseite wendet ihn an.",
   "Added from a file": "Aus einer Datei hinzugefügt",
   "GameBanana lists more than one file for this mod: choose the one to install in Add mods.": "GameBanana listet mehrere Dateien für diese Mod: Wähle unter Mods hinzufügen die, die du installieren möchtest.",
   "Choose a folder for the portable launcher": "Ordner für den portablen Launcher wählen",
@@ -2470,5 +2468,13 @@
   "Uninstall will remove these files and folders. Your builds, profiles and save backups will be kept.": "Deinstallation entfernt diese Dateien und Ordner. Ihre Builds, Profile und Speicherbackups werden beibehalten.",
   "This removes this portable launcher and the shortcuts and Steam tile it made. The Longshot folder beside it, with your builds and saves, stays where it is.": "Das entfernt diesen portablen Launcher und die von ihm angelegten Verknüpfungen und die Steam-Kachel. Der Longshot-Ordner daneben mit deinen Builds und Spielständen bleibt, wo er ist.",
   "This removes the launcher, its Start menu shortcut, the Longshot shortcuts and Steam tile it made, and its entry in Apps & features. Your builds (the game folders) and your saves stay where they are.": "Das entfernt den Launcher, seine Verknüpfung im Startmenü, die von ihm angelegten Longshot-Verknüpfungen und die Steam-Kachel sowie seinen Eintrag unter „Apps & Features“. Deine Builds (die Spielordner) und deine Spielstände bleiben, wo sie sind.",
-  "This removes the launcher, its applications menu entry, and the desktop shortcut and Steam tile it made. Your builds (the game folders) and your saves stay where they are.": "Das entfernt den Launcher, seinen Eintrag im Anwendungsmenü sowie die von ihm angelegte Desktop-Verknüpfung und Steam-Kachel. Deine Builds (die Spielordner) und deine Spielstände bleiben, wo sie sind."
+  "This removes the launcher, its applications menu entry, and the desktop shortcut and Steam tile it made. Your builds (the game folders) and your saves stay where they are.": "Das entfernt den Launcher, seinen Eintrag im Anwendungsmenü sowie die von ihm angelegte Desktop-Verknüpfung und Steam-Kachel. Deine Builds (die Spielordner) und deine Spielstände bleiben, wo sie sind.",
+  "It does not run until you allow it: it has full access to the running game.": "Sie läuft erst, wenn du sie erlaubst: Sie hat vollen Zugriff auf das laufende Spiel.",
+  "Press Play to build it into the game.": "Drücke auf „Spielen“, um sie ins Spiel einzubauen.",
+  "Needs your OK": "Braucht dein OK",
+  "Review and enable": "Prüfen und aktivieren",
+  "Allow and turn on": "Erlauben und einschalten",
+  "This mod's files could not be checked, so it was not allowed. Keep its folder, check the files in it, then open Mods again.": "Die Dateien dieser Mod konnten nicht geprüft werden, daher wurde sie nicht erlaubt. Behalte ihren Ordner, prüfe die Dateien darin und öffne dann Mods erneut.",
+  "It is allowed, but could not be turned on: {0}": "Sie ist erlaubt, konnte aber nicht eingeschaltet werden: {0}",
+  "Code mods changed: the next Play rebuilds the game to apply your mods.": "Code-Mods geändert: Beim nächsten Spielen wird das Spiel neu gebaut, um deine Mods anzuwenden."
 }

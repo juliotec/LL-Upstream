@@ -46,10 +46,7 @@ fn installed_lines_come_from_the_builder_documents() {
     let status = s.status(&s.rows[0]);
     assert_eq!(
         status,
-        [
-            "Off until you accept its warning.",
-            "It needs what you have not granted: hooks.unsafe.",
-        ]
+        ["It does not run until you allow it: it has full access to the running game.",]
     );
     let parts = s.installed_parts(&s.rows[0]);
     let labels: Vec<&str> = parts.iter().map(|p| p.label.as_str()).collect();
@@ -86,7 +83,7 @@ fn a_code_mod_waiting_for_a_build_says_only_what_applies_it() {
     );
     assert_eq!(
         s.status(&s.rows[0]),
-        ["Waiting for a rebuild: Update on the home page applies it."]
+        ["Press Play to build it into the game."]
     );
     let parts = s.installed_parts(&s.rows[0]);
     assert_eq!(parts[1].lines, ["Change the game's own code"]);
@@ -563,7 +560,7 @@ fn update_pins_the_reviewed_release_and_code_grants_pin_the_reviewed_hash() {
     screen.act(home, "toggle", "", None).unwrap();
     let grant = screen.review.as_ref().unwrap();
     assert!(says(grant).contains("Review this code.") && says(grant).contains("unsafe.native"));
-    assert_eq!(grant.go, "Accept");
+    assert_eq!(grant.go, "Allow");
     assert_eq!(
         grant.args,
         args(&[
@@ -835,6 +832,80 @@ fn preflight_uses_the_builders_enabled_state_and_pins_the_reviewed_content() {
         fs::read_to_string(profile.join("granted")).unwrap(),
         format!("allow\nme/code\n--yes\n--sha256\n{hash}\n--permissions\nmemory.read\n")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copied_in_code_mod_can_be_allowed_and_the_answer_turns_it_on() -> anyhow::Result<()> {
+    const CHILD: &str = "LONGSHOT_TEST_MOD_ALLOW_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // (the child sees no running game, whatever this PC runs)
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "mods::tests::a_copied_in_code_mod_can_be_allowed_and_the_answer_turns_it_on",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("LONGSHOT_TEST_PLAYER_PROCESSES", "none")
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    let hash = "dc".repeat(32);
+    // As the builder lists a manifest mod it found copied into the folder: off, no content hash.
+    let row = json!({"id":"demo","name":"Copied","on":false,"path":"mods/copied","in_profile":true,
+        "trust":{"asks":true,"unsafe":{"required":["exefs"]}},"warning":"Changes the game's code."});
+    fs::write(
+        profile.join("installed.json"),
+        json!({"ok":true,"result":{"mods":[row]}}).to_string(),
+    )?;
+    // Its `add --plan` replaces nothing, so the content is never "the same".
+    let plan = |replaces: bool| {
+        fs::write(
+            profile.join("plan.json"),
+            json!({"ok":true,"result":{"id":"demo","replaces":replaces,"same_content":false,
+                "sha256":hash}})
+            .to_string(),
+        )
+    };
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None)?;
+
+    // One it would replace with other content is still refused.
+    plan(true)?;
+    let refused = screen.act(home, "toggle", "", None).unwrap_err();
+    assert!(refused.to_string().contains("could not be checked"));
+    assert!(screen.review.is_none());
+
+    plan(false)?;
+    screen.act(home, "toggle", "", None)?;
+    assert_eq!(screen.review.as_ref().unwrap().go, "Allow and turn on");
+    assert!(!profile.join("granted").exists() && !profile.join("switch").exists());
+    screen.act(home, "confirm", "", None)?;
+    assert_eq!(
+        fs::read_to_string(profile.join("granted"))?,
+        format!("allow\ndemo\n--yes\n--sha256\n{hash}\n--permissions\nexefs\n")
+    );
+    assert_eq!(fs::read_to_string(profile.join("switch"))?, "enable");
+
+    // Already on and asking again: the answer allows it and sends no switch.
+    fs::remove_file(profile.join("switch"))?;
+    let mut again = row.clone();
+    again["on"] = json!(true);
+    fs::write(
+        profile.join("installed.json"),
+        json!({"ok":true,"result":{"mods":[again]}}).to_string(),
+    )?;
+    screen.act(home, "installed", "", None)?;
+    screen.act(home, "allow", "", None)?;
+    assert_eq!(screen.review.as_ref().unwrap().go, "Allow");
+    screen.act(home, "confirm", "", None)?;
+    assert!(!profile.join("switch").exists());
+    Ok(())
 }
 
 #[cfg(unix)]

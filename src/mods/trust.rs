@@ -9,6 +9,31 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// The builder's plan for a mod's folder is not the installed mod's. Never says to remove it: Uninstall deletes a
+/// manual mod's folder, which may be the player's only copy.
+#[derive(Debug)]
+pub(super) struct Unchecked;
+
+impl Unchecked {
+    pub(super) const TEXT: &str = "This mod's files could not be checked, so it was not allowed. Keep its folder, check the files in it, then open Mods again.";
+}
+
+impl std::fmt::Display for Unchecked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(Self::TEXT)
+    }
+}
+
+impl std::error::Error for Unchecked {}
+
+/// A permission check's failure as the window shows it, for Play and Build (the Mods page has its own words).
+pub(crate) fn say(error: &anyhow::Error, language: &str) -> String {
+    if error.is::<Unchecked>() {
+        return crate::i18n::lookup(language, Unchecked::TEXT);
+    }
+    format!("{error:#}")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Grant {
     executable: PathBuf,
@@ -82,10 +107,11 @@ impl BuilderGrant {
                 OsString::from("--plan"),
             ];
             let (plan, _) = execute(game::mod_command_for(home, exe, profile)?, &command)?;
-            ensure!(
-                plan["id"] == id && plan["same_content"] == true,
-                "The installed mod changed. Review it again."
-            );
+            // (a mod the builder found copied into the folder, off and never switched since, is not one an `add` would
+            // replace: its plan says so, with no `same_content` to give)
+            if plan["id"] != id || (plan["same_content"] != true && plan["replaces"] != false) {
+                return Err(Unchecked.into());
+            }
             field(&plan, "sha256").to_owned()
         };
         ensure!(
@@ -263,6 +289,14 @@ mod shown_tests {
             permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
             imported,
         }
+    }
+
+    #[test]
+    fn a_failed_check_is_said_in_the_window_s_language() {
+        let said = say(&Unchecked.into(), "fr");
+        assert!(said.starts_with("Les fichiers de ce mod"), "{said}");
+        assert_eq!(say(&Unchecked.into(), "en-US"), Unchecked::TEXT);
+        assert_eq!(say(&anyhow::anyhow!("Other."), "fr"), "Other.");
     }
 
     #[test]

@@ -198,11 +198,15 @@ impl Screen {
                 &[&said],
             ));
         }
-        if row["trust"]["asks"] == true {
-            lines.push(w.t("Off until you accept its warning."));
+        let asks = row["trust"]["asks"] == true;
+        if asks {
+            lines.push(
+                w.t("It does not run until you allow it: it has full access to the running game."),
+            );
         }
         let missing = names(&row["trust"]["unsafe"]["missing"]);
-        if !missing.is_empty() {
+        // (while it asks, what is not granted yet is what allowing it grants)
+        if !asks && !missing.is_empty() {
             lines.push(w.f(
                 "It needs what you have not granted: {0}.",
                 &[&missing.join(", ")],
@@ -223,7 +227,7 @@ impl Screen {
             // (code that waits for a build is said as what applies it, not as the resolver's reason)
             let waits = build["needs_build"] == true || count(&build["exefs"]["waiting"]) > 0;
             if waits {
-                lines.push(w.t("Waiting for a rebuild: Update on the home page applies it."));
+                lines.push(w.t("Press Play to build it into the game."));
             } else if let Some(off) = self.off_of(id) {
                 lines.push(w.f("It will not load: {0}", &[field(off, "text")]));
             }
@@ -571,9 +575,9 @@ impl Screen {
                 .iter()
                 .any(|m| m["on"] == true && m["build"]["needs_build"] == true)
         {
-            notes.push(w.t(
-                "Code mods changed: rebuild this version (Update on the home page) to apply them.",
-            ));
+            notes.push(
+                w.t("Code mods changed: the next Play rebuilds the game to apply your mods."),
+            );
         }
         notes.join("\n")
     }
@@ -1081,9 +1085,14 @@ impl Screen {
         m.set_selected_needs(needs.join(", ").into());
         m.set_needs_import(row["loose"] == true);
         m.set_update_version(shown_version(&self.update_of(row)).into());
+        // (an off mod that asks: its button says the warning comes first)
+        m.set_asks_first(mine.is_some_and(|r| r["on"] != true && r["trust"]["asks"] == true));
         // (a mod that is on but whose code waits for its warning again: its side card's button says Allow)
         m.set_asks_again(
-            mine.is_some_and(|r| on(r) && r["trust"]["asks"] == true && r["warning"].is_string()),
+            // (the builder's own switch: `on` counts a mod that asks as off)
+            mine.is_some_and(|r| {
+                r["on"] == true && r["trust"]["asks"] == true && r["warning"].is_string()
+            }),
         );
         let settings = mine
             .and_then(|r| r["manifest"]["settings"].as_array())
@@ -1397,6 +1406,7 @@ impl Screen {
         let badge = match self.section {
             Section::Installed if r["loose"] == true => w.t("Needs import"),
             Section::Installed if always_on(r) => w.t("Always on"),
+            Section::Installed if r["trust"]["asks"] == true => w.t("Needs your OK"),
             Section::Installed if on(r) => w.t("On"),
             Section::Installed => w.t("Off"),
             Section::Discover if r["installed"].is_string() => w.t("Installed"),

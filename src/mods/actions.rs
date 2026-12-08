@@ -83,7 +83,10 @@ impl Screen {
             );
         }
         self.overwriting = !review.overwrites.is_empty();
-        self.change(root, &review.args)?;
+        match &review.switch_on {
+            Some(id) => self.allow_and_enable(root, &review.args, id)?,
+            None => self.change(root, &review.args)?,
+        }
         self.note_origin(root, &review);
         if matches!(
             review.args.first().and_then(|arg| arg.to_str()),
@@ -193,6 +196,27 @@ impl Screen {
                 }),
                 _ => false,
             }
+    }
+
+    /// `allow`, then `enable`, and only then the page read again: a failed read must not leave an allowed mod off.
+    fn allow_and_enable(&mut self, root: &Path, allow: &[OsString], id: &str) -> Result<()> {
+        players::ensure_idle()?;
+        self.run(root, allow)?;
+        let enabled = self.run(root, &args(&["enable", id]));
+        if enabled.is_ok() {
+            self.note_switch(id, true);
+            // (its code goes into the game at the next build)
+            self.code_changed = true;
+        }
+        let read = self.reload_keeping_selection(root, Section::Installed);
+        if let Err(error) = enabled {
+            let said = self.say(&error);
+            bail!(
+                self.words
+                    .f("It is allowed, but could not be turned on: {0}", &[&said])
+            );
+        }
+        read
     }
 
     fn change(&mut self, root: &Path, command: &[OsString]) -> Result<()> {
@@ -1069,6 +1093,13 @@ impl Screen {
             .to_owned();
         let unsafe_required = names(&row["trust"]["unsafe"]["required"]);
         let shown = shown_name(row);
+        // (asked from an off mod's switch: the answer allows it and turns it on)
+        let switch_on = (row["on"] != true).then(|| field(row, "id").to_owned());
+        let go = if switch_on.is_some() {
+            w.t("Allow and turn on")
+        } else {
+            w.t("Allow")
+        };
         self.review = Some(Review {
             subject: shown.to_owned(),
             title: if row["native"] == true {
@@ -1107,7 +1138,8 @@ impl Screen {
             },
             args: command,
             keep: w.t("Keep it off"),
-            go: w.t("Accept"),
+            go,
+            switch_on,
             ..Default::default()
         });
         Ok(())
@@ -1399,7 +1431,8 @@ impl Screen {
         // (on Discover, an installed mod's switch, settings and order are the profile's own reading of it)
         let row = match self.installed_row(&row) {
             Some(own)
-                if self.section == Section::Discover && matches!(action, "toggle" | "settings") =>
+                if self.section == Section::Discover
+                    && matches!(action, "toggle" | "settings" | "allow") =>
             {
                 own.clone()
             }
