@@ -1,4 +1,8 @@
 //! Feed mapped gamepads through the same focus and activation path as the keyboard.
+#[cfg(any(windows, test))]
+mod switch_pad;
+#[cfg(any(windows, test))]
+mod switch_report;
 #[cfg(target_os = "linux")]
 pub(crate) mod udev;
 
@@ -53,55 +57,117 @@ fn key(ui: &MainWindow, key: Key) -> bool {
     matches!(result, Ok(WindowEventDispatchResult::Accepted))
 }
 
-fn direction(pad: &gilrs::Gamepad<'_>) -> Option<Press> {
-    let buttons = [
-        (Button::South, Press::Accept),
-        (Button::East, Press::Back),
-        (Button::West, Press::Version),
-        (Button::North, Press::Save),
-        (Button::LeftTrigger, Press::Previous),
-        (Button::RightTrigger, Press::Next),
-        (Button::DPadUp, Press::Up),
-        (Button::DPadDown, Press::Down),
-        (Button::DPadLeft, Press::Left),
-        (Button::DPadRight, Press::Right),
-    ];
-    if let Some((_, press)) = buttons.into_iter().find(|(b, _)| pad.is_pressed(*b)) {
+/// The launcher's navigation, in the order it has always taken it: buttons first, then sticks.
+const BUTTON_INPUTS: [(Button, Press); 10] = [
+    (Button::South, Press::Accept),
+    (Button::East, Press::Back),
+    (Button::West, Press::Version),
+    (Button::North, Press::Save),
+    (Button::LeftTrigger, Press::Previous),
+    (Button::RightTrigger, Press::Next),
+    (Button::DPadUp, Press::Up),
+    (Button::DPadDown, Press::Down),
+    (Button::DPadLeft, Press::Left),
+    (Button::DPadRight, Press::Right),
+];
+const AXIS_INPUTS: [(Axis, Press, Press); 3] = [
+    (Axis::LeftStickY, Press::Up, Press::Down),
+    (Axis::LeftStickX, Press::Right, Press::Left),
+    (Axis::RightStickY, Press::ScrollUp, Press::ScrollDown),
+];
+/// How far a stick has to be pushed before the launcher moves on it.
+const THRESHOLD: f32 = 0.6;
+
+fn press_from(
+    mut pressed: impl FnMut(Button) -> bool,
+    mut axis: impl FnMut(Axis) -> f32,
+) -> Option<Press> {
+    if let Some((_, press)) = BUTTON_INPUTS
+        .into_iter()
+        .find(|(button, _)| pressed(*button))
+    {
         return Some(press);
     }
-    for (axis, pos, neg) in [
-        (Axis::LeftStickY, Press::Up, Press::Down),
-        (Axis::LeftStickX, Press::Right, Press::Left),
-        (Axis::RightStickY, Press::ScrollUp, Press::ScrollDown),
-    ] {
-        let val = pad.value(axis);
-        if val > 0.6 {
-            return Some(pos);
+    for (input, positive, negative) in AXIS_INPUTS {
+        let value = axis(input);
+        if value > THRESHOLD {
+            return Some(positive);
         }
-        if val < -0.6 {
-            return Some(neg);
+        if value < -THRESHOLD {
+            return Some(negative);
         }
     }
     None
 }
 
+#[cfg(any(windows, test))]
+fn windows_library_input(
+    power: gilrs::PowerInfo,
+    vendor: Option<u16>,
+    product: Option<u16>,
+    read: impl FnOnce() -> Option<Press>,
+) -> Option<Press> {
+    // Windows' projection of a wired Switch report is not a usable fallback. Leave that
+    // collection out even before the first native sample and during reconnects. A wireless
+    // same-identity pad keeps the ordinary path.
+    let (native_vendor, native_product) = switch_report::NINTENDO;
+    if power == gilrs::PowerInfo::Wired
+        && vendor == Some(native_vendor)
+        && product == Some(native_product)
+    {
+        None
+    } else {
+        read()
+    }
+}
+
+#[cfg(windows)]
+fn from_library(pads: &gilrs::Gilrs) -> Option<Press> {
+    pads.gamepads().find_map(|(_, pad)| {
+        let read = || press_from(|button| pad.is_pressed(button), |axis| pad.value(axis));
+        windows_library_input(pad.power_info(), pad.vendor_id(), pad.product_id(), read)
+    })
+}
+
+#[cfg(not(windows))]
+fn from_library(pads: &gilrs::Gilrs) -> Option<Press> {
+    pads.gamepads()
+        .find_map(|(_, pad)| press_from(|button| pad.is_pressed(button), |axis| pad.value(axis)))
+}
+
 pub fn listen(ui: &MainWindow) -> Option<Timer> {
+    // A Switch-mode Nintendo Pro Controller is read from its own reports on Windows, because what
+    // Windows calls its gamepad for that pad is not one: the launcher was pressing keys at itself
+    // (issue 326). This starts first, so a controller still works if the gamepad library cannot
+    // start at all. Everywhere else the gamepad library already reads it correctly.
+    #[cfg(windows)]
+    let switch = switch_pad::Pads::start();
     // The launcher only reads buttons and sticks. gilrs' force-feedback server would send a
     // zero-strength rumble effect every 50 ms, which can jam a wired Switch Pro Controller
     // (hid-nintendo) on Linux until it is replugged.
-    let mut pads = GilrsBuilder::new()
-        .with_force_feedback(false)
-        .build()
-        .ok()?;
+    let mut pads = GilrsBuilder::new().with_force_feedback(false).build().ok();
+    if pads.is_none() {
+        crate::diagnostics::event("Gamepad library could not start");
+    }
     let timer = Timer::default();
     let weak = ui.as_weak();
     let mut held = None;
     let mut repeat = Instant::now();
     let mut last_input = None;
     timer.start(TimerMode::Repeated, Duration::from_millis(25), move || {
-        while pads.next_event().is_some() {}
+        if let Some(library) = pads.as_mut() {
+            while library.next_event().is_some() {}
+        }
         let Some(ui) = weak.upgrade() else { return };
-        let input = pads.gamepads().find_map(|(_, p)| direction(&p));
+        let now = Instant::now();
+        #[cfg(windows)]
+        let native = switch.reading();
+        #[cfg(windows)]
+        let input = native
+            .press
+            .or_else(|| pads.as_ref().and_then(from_library));
+        #[cfg(not(windows))]
+        let input = pads.as_ref().and_then(from_library);
         if !ui
             .window()
             .with_winit_window(|w| w.has_focus())
@@ -115,7 +181,6 @@ pub fn listen(ui: &MainWindow) -> Option<Timer> {
             }
             return;
         }
-        let now = Instant::now();
         if ui.get_controller_active()
             && input.is_none()
             && last_input.is_none_or(|when| now.duration_since(when) >= HINT_TIMEOUT)
@@ -129,6 +194,12 @@ pub fn listen(ui: &MainWindow) -> Option<Timer> {
             held = input;
             repeat = now + Duration::from_millis(450);
         } else {
+            // A native direction that has not had a new report since the last poll is held, but
+            // it is not a new press: do not let the repeat timer turn a stopped stream into one.
+            #[cfg(windows)]
+            if native.press.is_some() && !native.fresh {
+                return;
+            }
             if !ui.get_controller_active()
                 || now < repeat
                 || matches!(
@@ -252,6 +323,53 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             Ok(self.0.clone())
         }
+    }
+
+    #[test]
+    fn mapped_pad_accepts_a_single_poll_tap() {
+        let polls = [false, true, false, true, false].map(|down| {
+            windows_library_input(gilrs::PowerInfo::Wired, Some(0x045e), Some(0x028e), || {
+                press_from(|button| button == Button::South && down, |_| 0.0)
+            })
+        });
+        assert_eq!(
+            polls,
+            [None, Some(Press::Accept), None, Some(Press::Accept), None]
+        );
+    }
+
+    #[test]
+    fn windows_does_not_use_switch_projection_while_native_reports_are_unavailable() {
+        // Check the library boundary with no native input to mask it. The affected pad's stale or
+        // misread levels must never reach the ordinary button and axis mapper.
+        assert_eq!(
+            windows_library_input(gilrs::PowerInfo::Wired, Some(0x057e), Some(0x2009), || {
+                panic!("the projected Switch buttons and axes must not be read")
+            }),
+            None
+        );
+        assert_eq!(
+            windows_library_input(
+                gilrs::PowerInfo::Wired,
+                Some(0x057e),
+                Some(0x200a),
+                || Some(Press::Left)
+            ),
+            Some(Press::Left)
+        );
+        assert_eq!(
+            windows_library_input(gilrs::PowerInfo::Wired, None, None, || Some(Press::Right)),
+            Some(Press::Right)
+        );
+        assert_eq!(
+            windows_library_input(
+                gilrs::PowerInfo::Discharging(100),
+                Some(0x057e),
+                Some(0x2009),
+                || Some(Press::Left)
+            ),
+            Some(Press::Left)
+        );
     }
 
     #[test]
