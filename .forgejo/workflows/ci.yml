@@ -26,7 +26,7 @@ jobs:
   # which Forgejo and forge.py count as passed)
   changes:
     name: What the change needs
-    runs-on: ubuntu-latest
+    runs-on: ci
     timeout-minutes: 5
     outputs:
       code: ${{ steps.files.outputs.code || 'true' }}
@@ -58,7 +58,7 @@ jobs:
   # gitleaks on the tree (.gitleaks.toml), and the JSON files parse. Always run: they read the whole tree)
   lint:
     name: Lint (actionlint, ShellCheck, gitleaks)
-    runs-on: ubuntu-latest
+    runs-on: ci
     timeout-minutes: 10
     steps:
       - name: Check out source
@@ -104,7 +104,7 @@ jobs:
     name: Rust formatting, lint and tests
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ci
     timeout-minutes: 45
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -155,7 +155,7 @@ jobs:
     name: Release packages and stable upgrades
     needs: changes
     if: needs.changes.outputs.package == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ci
     timeout-minutes: 60
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

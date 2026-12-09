@@ -22,7 +22,7 @@ concurrency:
 jobs:
   title:
     name: Conventional Commit title
-    runs-on: ubuntu-latest
+    runs-on: ci
     timeout-minutes: 5
     steps:
       - name: Check out main's .tooling-rev
