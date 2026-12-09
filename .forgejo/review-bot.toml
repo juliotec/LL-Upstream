@@ -1,0 +1,22 @@
+# IssueBot's pull request agent (MagicBeanDev/IssueBot, issuebot/pragent/config.py) reads this from main, never from a
+# pull request's head: the rules a pull request is reviewed under can't be changed by that pull request.
+
+[review]
+notes = '''
+- CONTRIBUTING.md's rules hold for every change: no game files, saves or anything made from them in the repository.
+- Clean break: the current Longshot builder protocol only; Hookshot saves are the only import. No compatibility with
+  Hookshot 2.x builders, and Hookshot's settings, channels, versions and caches stay separate.
+- Releases: no real signing key is ever committed; the public keyring is assets/keys/release_keys.json, and Tooling
+  owns scripts/release.py (pinned by .tooling-rev). A change to the release format updates docs/releases.md here and in
+  Longshot.
+- A check a change breaks is updated in the same pull request, never weakened.
+'''
+
+# Phase-1 checks, run only on the files @fix and @rebase change (never in a review): text in, nothing built.
+[[checks]]
+name = "rustfmt"
+tool = "rustfmt"
+paths = ["*.rs"]
+exclude = ["vendor/*"]
+edition = "auto"   # (each file's nearest Cargo.toml: 2024)
+format = true
