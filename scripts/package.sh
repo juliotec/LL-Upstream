@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the launcher downloads and legacy updater aliases from an x86_64 Linux host.
-#   scripts/package.sh <tag> <out folder>
+#   scripts/package.sh <tag> <out folder> [windows|linux|both]
 # The Windows setup, the zip the updater downloads and its copy under the portable name hold the same self-contained executable.
 # Windows uses Longshot's pinned LLVM-MinGW and the x86_64-pc-windows-gnullvm Rust target.
 # LONGSHOT_LLVM_MINGW can select an existing unpacked copy. Linux needs fontconfig
@@ -9,6 +9,11 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TAG=${1:?usage: package.sh <tag> <out folder>}
 OUT=${2:?usage: package.sh <tag> <out folder>}
+PLATFORM=${3:-both}
+case "$PLATFORM" in
+    windows|linux|both) ;;
+    *) echo "unknown platform: $PLATFORM (windows, linux or both)" >&2; exit 1 ;;
+esac
 # (the same pins as Longshot's scripts/linux/deps.sh)
 APPIMAGETOOL_VERSION=1.9.1
 APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
@@ -101,6 +106,7 @@ publish() {
     fi
 }
 
+if [[ $PLATFORM == windows || $PLATFORM == both ]]; then
 publish win-x64 "$WORK/win-x64"
 cp "$WORK/win-x64/LongshotLauncher.exe" "$OUT/LongshotLauncher-$TAG-windows-x64.exe"
 cp "$OUT/LongshotLauncher-$TAG-windows-x64.exe" "$OUT/LongshotLauncher-$TAG-windows-x64-setup.exe"
@@ -118,7 +124,9 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.writestr(info, f.read())
 PYZIP
 cp "$OUT/LongshotLauncher-$TAG-windows-x64.zip" "$OUT/LongshotLauncher-$TAG-windows-x64-portable.zip"
+fi
 
+if [[ $PLATFORM == linux || $PLATFORM == both ]]; then
 publish linux-x64 "$WORK/linux-x64"
 app="$WORK/AppDir"
 mkdir -p "$app/usr/bin"
@@ -164,4 +172,5 @@ ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream --runtime-file "$r
     "$OUT/LongshotLauncher-$TAG-linux-x64.AppImage" >&2
 chmod 755 "$OUT/LongshotLauncher-$TAG-linux-x64.AppImage"
 cp -p "$OUT/LongshotLauncher-$TAG-linux-x64.AppImage" "$OUT/LongshotLauncher-$TAG-x86_64.AppImage"
+fi
 ls -l "$OUT"

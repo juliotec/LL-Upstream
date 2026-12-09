@@ -8,11 +8,12 @@
 #
 # 1. version: the version's name; a tag is checked first (scripts/release.py check-tag: its form, on main, above every
 #    release, and as high as the commits since the last stable call for). A refused tag builds nothing.
-# 2. build: LongshotLauncher-<v>-windows-x64-setup.exe (the program, which offers to install itself), LongshotLauncher-<v>-
-#    windows-x64-portable.zip (the same program and its "portable" file) and LongshotLauncher-<v>-x86_64.AppImage
-#    (scripts/package.sh, on Linux). Each program is started with --self-check before it is kept: the AppImage's by package.sh,
-#    the Windows program's under Wine (there is no Windows runner): a build of it that unpacks itself to disk, since Wine cannot
-#    load the shipped one, which .NET maps from the uncompressed file. Whether the shipped file starts is a Windows tester's.
+# 2. build-windows and build-linux, in parallel: LongshotLauncher-<v>-windows-x64-setup.exe (the program, which offers to
+#    install itself), LongshotLauncher-<v>-windows-x64-portable.zip (the same program and its "portable" file) and
+#    LongshotLauncher-<v>-x86_64.AppImage (scripts/package.sh, on Linux). Each program is started with --self-check before it
+#    is kept: the AppImage's by package.sh, the Windows program's under Wine (there is no Windows runner): a build of it that
+#    unpacks itself to disk, since Wine cannot load the shipped one, which .NET maps from the uncompressed file. Whether the
+#    shipped file starts is a Windows tester's.
 # 3. publish: SHA256SUMS over them, SHA256SUMS.sig (the release key), the notes (git-cliff, cliff.toml), then a draft
 #    release with every file, published last: until then no launcher sees it. A nightly also prunes the nightlies past the
 #    newest 5. Nothing is committed back to the repository.
@@ -78,8 +79,8 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "$tag, from $ref"
 
-  build:
-    name: The launcher, both systems
+  build-windows:
+    name: The launcher, Windows
     needs: version
     if: needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
@@ -93,8 +94,8 @@ jobs:
         run: |
           scripts/ci-rust-toolchain.sh
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - name: The Windows setup, the portable zip and the AppImage
-        run: scripts/package.sh "${{ needs.version.outputs.tag }}" dist
+      - name: The Windows setup and the portable zip
+        run: scripts/package.sh "${{ needs.version.outputs.tag }}" dist windows
       # (the Rust build is a self-contained executable: Wine runs the shipped file directly, no separate copy)
       - name: The Windows program starts (--self-check, under Wine)
         env:
@@ -118,19 +119,50 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: LongshotLauncher
+          name: LongshotLauncher-windows
           path: dist/LongshotLauncher-*
           if-no-files-found: error
       - if: steps.upload_1.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
-          name: LongshotLauncher
+          name: LongshotLauncher-windows
+          path: dist/LongshotLauncher-*
+          if-no-files-found: error
+
+  build-linux:
+    name: The launcher, Linux
+    needs: version
+    if: needs.version.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+          persist-credentials: false
+      - name: The Rust toolchain (the launcher is Rust now; the C# build is gone)
+        run: |
+          scripts/ci-rust-toolchain.sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: The AppImage
+        run: scripts/package.sh "${{ needs.version.outputs.tag }}" dist linux
+      - id: upload_1
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: LongshotLauncher-linux
+          path: dist/LongshotLauncher-*
+          if-no-files-found: error
+      - if: steps.upload_1.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LongshotLauncher-linux
           path: dist/LongshotLauncher-*
           if-no-files-found: error
 
   publish:
     name: Sign and publish
-    needs: [version, build]
+    needs: [version, build-windows, build-linux]
     if: needs.version.outputs.tag != ''
     runs-on: ubuntu-24.04  # (a short job: it starts as the builds end, never behind them; the same machine and secrets)
     timeout-minutes: 30
@@ -152,13 +184,20 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: LongshotLauncher
+          pattern: LongshotLauncher-*
           path: files
       - if: steps.download_2.outcome == 'failure'
         uses: actions/download-artifact@v4
         with:
-          name: LongshotLauncher
+          pattern: LongshotLauncher-*
           path: files
+      # (the pattern download leaves each artifact in its own folder; the steps below name the files flat, as
+      #  SHA256SUMS always has them: move the three files up and drop the folders)
+      - name: The files, flat
+        run: |
+          find files -mindepth 2 -maxdepth 2 -type f -exec mv -f {} files/ \;
+          find files -mindepth 1 -maxdepth 1 -type d -exec rmdir {} \;
+
       - name: The files
         run: |
           git fetch -q --tags origin
