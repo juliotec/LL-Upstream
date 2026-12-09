@@ -8,13 +8,17 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     sync::LazyLock,
     time::Duration,
 };
 
 const ORIGIN: &str = "https://git.magicbean.dev";
 const CDN: &str = "https://git-cdn.magicbean.dev";
+/// The release mirror: the published releases' files at the forge's own paths, and `<owner>/<repo>/releases.json` (the
+/// published releases as the forge lists them, links here), served by Cloudflare with no Worker in front. Written by the
+/// release workflow (Tooling's `release.py mirror`). Only signed checksums authorize a file, as from the forge.
+const MIRROR: &str = "https://releases.magicbean.dev";
 const RELEASE_KEYS: &str = include_str!("../../assets/keys/release_keys.json");
 const MAX_ASSET: u64 = 16 << 30;
 
@@ -105,11 +109,30 @@ fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
     }
 }
 
+/// The forge's address of a mirror file (the same path), for when the mirror does not answer with it.
+fn forge_of(url: &str) -> Option<String> {
+    url.strip_prefix(MIRROR)
+        .filter(|path| path.starts_with('/'))
+        .map(|path| format!("{ORIGIN}{path}"))
+}
+
+fn no_mirror() -> bool {
+    env::var("LONGSHOT_LAUNCHER_NO_MIRROR").as_deref() == Ok("1")
+}
+
 fn body(url: &str) -> Result<ureq::Body> {
     ensure!(
         url.starts_with("https://"),
         "A release file must use HTTPS."
     );
+    if let Some(forge) = forge_of(url) {
+        if !no_mirror()
+            && let Ok(r) = get(url)
+        {
+            return Ok(r.into_body());
+        }
+        return body(&forge);
+    }
     if let Some(path) = url.strip_prefix("https://git.magicbean.dev/") {
         if env::var("LONGSHOT_LAUNCHER_NO_CDN").as_deref() != Ok("1") {
             match get(&format!("{CDN}/{path}")) {
@@ -139,6 +162,16 @@ pub fn open(url: &str) -> Result<ureq::Body> {
 }
 
 fn bytes(url: &str, max: u64) -> Result<Vec<u8>> {
+    match bytes_once(url, max) {
+        // (the mirror answered, then failed or cut the body off: the forge has the same file)
+        Err(_) if forge_of(url).is_some() && !no_mirror() => {
+            bytes_once(&forge_of(url).unwrap_or_default(), max)
+        }
+        other => other,
+    }
+}
+
+fn bytes_once(url: &str, max: u64) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     body(url)?
         .into_reader()
@@ -161,7 +194,63 @@ fn api(repo: &str) -> Result<String> {
     ))
 }
 
+/// The published releases from the mirror's `releases.json`, or None when it cannot be had (the caller asks the forge).
+fn mirrored(repo: &str) -> Option<Vec<ListedRelease>> {
+    if no_mirror() {
+        return None;
+    }
+    api(repo).ok()?;
+    let url = format!("{MIRROR}/MagicBeanDev/{repo}/releases.json");
+    let mut buf = Vec::new();
+    get(&url)
+        .ok()?
+        .into_body()
+        .into_reader()
+        .take((16 << 20) + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    parse_mirrored(&buf)
+}
+
+fn parse_mirrored(data: &[u8]) -> Option<Vec<ListedRelease>> {
+    if data.len() > 16 << 20 {
+        return None;
+    }
+    let list: Vec<ListedRelease> = serde_json::from_slice(data).ok()?;
+    // (no published release is a mirror not yet written, never "no releases": the forge is asked)
+    let published: Vec<_> = list.into_iter().filter(|r| !r.draft).collect();
+    (!published.is_empty()).then_some(published)
+}
+
+/// Refuses a release the forge no longer publishes (pulled after a bad build, or back to a draft) that a mirror behind it
+/// still lists: its old signature is still good, so only the forge can say it is withdrawn. Asked before an install or
+/// an update, never for a check. A forge that can't be reached says nothing: the mirror's signed release is taken.
+pub fn still_published(repo: &str, tag: &str) -> Result<()> {
+    // (the forge itself, not git-cdn, which may answer from its cache for minutes, and for days while the forge is down)
+    let answer = get(&format!("{}/tags/{tag}", api(repo)?)).and_then(|r| {
+        let mut buf = Vec::new();
+        r.into_body()
+            .into_reader()
+            .take((2 << 20) + 1)
+            .read_to_end(&mut buf)?;
+        Ok(buf)
+    });
+    let withdrawn = match &answer {
+        Ok(data) => serde_json::from_slice::<ListedRelease>(data)
+            .is_ok_and(|r| r.draft || r.tag_name != tag),
+        Err(e) => matches!(
+            e.downcast_ref::<ureq::Error>(),
+            Some(ureq::Error::StatusCode(404))
+        ),
+    };
+    ensure!(!withdrawn, "Release {tag} has been withdrawn.");
+    Ok(())
+}
+
 pub fn list_releases(repo: &str) -> Result<Vec<ListedRelease>> {
+    if let Some(list) = mirrored(repo) {
+        return Ok(list);
+    }
     let base = api(repo)?;
     let mut releases = Vec::new();
     for page in 1..=20 {
@@ -275,8 +364,14 @@ pub fn signed_release(repo: &str, tag: &str) -> Result<Release> {
                 .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)),
         "Invalid release tag."
     );
-    let listed: ListedRelease =
-        serde_json::from_slice(&bytes(&format!("{}/tags/{tag}", api(repo)?), 2 << 20)?)?;
+    let found = mirrored(repo).and_then(|list| list.into_iter().find(|r| r.tag_name == tag));
+    let listed: ListedRelease = match found {
+        Some(listed) => {
+            still_published(repo, tag)?;
+            listed
+        }
+        None => serde_json::from_slice(&bytes(&format!("{}/tags/{tag}", api(repo)?), 2 << 20)?)?,
+    };
     ensure!(
         !listed.draft && listed.tag_name == tag,
         "The requested release is unavailable."
@@ -308,7 +403,14 @@ pub(super) fn open_release(listed: ListedRelease) -> Result<Release> {
             .get(name)
             .with_context(|| format!("The release is missing {name}."))?;
         ensure!(asset.size <= max, "{name} is too large.");
-        let data = bytes(&asset.url, asset.size)?;
+        let mut data = bytes(&asset.url, asset.size)?;
+        // (the mirror's body cut short after its 200: the forge's same file)
+        if data.len() as u64 != asset.size
+            && !no_mirror()
+            && let Some(forge) = forge_of(&asset.url)
+        {
+            data = bytes(&forge, asset.size)?;
+        }
         ensure!(
             data.len() as u64 == asset.size,
             "{name} has the wrong size."
@@ -331,7 +433,27 @@ pub(super) fn open_release(listed: ListedRelease) -> Result<Release> {
     })
 }
 
-pub fn download(asset: &Asset, out: &mut impl Write, progress: impl FnMut(u64)) -> Result<()> {
+pub fn download(
+    asset: &Asset,
+    out: &mut (impl Write + Seek),
+    progress: impl FnMut(u64),
+) -> Result<()> {
+    download_from(
+        asset,
+        out,
+        progress,
+        |url| Ok(body(url)?.into_reader()),
+        no_mirror(),
+    )
+}
+
+fn download_from<R: Read>(
+    asset: &Asset,
+    out: &mut (impl Write + Seek),
+    mut progress: impl FnMut(u64),
+    open: impl Fn(&str) -> Result<R>,
+    no_mirror: bool,
+) -> Result<()> {
     let sha = asset
         .sha256
         .as_deref()
@@ -340,13 +462,36 @@ pub fn download(asset: &Asset, out: &mut impl Write, progress: impl FnMut(u64)) 
         asset.size <= MAX_ASSET && sha.len() == 64 && lower_hex(sha),
         "Invalid release file size or digest."
     );
-    copy_checked(
-        body(&asset.url)?.into_reader(),
-        out,
-        asset.size,
-        sha,
-        progress,
-    )
+    let first =
+        open(&asset.url).and_then(|from| copy_checked(from, out, asset.size, sha, &mut progress));
+    match first {
+        // (the mirror answered, then stalled, cut the file off or sent other bytes: the same path on the forge, over what
+        // was written. Not after a write failed or was cancelled: that is the caller's, not the mirror's)
+        Err(e) if e.downcast_ref::<OutputFailed>().is_none() && !no_mirror => {
+            let Some(forge) = forge_of(&asset.url) else {
+                return Err(e);
+            };
+            out.seek(SeekFrom::Start(0))?;
+            copy_checked(open(&forge)?, out, asset.size, sha, &mut progress)
+        }
+        other => other,
+    }
+}
+
+/// A write to the caller's output failed (or was cancelled): never a reason to fetch the file again.
+#[derive(Debug)]
+struct OutputFailed(std::io::Error);
+
+impl std::fmt::Display for OutputFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for OutputFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
 }
 
 fn copy_checked(
@@ -354,7 +499,7 @@ fn copy_checked(
     out: &mut impl Write,
     size: u64,
     sha: &str,
-    mut progress: impl FnMut(u64),
+    progress: &mut impl FnMut(u64),
 ) -> Result<()> {
     let mut hash = Sha256::new();
     let mut written = 0u64;
@@ -370,7 +515,7 @@ fn copy_checked(
             "The download exceeds the release's file size."
         );
         hash.update(&buf[..n]);
-        out.write_all(&buf[..n])?;
+        out.write_all(&buf[..n]).map_err(OutputFailed)?;
         progress(written);
     }
     ensure!(
@@ -385,14 +530,109 @@ pub fn verified_bytes(asset: &Asset, max: u64) -> Result<Vec<u8>> {
         asset.size <= max,
         "Release metadata exceeds its size limit."
     );
-    let mut data = Vec::new();
+    let mut data = std::io::Cursor::new(Vec::new());
     download(asset, &mut data, |_| {})?;
-    Ok(data)
+    Ok(data.into_inner())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mirror_file_falls_back_to_the_forge_s_same_path() {
+        assert_eq!(
+            forge_of("https://releases.magicbean.dev/MagicBeanDev/Longshot/releases/download/v4.1.0/SHA256SUMS").as_deref(),
+            Some("https://git.magicbean.dev/MagicBeanDev/Longshot/releases/download/v4.1.0/SHA256SUMS")
+        );
+        assert_eq!(
+            forge_of("https://releases.magicbean.dev.evil.example/x"),
+            None
+        );
+        assert_eq!(
+            forge_of("https://git.magicbean.dev/MagicBeanDev/Longshot/releases"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_mirror_download_cut_off_is_taken_again_from_the_forge() {
+        use std::{cell::RefCell, io::Cursor};
+        let file = b"the whole builder".to_vec();
+        let asset = Asset {
+            url: format!("{MIRROR}/MagicBeanDev/Longshot/releases/download/v4.1.0/b"),
+            size: file.len() as u64,
+            sha256: Some(format!("{:x}", Sha256::digest(&file))),
+        };
+        let asked = RefCell::new(Vec::new());
+        let open = |url: &str| -> Result<Cursor<Vec<u8>>> {
+            asked.borrow_mut().push(url.to_owned());
+            // (the mirror's body stops halfway, after a 200)
+            Ok(Cursor::new(if url.starts_with(MIRROR) {
+                file[..6].to_vec()
+            } else {
+                file.clone()
+            }))
+        };
+        let mut out = Cursor::new(Vec::new());
+        download_from(&asset, &mut out, |_| {}, open, false).unwrap();
+        assert_eq!(out.into_inner(), file);
+        assert_eq!(
+            *asked.borrow(),
+            [
+                asset.url.clone(),
+                "https://git.magicbean.dev/MagicBeanDev/Longshot/releases/download/v4.1.0/b".into()
+            ]
+        );
+
+        // (a write that fails, such as a cancelled install, is not fetched again)
+        struct Refuse;
+        impl Write for Refuse {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("cancelled"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Seek for Refuse {
+            fn seek(&mut self, _: SeekFrom) -> std::io::Result<u64> {
+                Ok(0)
+            }
+        }
+        asked.borrow_mut().clear();
+        assert!(download_from(&asset, &mut Refuse, |_| {}, open, false).is_err());
+        assert_eq!(asked.borrow().len(), 1);
+
+        // (with the mirror turned off, nothing is fetched again either)
+        asked.borrow_mut().clear();
+        assert!(download_from(&asset, &mut Cursor::new(Vec::new()), |_| {}, open, true).is_err());
+        assert_eq!(asked.borrow().len(), 1);
+    }
+
+    #[test]
+    fn the_mirrored_list_reads_as_the_forge_s() {
+        let json = br#"[{"tag_name":"nightly-5-0123abcd","name":"x","draft":false,"prerelease":true,"body":"notes",
+            "published_at":"","assets":[{"name":"SHA256SUMS","size":3,"browser_download_url":
+            "https://releases.magicbean.dev/MagicBeanDev/Longshot/releases/download/nightly-5-0123abcd/SHA256SUMS"}]},
+            {"tag_name":"v1.0.0","draft":true,"prerelease":false}]"#;
+        let list = parse_mirrored(json).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            (
+                list[0].tag_name.as_str(),
+                list[0].prerelease,
+                list[0].body.as_str()
+            ),
+            ("nightly-5-0123abcd", true, "notes")
+        );
+        assert_eq!(list[0].assets[0].size, 3);
+        assert!(parse_mirrored(b"[]").is_none());
+        assert!(
+            parse_mirrored(br#"[{"tag_name":"v1.0.0","draft":true,"prerelease":false}]"#).is_none()
+        );
+        assert!(parse_mirrored(b"<html>").is_none());
+    }
     const SUMS: &[u8] = include_bytes!("../../tests/fixtures/release/SHA256SUMS");
     const SIG: &[u8] = include_bytes!("../../tests/fixtures/release/SHA256SUMS.sig");
 
@@ -405,8 +645,24 @@ mod tests {
         let keys = &[test];
         let list = signed_sums(SUMS, SIG, keys).unwrap();
         let hash = &list["LongshotLauncher-v1.0.0-x86_64.AppImage"];
-        copy_checked(&b"not a launcher\n"[..], &mut Vec::new(), 15, hash, |_| {}).unwrap();
-        assert!(copy_checked(&b"not a launcher!"[..], &mut Vec::new(), 15, hash, |_| {}).is_err());
+        copy_checked(
+            &b"not a launcher\n"[..],
+            &mut Vec::new(),
+            15,
+            hash,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(
+            copy_checked(
+                &b"not a launcher!"[..],
+                &mut Vec::new(),
+                15,
+                hash,
+                &mut |_| {}
+            )
+            .is_err()
+        );
         assert!(signed_sums(&SUMS[1..], SIG, keys).is_err());
         let trusted = production_keys().unwrap();
         for (tag, manifest, signature) in [

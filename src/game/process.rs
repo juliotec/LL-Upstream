@@ -122,7 +122,10 @@ impl Context {
                 .any(|prefix| key_text.starts_with(prefix));
             let retained = matches!(
                 key_text.as_str(),
-                "LONGSHOT_SHADER_STORE" | "LONGSHOT_LAUNCHER_TRUST" | "LONGSHOT_LAUNCHER_NO_CDN"
+                "LONGSHOT_SHADER_STORE"
+                    | "LONGSHOT_LAUNCHER_TRUST"
+                    | "LONGSHOT_LAUNCHER_NO_CDN"
+                    | "LONGSHOT_LAUNCHER_NO_MIRROR"
             );
             let linux_game_switch = play
                 && cfg!(unix)
@@ -757,6 +760,12 @@ pub(super) struct CancelWriter<'a, W> {
     pub file: &'a mut W,
     pub cancel: &'a Cancel,
 }
+impl<W: io::Seek> io::Seek for CancelWriter<'_, W> {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
 impl<W: io::Write> io::Write for CancelWriter<'_, W> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.cancel.check().map_err(io::Error::other)?;

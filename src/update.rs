@@ -400,6 +400,8 @@ fn rollback(current: &Path) -> Result<()> {
 }
 
 fn apply(offer: &Offer, progress: impl FnMut(u64)) -> Result<PathBuf> {
+    // (a mirror behind the forge may still offer a withdrawn release: the forge has the last word before installing)
+    releases::still_published("LongshotLauncher", &offer.tag)?;
     let current =
         current_file().context("Start the installed launcher or its AppImage to update it.")?;
     apply_to(&current, offer, progress)?;
