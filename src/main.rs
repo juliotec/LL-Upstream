@@ -481,15 +481,115 @@ pub(crate) struct InstallAnswer {
     pub shortcut_folder_present: bool,
 }
 
-fn choose_install(dest: &Path) -> Result<Option<InstallAnswer>> {
+/// What the player answered when the download is on the other release channel than the installed launcher.
+pub(crate) enum TrackAnswer {
+    /// `switch` went through: the installed launcher is now this download.
+    Switched,
+    OpenInstalled,
+    /// Closed, or this question was handed to a copy started again with the CPU renderer.
+    Closed,
+}
+
+/// The download is on the other release channel than the installed launcher. Switch runs `switch` while the question
+/// is open: when it fails (the launcher is open, a file could not be written) the reason shows and the player can try
+/// again, open the installed launcher, or close.
+fn choose_track(
+    installed: &str,
+    own: &str,
+    to_nightly: bool,
+    switch: impl Fn() -> Result<()> + 'static,
+) -> Result<TrackAnswer> {
+    setup_backend()?;
+    let window = match TrackWindow::new() {
+        Ok(window) => window,
+        Err(error) if renderer::can_retry() => {
+            let _ = error;
+            renderer::restart_in_software()?;
+            return Ok(TrackAnswer::Closed);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    fonts::register_inter_fallback();
+    let settings = home::resolve()
+        .and_then(|root| home::settings(&root))
+        .unwrap_or_default();
+    let language = i18n::bind(&window.global::<Locale>(), &settings);
+    window.set_to_nightly(to_nightly);
+    let description = if to_nightly {
+        i18n::lookup(
+            language,
+            "You have the stable launcher {0} installed, and this download is {1}. Switch to the nightly channel, or open the launcher you have.",
+        )
+    } else {
+        i18n::lookup(
+            language,
+            "You have the nightly launcher {0} installed, and this download is {1}. Switch to the stable channel, or open the launcher you have. Stable updates arrive once a stable release is newer than this one.",
+        )
+    };
+    window.set_description(
+        description
+            .replace("{0}", installed)
+            .replace("{1}", own)
+            .into(),
+    );
+    let weak = window.as_weak();
+    let mut cursor = None;
+    window.window().on_winit_window_event(move |_, event| {
+        if let Some(visible) = window_events::focus_visibility(event, &mut cursor)
+            && let Some(window) = weak.upgrade()
+        {
+            window.global::<Ink>().set_focus_visible(visible);
+        }
+        slint::winit_030::EventResult::Propagate
+    });
+    let choice = std::rc::Rc::new(std::cell::Cell::new(TrackAnswer::Closed));
+    let weak = window.as_weak();
+    window.on_cancel(move || {
+        if let Some(window) = weak.upgrade() {
+            let _ = window.hide();
+        }
+    });
+    let (answer, weak) = (choice.clone(), window.as_weak());
+    window.on_secondary(move || {
+        answer.set(TrackAnswer::OpenInstalled);
+        if let Some(window) = weak.upgrade() {
+            let _ = window.hide();
+        }
+    });
+    let (answer, weak) = (choice.clone(), window.as_weak());
+    window.on_confirmed(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        match switch() {
+            Ok(()) => {
+                answer.set(TrackAnswer::Switched);
+                let _ = window.hide();
+            }
+            Err(error) => window.set_problem(format!("{error:#}").into()),
+        }
+    });
+    window.run()?;
+    Ok(choice.replace(TrackAnswer::Closed))
+}
+
+/// The backend for the setup questions, before their first window: the CPU renderer when `--software-renderer` or
+/// the retry asked for it, as the launcher's own window has it.
+fn setup_backend() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         use slint::winit_030::winit::platform::x11::{WindowAttributesExtX11, WindowType};
 
-        // Only the first window is the install chooser. The portable choice
+        // Only the first window is the setup question. The portable choice
         // opens the regular launcher in this same process.
         let first_window = std::cell::Cell::new(true);
-        slint::BackendSelector::new()
+        let mut selector = slint::BackendSelector::new();
+        if renderer::chosen_here() {
+            selector = selector
+                .backend_name("winit".into())
+                .renderer_name("software".into());
+        }
+        selector
             .with_winit_window_attributes_hook(move |attributes| {
                 if first_window.replace(false) {
                     attributes.with_x11_window_type(vec![WindowType::Dialog])
@@ -500,6 +600,13 @@ fn choose_install(dest: &Path) -> Result<Option<InstallAnswer>> {
             .select()?;
         slint::set_xdg_app_id("longshot-launcher-setup")?;
     }
+    #[cfg(not(target_os = "linux"))]
+    renderer::choose();
+    Ok(())
+}
+
+fn choose_install(dest: &Path) -> Result<Option<InstallAnswer>> {
+    setup_backend()?;
     let window = SetupWindow::new()?;
     window.set_linux(cfg!(not(windows)));
     // A tick nobody was shown is not a choice: with the desktop folder off, the box

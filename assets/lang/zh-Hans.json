@@ -2425,5 +2425,12 @@
   "Allow and turn on": "允许并开启",
   "This mod's files could not be checked, so it was not allowed. Keep its folder, check the files in it, then open Mods again.": "无法检查此模组的文件，因此未予允许。请保留其文件夹，检查其中的文件，然后重新打开模组页面。",
   "It is allowed, but could not be turned on: {0}": "已允许，但无法开启：{0}",
-  "Code mods changed: the next Play rebuilds the game to apply your mods.": "代码模组已更改：下次开始游戏时会重新编译游戏以应用你的模组。"
+  "Code mods changed: the next Play rebuilds the game to apply your mods.": "代码模组已更改：下次开始游戏时会重新编译游戏以应用你的模组。",
+  "Switch to the nightly launcher?": "切换到 Nightly 启动器？",
+  "Switch to the stable launcher?": "切换到稳定版启动器？",
+  "Open the installed one": "打开已安装的",
+  "Switch": "切换",
+  "You have the stable launcher {0} installed, and this download is {1}. Switch to the nightly channel, or open the launcher you have.": "你已安装稳定版启动器 {0}，而此下载为 {1}。切换到 Nightly 通道，或打开你已有的启动器。",
+  "You have the nightly launcher {0} installed, and this download is {1}. Switch to the stable channel, or open the launcher you have. Stable updates arrive once a stable release is newer than this one.": "你已安装 Nightly 启动器 {0}，而此下载为 {1}。切换到稳定版通道，或打开你已有的启动器。当有比此版本更新的稳定版时，你将收到稳定版更新。",
+  "Close the Longshot Launcher, then choose Switch again.": "请关闭 Longshot Launcher，然后再次选择“切换”。"
 }

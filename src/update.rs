@@ -55,6 +55,19 @@ fn installed_order(installed: &str, download: &str) -> Option<std::cmp::Ordering
     })
 }
 
+fn track_of(tag: &str) -> Option<&'static str> {
+    ["stable", "nightly"]
+        .into_iter()
+        .find(|channel| channel_order(tag, channel, 1).is_some())
+}
+
+/// `Some(true)` when a nightly download meets an installed stable, `Some(false)` the
+/// other way round, and `None` when both are on one channel or either is unknown.
+fn track_switch(installed: &str, download: &str) -> Option<bool> {
+    let (from, to) = (track_of(installed)?, track_of(download)?);
+    (from != to).then_some(to == "nightly")
+}
+
 fn use_installed(installed: bool, order: Option<std::cmp::Ordering>, explicit: bool) -> bool {
     use std::cmp::Ordering;
     installed
@@ -266,6 +279,27 @@ fn launcher_command(path: &Path) -> Command {
 }
 
 fn self_check(path: &Path, tag: &str, timeout: Duration) -> Result<()> {
+    let (success, message) = self_report(path, timeout)?;
+    let expected = format!("LongshotLauncher {tag}");
+    ensure!(
+        success && message.lines().any(|l| l.trim() == expected),
+        "The new launcher did not report version {tag}."
+    );
+    Ok(())
+}
+
+/// The version the program at `path` reports for itself, if it answers in time.
+fn reported_tag(path: &Path, timeout: Duration) -> Option<String> {
+    let (success, message) = self_report(path, timeout).ok()?;
+    success.then_some(())?;
+    message
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("LongshotLauncher "))
+        .map(str::to_owned)
+}
+
+/// Whether `path --self-check` succeeded, and what it printed (at most 64 KiB).
+fn self_report(path: &Path, timeout: Duration) -> Result<(bool, String)> {
     // A private, seekable file also avoids a full pipe blocking the child's exit.
     let mut stdout = tempfile::tempfile()?;
     let mut child = launcher_command(path)
@@ -290,12 +324,7 @@ fn self_check(path: &Path, tag: &str, timeout: Duration) -> Result<()> {
     stdout.seek(SeekFrom::Start(0))?;
     let mut message = String::new();
     stdout.take(65537).read_to_string(&mut message)?;
-    let expected = format!("LongshotLauncher {tag}");
-    ensure!(
-        status.success() && message.len() <= 65536 && message.lines().any(|l| l.trim() == expected),
-        "The new launcher did not report version {tag}."
-    );
-    Ok(())
+    Ok((status.success() && message.len() <= 65536, message))
 }
 
 #[cfg(windows)]
@@ -403,13 +432,59 @@ fn apply_to(current: &Path, offer: &Offer, progress: impl FnMut(u64)) -> Result<
     op
 }
 
+/// Makes the installed launcher at `installed` this download, from the other channel, as an update does: it is staged
+/// and checked beside the installed program, and the one it replaces is kept as `.old` for rollback. The menu entry,
+/// shortcuts and registration stay as they are; the installed launcher writes its new version down when it starts.
+///
+/// It holds the launcher's home, so a launcher that is open cannot change the settings meanwhile or find the home
+/// taken, and saves the update channel first: when the program cannot be replaced the channel goes back.
+fn switch_channel(home: &Path, download: &Path, installed: &Path, to_nightly: bool) -> Result<()> {
+    let _instance = crate::home::lock_instance(home)?.with_context(|| {
+        crate::i18n::now("Close the Longshot Launcher, then choose Switch again.")
+    })?;
+    let earlier = crate::home::settings(home)?
+        .get("launcherChannel")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let channel = if to_nightly { "nightly" } else { "stable" };
+    crate::home::patch_settings(home, &serde_json::json!({ "launcherChannel": channel }))?;
+    let replaced = replace_from(installed, download);
+    if replaced.is_err() {
+        let _ =
+            crate::home::patch_settings(home, &serde_json::json!({ "launcherChannel": earlier }));
+    }
+    replaced
+}
+
+/// Puts the program at `source` in place of `current`, under the update lock, after it reports this version.
+fn replace_from(current: &Path, source: &Path) -> Result<()> {
+    let _lock = update_lock(current)?;
+    let dir = current.parent().context("Launcher path has no parent.")?;
+    let mut staged = NamedTempFile::new_in(dir)?;
+    io::copy(&mut File::open(source)?, staged.as_file_mut())?;
+    staged.as_file().sync_all()?;
+    executable(staged.as_file())?;
+    let new_path = beside(current, ".new");
+    drop(staged.persist(&new_path)?); // close before executing (ETXTBSY on Linux)
+    let op = self_check(&new_path, own_tag(), Duration::from_secs(60))
+        .and_then(|()| replace(current, &new_path, &beside(current, ".old")));
+    if op.is_err() {
+        let _ = fs::remove_file(&new_path);
+    }
+    #[cfg(windows)]
+    if op.is_ok() {
+        let _ = shortcuts::refresh_desktop(current, Some(&beside(current, ".old")));
+    }
+    op
+}
+
 /// An installed copy remembers the install choice even if the original download is opened again.
 fn first_launch(
     current: &Path,
     destination: &Path,
     args: &[OsString],
     installed: bool,
-    order: Option<std::cmp::Ordering>,
+    installed_tag: Option<&str>,
     install: impl FnOnce() -> Result<()>,
 ) -> Result<bool> {
     let explicit = args.iter().any(|a| a == "--install");
@@ -421,6 +496,34 @@ fn first_launch(
     {
         return Ok(false);
     }
+    // What the installed program says it is: its receipt can be missing, or stale after a rollback.
+    let reported = if installed && !explicit {
+        reported_tag(destination, Duration::from_secs(10))
+    } else {
+        None
+    };
+    let installed_tag = reported.as_deref().or(installed_tag);
+    // A download from the other channel would otherwise hand straight back to the
+    // installed launcher, so the player could never get to it: ask instead.
+    if !explicit
+        && installed
+        && let Some(installed_tag) = installed_tag
+        && let Some(to_nightly) = track_switch(installed_tag, own_tag())
+    {
+        let (from, to) = (current.to_owned(), destination.to_owned());
+        let switch = move || switch_channel(&crate::home::resolve()?, &from, &to, to_nightly);
+        if let crate::TrackAnswer::Closed =
+            crate::choose_track(installed_tag, own_tag(), to_nightly, switch)?
+        {
+            return Ok(true);
+        }
+        return launcher_command(destination)
+            .args(args)
+            .spawn()
+            .map(|_| true)
+            .context("Could not start the installed launcher.");
+    }
+    let order = installed_tag.and_then(|tag| installed_order(tag, own_tag()));
     if !use_installed(installed, order, explicit) {
         if !explicit && !installed {
             match crate::choose_install(destination)? {
@@ -812,6 +915,19 @@ pub fn bind(ui: &MainWindow, home: PathBuf) {
 mod tests {
     use super::*;
     #[test]
+    fn a_download_from_the_other_channel_asks_to_switch() {
+        assert_eq!(track_switch("v2.0.0", "nightly-12-fedcba98"), Some(true));
+        assert_eq!(track_switch("nightly-12-fedcba98", "v2.0.0"), Some(false));
+        assert_eq!(track_switch("v2.0.0", "v2.1.0"), None);
+        assert_eq!(
+            track_switch("nightly-11-abcdef12", "nightly-12-fedcba98"),
+            None
+        );
+        assert_eq!(track_switch("", "nightly-12-fedcba98"), None);
+        assert_eq!(track_switch("v2.0.0", "dev"), None);
+    }
+
+    #[test]
     fn newer_downloads_replace_an_installation_on_the_same_channel() {
         assert!(!use_installed(
             true,
@@ -1087,6 +1203,59 @@ mod tests {
         recover(&current)?;
         assert_eq!(fs::read(&current)?, b"stable");
         assert!(!next.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_channel_switch_holds_the_home_and_undoes_the_channel_when_it_fails() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home)?;
+        crate::home::patch_settings(&home, &serde_json::json!({ "launcherChannel": "stable" }))?;
+        let channel = || -> Result<serde_json::Value> {
+            Ok(crate::home::settings(&home)?["launcherChannel"].clone())
+        };
+        let installed = temp.path().join("installed");
+        let script = |tag: &str| format!("#!/bin/sh\necho 'LongshotLauncher {tag}'\n");
+        fs::write(&installed, script("v1.4.0"))?;
+        let download = temp.path().join("download");
+        let write_download = |tag: &str| -> Result<()> {
+            fs::write(&download, script(tag))?;
+            executable(&File::open(&download)?)
+        };
+        executable(&File::open(&installed)?)?;
+        assert_eq!(
+            reported_tag(&installed, Duration::from_secs(10)).as_deref(),
+            Some("v1.4.0")
+        );
+
+        // An open launcher holds the home: nothing changes.
+        let open = crate::home::lock_instance(&home)?.unwrap();
+        write_download(own_tag())?;
+        assert!(switch_channel(&home, &download, &installed, true).is_err());
+        assert_eq!(channel()?, "stable");
+        assert_eq!(fs::read(&installed)?, script("v1.4.0").as_bytes());
+        drop(open);
+
+        // A copy that does not report this version is not installed, and the channel goes back.
+        write_download("v0.0.1")?;
+        assert!(switch_channel(&home, &download, &installed, true).is_err());
+        assert_eq!(channel()?, "stable");
+        assert_eq!(fs::read(&installed)?, script("v1.4.0").as_bytes());
+        assert!(!beside(&installed, ".new").exists());
+
+        // Then it switches, keeping the old program for rollback, and back the other way.
+        write_download(own_tag())?;
+        switch_channel(&home, &download, &installed, true)?;
+        assert_eq!(channel()?, "nightly");
+        assert_eq!(fs::read(&installed)?, script(own_tag()).as_bytes());
+        assert_eq!(
+            fs::read(beside(&installed, ".old"))?,
+            script("v1.4.0").as_bytes()
+        );
+        switch_channel(&home, &download, &installed, false)?;
+        assert_eq!(channel()?, "stable");
         Ok(())
     }
 }

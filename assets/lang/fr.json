@@ -2527,5 +2527,12 @@
   "Allow and turn on": "Autoriser et activer",
   "This mod's files could not be checked, so it was not allowed. Keep its folder, check the files in it, then open Mods again.": "Les fichiers de ce mod n'ont pas pu être vérifiés, il n'a donc pas été autorisé. Gardez son dossier, vérifiez les fichiers qu'il contient, puis rouvrez Mods.",
   "It is allowed, but could not be turned on: {0}": "Il est autorisé, mais n'a pas pu être activé : {0}",
-  "Code mods changed: the next Play rebuilds the game to apply your mods.": "Les mods de code ont changé : au prochain lancement, le jeu sera recompilé pour appliquer vos mods."
+  "Code mods changed: the next Play rebuilds the game to apply your mods.": "Les mods de code ont changé : au prochain lancement, le jeu sera recompilé pour appliquer vos mods.",
+  "Switch to the nightly launcher?": "Passer au launcher nightly ?",
+  "Switch to the stable launcher?": "Passer au launcher stable ?",
+  "Open the installed one": "Ouvrir celui installé",
+  "Switch": "Changer",
+  "You have the stable launcher {0} installed, and this download is {1}. Switch to the nightly channel, or open the launcher you have.": "Vous avez le launcher stable {0} installé, et ce téléchargement est {1}. Passez au canal nightly, ou ouvrez votre launcher.",
+  "You have the nightly launcher {0} installed, and this download is {1}. Switch to the stable channel, or open the launcher you have. Stable updates arrive once a stable release is newer than this one.": "Vous avez le launcher nightly {0} installé, et ce téléchargement est {1}. Passez au canal stable, ou ouvrez votre launcher. Les mises à jour stables arriveront dès qu’une version stable sera plus récente que celle-ci.",
+  "Close the Longshot Launcher, then choose Switch again.": "Fermez le Longshot Launcher, puis choisissez à nouveau Changer."
 }

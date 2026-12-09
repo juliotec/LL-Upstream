@@ -2476,5 +2476,12 @@
   "Allow and turn on": "Toestaan en aanzetten",
   "This mod's files could not be checked, so it was not allowed. Keep its folder, check the files in it, then open Mods again.": "De bestanden van deze mod konden niet worden gecontroleerd, dus is hij niet toegestaan. Bewaar de map, controleer de bestanden erin en open Mods opnieuw.",
   "It is allowed, but could not be turned on: {0}": "Hij is toegestaan, maar kon niet worden aangezet: {0}",
-  "Code mods changed: the next Play rebuilds the game to apply your mods.": "Codemods gewijzigd: bij de volgende keer spelen wordt het spel opnieuw gebouwd om je mods toe te passen."
+  "Code mods changed: the next Play rebuilds the game to apply your mods.": "Codemods gewijzigd: bij de volgende keer spelen wordt het spel opnieuw gebouwd om je mods toe te passen.",
+  "Switch to the nightly launcher?": "Overstappen op de nightly-launcher?",
+  "Switch to the stable launcher?": "Overstappen op de stabiele launcher?",
+  "Open the installed one": "Geïnstalleerde openen",
+  "Switch": "Overstappen",
+  "You have the stable launcher {0} installed, and this download is {1}. Switch to the nightly channel, or open the launcher you have.": "Je hebt de stabiele launcher {0} geïnstalleerd en deze download is {1}. Stap over op het nightly-kanaal of open je launcher.",
+  "You have the nightly launcher {0} installed, and this download is {1}. Switch to the stable channel, or open the launcher you have. Stable updates arrive once a stable release is newer than this one.": "Je hebt de nightly-launcher {0} geïnstalleerd en deze download is {1}. Stap over op het stabiele kanaal of open je launcher. Stabiele updates komen zodra een stabiele versie nieuwer is dan deze.",
+  "Close the Longshot Launcher, then choose Switch again.": "Sluit de Longshot Launcher en kies dan opnieuw Overstappen."
 }

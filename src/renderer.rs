@@ -36,10 +36,16 @@ pub(crate) fn carried_arguments() -> Vec<std::ffi::OsString> {
     }
 }
 
+/// Whether this launcher picks the CPU renderer for Slint itself (`choose`, or the setup questions' own backend):
+/// the option or the retry asked for it, and `SLINT_BACKEND` did not already decide.
+pub(crate) fn chosen_here() -> bool {
+    backend_variable().is_none() && (asked_by_option() || std::env::var_os(RETRY).is_some())
+}
+
 /// Before the first window is made: `--software-renderer` and the retry choose the CPU renderer for Slint here;
 /// `SLINT_BACKEND` is Slint's own and is left to it.
 pub fn choose() {
-    if backend_variable().is_some() || !(asked_by_option() || std::env::var_os(RETRY).is_some()) {
+    if !chosen_here() {
         return;
     }
     // (an earlier window of this process, the install chooser, may already have fixed the backend)

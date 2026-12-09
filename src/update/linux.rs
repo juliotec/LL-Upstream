@@ -270,15 +270,13 @@ pub(super) fn startup(current: &Path, args: &[OsString]) -> Result<bool> {
     if !explicit && !places.registered(destination) && has_standard_home(&data) {
         return Ok(false);
     }
-    let order = fs::read_to_string(&receipt)
-        .ok()
-        .and_then(|tag| installed_order(tag.trim(), own_tag()));
+    let installed_tag = fs::read_to_string(&receipt).ok();
     first_launch(
         current,
         destination,
         args,
         places.registered(destination),
-        order,
+        installed_tag.as_deref().map(str::trim),
         || places.install(current, previous),
     )
 }

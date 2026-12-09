@@ -106,3 +106,57 @@ export component SetupWindow inherits Window {
         }
     }
 }
+
+// A download from the other release channel than the installed launcher: switch to it, or open the installed one.
+export component TrackWindow inherits Window {
+    in property <string> description;
+    in property <bool> to-nightly;
+    // Why the last Switch did not go through: the launcher is open, or the copy failed. Switch again retries.
+    in property <string> problem;
+    callback confirmed();
+    callback secondary();
+    callback cancel();
+
+    title: "Longshot Launcher";
+    icon: @image-url("../assets/longshot-standalone.svg");
+    min-width: 520px;
+    max-width: 520px;
+    min-height: content.min-height;
+    background: Ink.black;
+    default-font-family: Typography.body-family;
+    default-font-size: 13px;
+
+    FocusScope {
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape { root.cancel(); return accept; }
+            reject
+        }
+        content := DialogBody {
+            DialogTitle {
+                text: root.to-nightly ? Locale.t("Switch to the nightly launcher?") : Locale.t("Switch to the stable launcher?");
+            }
+            Text {
+                text: root.description;
+                color: Ink.muted;
+                wrap: word-wrap;
+            }
+            if root.problem != "": Text {
+                text: root.problem;
+                color: Ink.gold;
+                wrap: word-wrap;
+            }
+            DialogActions {
+                DialogAction {
+                    init => { self.focus(); }
+                    label: Locale.t("Open the installed one");
+                    clicked => { root.secondary(); }
+                }
+                DialogAction {
+                    label: Locale.t("Switch");
+                    primary: true;
+                    clicked => { root.confirmed(); }
+                }
+            }
+        }
+    }
+}

@@ -2425,5 +2425,12 @@
   "Allow and turn on": "允許並開啟",
   "This mod's files could not be checked, so it was not allowed. Keep its folder, check the files in it, then open Mods again.": "無法檢查此模組的檔案，因此未予允許。請保留其資料夾，檢查其中的檔案，然後重新開啟模組頁面。",
   "It is allowed, but could not be turned on: {0}": "已允許，但無法開啟：{0}",
-  "Code mods changed: the next Play rebuilds the game to apply your mods.": "程式碼模組已變更：下次開始遊戲時會重新編譯遊戲以套用你的模組。"
+  "Code mods changed: the next Play rebuilds the game to apply your mods.": "程式碼模組已變更：下次開始遊戲時會重新編譯遊戲以套用你的模組。",
+  "Switch to the nightly launcher?": "切換到 Nightly 啟動器？",
+  "Switch to the stable launcher?": "切換到穩定版啟動器？",
+  "Open the installed one": "開啟已安裝的",
+  "Switch": "切換",
+  "You have the stable launcher {0} installed, and this download is {1}. Switch to the nightly channel, or open the launcher you have.": "你已安裝穩定版啟動器 {0}，而此下載為 {1}。切換到 Nightly 通道，或開啟你已有的啟動器。",
+  "You have the nightly launcher {0} installed, and this download is {1}. Switch to the stable channel, or open the launcher you have. Stable updates arrive once a stable release is newer than this one.": "你已安裝 Nightly 啟動器 {0}，而此下載為 {1}。切換到穩定版通道，或開啟你已有的啟動器。當有比此版本更新的穩定版時，你將收到穩定版更新。",
+  "Close the Longshot Launcher, then choose Switch again.": "請關閉 Longshot Launcher，然後再次選擇「切換」。"
 }

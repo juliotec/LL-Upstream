@@ -2425,5 +2425,12 @@
   "Allow and turn on": "許可してオンにする",
   "This mod's files could not be checked, so it was not allowed. Keep its folder, check the files in it, then open Mods again.": "この Mod のファイルを確認できなかったため、許可されませんでした。フォルダーは残したまま中のファイルを確認し、Mod 画面を開き直してください。",
   "It is allowed, but could not be turned on: {0}": "許可されましたが、オンにできませんでした：{0}",
-  "Code mods changed: the next Play rebuilds the game to apply your mods.": "コード Mod が変更されました。次にプレイするとき、Mod を反映するためにゲームを再ビルドします。"
+  "Code mods changed: the next Play rebuilds the game to apply your mods.": "コード Mod が変更されました。次にプレイするとき、Mod を反映するためにゲームを再ビルドします。",
+  "Switch to the nightly launcher?": "Nightly ランチャーに切り替えますか？",
+  "Switch to the stable launcher?": "安定版ランチャーに切り替えますか？",
+  "Open the installed one": "インストール済みを開く",
+  "Switch": "切り替える",
+  "You have the stable launcher {0} installed, and this download is {1}. Switch to the nightly channel, or open the launcher you have.": "安定版ランチャー {0} がインストールされていますが、このダウンロードは {1} です。Nightly チャンネルに切り替えるか、インストール済みのランチャーを開いてください。",
+  "You have the nightly launcher {0} installed, and this download is {1}. Switch to the stable channel, or open the launcher you have. Stable updates arrive once a stable release is newer than this one.": "Nightly ランチャー {0} がインストールされていますが、このダウンロードは {1} です。安定版チャンネルに切り替えるか、インストール済みのランチャーを開いてください。安定版のアップデートは、これより新しい安定版が出たときに届きます。",
+  "Close the Longshot Launcher, then choose Switch again.": "Longshot Launcher を閉じてから、もう一度「切り替える」を選んでください。"
 }

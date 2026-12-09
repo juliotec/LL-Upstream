@@ -2425,5 +2425,12 @@
   "Allow and turn on": "허용하고 켜기",
   "This mod's files could not be checked, so it was not allowed. Keep its folder, check the files in it, then open Mods again.": "이 모드의 파일을 확인할 수 없어 허용하지 않았습니다. 폴더는 그대로 두고 안의 파일을 확인한 뒤 모드 화면을 다시 여세요.",
   "It is allowed, but could not be turned on: {0}": "허용되었지만 켜지 못했습니다: {0}",
-  "Code mods changed: the next Play rebuilds the game to apply your mods.": "코드 모드가 변경되었습니다. 다음에 플레이하면 모드를 적용하기 위해 게임을 다시 빌드합니다."
+  "Code mods changed: the next Play rebuilds the game to apply your mods.": "코드 모드가 변경되었습니다. 다음에 플레이하면 모드를 적용하기 위해 게임을 다시 빌드합니다.",
+  "Switch to the nightly launcher?": "Nightly 런처로 전환할까요?",
+  "Switch to the stable launcher?": "안정 버전 런처로 전환할까요?",
+  "Open the installed one": "설치된 런처 열기",
+  "Switch": "전환",
+  "You have the stable launcher {0} installed, and this download is {1}. Switch to the nightly channel, or open the launcher you have.": "안정 버전 런처 {0}이(가) 설치되어 있고, 이 다운로드는 {1}입니다. Nightly 채널로 전환하거나 설치된 런처를 여세요.",
+  "You have the nightly launcher {0} installed, and this download is {1}. Switch to the stable channel, or open the launcher you have. Stable updates arrive once a stable release is newer than this one.": "Nightly 런처 {0}이(가) 설치되어 있고, 이 다운로드는 {1}입니다. 안정 버전 채널로 전환하거나 설치된 런처를 여세요. 이보다 새로운 안정 버전이 나오면 안정 버전 업데이트를 받습니다.",
+  "Close the Longshot Launcher, then choose Switch again.": "Longshot Launcher를 닫은 다음 다시 전환을 선택하세요."
 }

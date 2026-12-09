@@ -2578,5 +2578,12 @@
   "Allow and turn on": "Zezwól i włącz",
   "This mod's files could not be checked, so it was not allowed. Keep its folder, check the files in it, then open Mods again.": "Nie udało się sprawdzić plików tego moda, więc nie został dozwolony. Zachowaj jego folder, sprawdź pliki w nim, a potem otwórz Mody ponownie.",
   "It is allowed, but could not be turned on: {0}": "Jest dozwolony, ale nie udało się go włączyć: {0}",
-  "Code mods changed: the next Play rebuilds the game to apply your mods.": "Mody z kodem się zmieniły: przy następnej grze gra zostanie przebudowana, aby zastosować twoje mody."
+  "Code mods changed: the next Play rebuilds the game to apply your mods.": "Mody z kodem się zmieniły: przy następnej grze gra zostanie przebudowana, aby zastosować twoje mody.",
+  "Switch to the nightly launcher?": "Przełączyć na launcher nightly?",
+  "Switch to the stable launcher?": "Przełączyć na stabilny launcher?",
+  "Open the installed one": "Otwórz zainstalowany",
+  "Switch": "Przełącz",
+  "You have the stable launcher {0} installed, and this download is {1}. Switch to the nightly channel, or open the launcher you have.": "Masz zainstalowany stabilny launcher {0}, a to pobranie to {1}. Przełącz na kanał nightly lub otwórz swój launcher.",
+  "You have the nightly launcher {0} installed, and this download is {1}. Switch to the stable channel, or open the launcher you have. Stable updates arrive once a stable release is newer than this one.": "Masz zainstalowany launcher nightly {0}, a to pobranie to {1}. Przełącz na kanał stabilny lub otwórz swój launcher. Stabilne aktualizacje pojawią się, gdy wersja stabilna będzie nowsza od tej.",
+  "Close the Longshot Launcher, then choose Switch again.": "Zamknij Longshot Launcher, a potem ponownie wybierz Przełącz."
 }

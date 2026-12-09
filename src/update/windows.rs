@@ -84,20 +84,19 @@ impl Places {
         Ok(())
     }
 
-    fn installed_order(&self) -> Option<std::cmp::Ordering> {
+    fn installed_tag(&self) -> Option<String> {
         let installed: Option<String> = RegKey::predef(HKEY_CURRENT_USER)
             .open_subkey(ENTRY)
             .ok()
             .and_then(|key| key.get_value("DisplayVersion").ok());
         let stored = installed?;
-        let tag = if let Some(s) = stored.strip_prefix("Nightly ") {
+        Some(if let Some(s) = stored.strip_prefix("Nightly ") {
             format!("nightly-{}", s.replace(" · ", "-"))
         } else if stored.starts_with("nightly-") {
             stored
         } else {
             format!("v{stored}")
-        };
-        super::installed_order(&tag, own_tag())
+        })
     }
 
     fn install(&self, source: &Path) -> Result<()> {
@@ -231,7 +230,7 @@ pub(super) fn startup(current: &Path, args: &[OsString]) -> Result<bool> {
         &places.exe,
         args,
         places.exe.is_file(),
-        places.installed_order(),
+        places.installed_tag().as_deref(),
         || places.install(current),
     )
 }
