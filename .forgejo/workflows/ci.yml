@@ -4,58 +4,112 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    # (edited: a title or description changed, forge.py pr ready taking WIP: off; plan decides what it runs)
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      tier:
+        description: "What to run: fast (lint), full (+ build-test) or main (+ package, as a push to main)"
+        type: choice
+        options: [fast, full, main]
+        default: main
 
 permissions:
   contents: read
 
+# (one group per pull request, every event of it: a push cancels whatever still runs (a superseded head); an edit
+# never cancels, it queues behind the run still going, so an edit just after `pr ready` plans once that Full finished)
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' }}
 
 defaults:
   run:
     shell: bash
 
+# The tiers (docs/ci.md): fast = lint, for every event (a WIP pull request runs only this); full = + build-test, for a
+# ready pull request (+ package when it touches release packaging, the updater or the upgrade harness); main = + package,
+# for a push to main or a run by hand with tier main. Fast and Full are the summaries a branch protection requires.
 jobs:
-  # (whether build-test and package are needed: on a pull request, not when it changes only the docs, and package only
-  # when a packaging file changes (scripts/ci_changes.py, the base's, so a pull request can't skip its own checks; a base
-  # from before the script runs everything). A push or a run by hand runs everything. A job not needed shows as skipped,
-  # which Forgejo and forge.py count as passed)
-  changes:
-    name: What the change needs
+  # (the tier, from scripts/ci_changes.py, the base's on a pull request so a pull request can't skip its own checks; a
+  # base from before its pass marker, a conservative plan of the workflow's own. On an edit of a ready pull request that
+  # finds its pass marker for its head and base (saved by an earlier run's Full, job full), not one changing the base,
+  # and whose head's newest finished Fast and Full of other runs passed (its commit statuses), the build jobs are
+  # skipped and Full passes through; anything else runs the tier for real)
+  plan:
+    name: What the run needs
     runs-on: ci
     timeout-minutes: 5
     outputs:
-      code: ${{ steps.files.outputs.code || 'true' }}
-      package: ${{ steps.files.outputs.package || 'true' }}
+      tier: ${{ steps.plan.outputs.tier }}
+      passthrough: ${{ steps.plan.outputs.passthrough }}
+      passed_in: ${{ steps.plan.outputs.passed_in }}
+      code: ${{ steps.plan.outputs.code }}
+      package: ${{ steps.plan.outputs.package }}
+      superseded: ${{ steps.plan.outputs.superseded }}
     steps:
       - name: Check out the base's scripts (in base/)
-        if: github.event_name == 'pull_request'
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: base
           persist-credentials: false
           sparse-checkout: scripts
-      - name: The pull request's files, by the base's script
-        id: files
-        if: github.event_name == 'pull_request'
+      # (an edit's run: the pull request's pass marker for its head and base. Its exact key only: no restore-keys, and
+      # only cache-hit counts, which actions/cache sets for the exact key alone. A pull request's cache writes are its
+      # own (forgejo-runner's write isolation key, the pull request's ref), so no other pull request's run can have
+      # saved it)
+      - name: The pass marker of this head and base
+        id: marker
+        if: github.event_name == 'pull_request' && github.event.action == 'edited'
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: full-passed
+          key: full-passed-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-${{ github.event.pull_request.base.sha }}
+          fail-on-cache-miss: false
+      # (never the pull request's own script: with the token, it could pass its own checks. A base from before the tiers
+      # gets a plan of its own here, the conservative one: the tier by the title's WIP prefix (ci_changes.py's
+      # wip_prefix), and every job of that tier, package included)
+      - name: The tier, by the base's script
+        id: plan
         env:
           FORGEJO_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_CHANGED: ${{ github.event.changes.ref && 'true' || 'false' }}
+          PASSED_MARKER: ${{ steps.marker.outputs.cache-hit == 'true' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          TIER: ${{ inputs.tier }}
         run: |
-          if [ -f base/scripts/ci_changes.py ]; then
-            python3 -I base/scripts/ci_changes.py --server "${{ github.server_url }}" --repo "${{ github.repository }}" --pr "$PR_NUMBER"
+          script=base/scripts/ci_changes.py
+          if grep -q -- '--head-sha' "$script" 2> /dev/null; then
+            args=(--server "${{ github.server_url }}" --repo "${{ github.repository }}" --event "$EVENT" --action "$ACTION"
+                  --passed-marker "$PASSED_MARKER" --tier "$TIER")
+            if [ -n "$PR_NUMBER" ]; then args+=(--pr "$PR_NUMBER" --head-sha "$HEAD_SHA" --base-sha "$BASE_SHA" --run-number "$RUN_NUMBER"); fi
+            if [ "$BASE_CHANGED" = true ]; then args+=(--base-changed); fi
+            python3 -I "$script" "${args[@]}"
           else
-            echo "a base from before scripts/ci_changes.py: every job runs"
-            printf 'code=true\npackage=true\n' >> "$GITHUB_OUTPUT"
+            case $EVENT in
+              pull_request) tier=$(python3 -I -c 'import os
+          t = os.environ.get("PR_TITLE", "").lstrip()
+          print("fast" if any(t[: len(p)].upper() == p for p in ("WIP:", "[WIP]")) else "full")') ;;
+              workflow_dispatch) case $TIER in fast|full|main) tier=$TIER ;; *) tier=main ;; esac ;;
+              *) tier=main ;;
+            esac
+            echo "a base from before ci_changes.py's pass marker: tier $tier, every job of it, package included, no marker"
+            printf 'tier=%s\npassthrough=false\npassed_in=\ncode=true\npackage=true\nsuperseded=true\n' "$tier" \
+              >> "$GITHUB_OUTPUT"
           fi
 
-  # (`mise run lint`'s checks and the workflows': actionlint (.actionlint.yml), ShellCheck on every script under scripts/,
-  # gitleaks on the tree (.gitleaks.toml), and the JSON files parse. Always run: they read the whole tree)
+  # (tier 1. `mise run lint`'s checks and the workflows': actionlint (.actionlint.yml), ShellCheck on every script under
+  # scripts/, gitleaks on the tree (.gitleaks.toml), the JSON files parse, and the CI scripts' own tests. Every run, an
+  # edit's that passes through included: they read the whole tree, cost a minute, and Fast reports what they found)
   lint:
     name: Lint (actionlint, ShellCheck, gitleaks)
     runs-on: ci
@@ -85,6 +139,12 @@ jobs:
       - name: gitleaks
         if: ${{ !cancelled() }}
         run: gitleaks dir . --config .gitleaks.toml --redact --no-banner
+      - name: ci_changes.py's tiers (tests/test_ci_changes.py)
+        if: ${{ !cancelled() }}
+        run: python3 -I tests/test_ci_changes.py
+      - name: ci_source_times.py (tests/test_ci_source_times.py)
+        if: ${{ !cancelled() }}
+        run: python3 -I tests/test_ci_source_times.py
       - name: The JSON files parse
         if: ${{ !cancelled() }}
         run: |
@@ -100,12 +160,17 @@ jobs:
           path: ${{ runner.temp }}/lint-downloads
           key: lint-tools-${{ hashFiles('mise.lock') }}
 
+  # (tier 2: a ready pull request's, main's; not for a pull request that changes only the docs)
   build-test:
     name: Rust formatting, lint and tests
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: plan
+    if: >-
+      needs.plan.outputs.tier != 'fast' && needs.plan.outputs.passthrough != 'true'
+      && needs.plan.outputs.code == 'true'
     runs-on: ci
     timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"   # (a cached target/ without incremental data: smaller, and CI never builds twice)
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -116,12 +181,20 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
           rustup component add rustfmt clippy
-      - name: Restore registry downloads
+      # (the registry's downloads and target/, the dependencies' builds: by the toolchain and Cargo.lock, read by every
+      # run, written by a push to main only. A restored target/ sees the checkout's unchanged files as unchanged, by
+      # their content: scripts/ci_source_times.py)
+      - name: Restore the crates and their builds
         id: crates
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: ~/.cargo/registry
-          key: launcher-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          path: |
+            ~/.cargo/registry
+            target
+          key: launcher-target-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Unchanged files dated before the cached build
+        if: steps.crates.outputs.cache-hit == 'true'
+        run: python3 -I scripts/ci_source_times.py apply target
       - name: Test the launcher against its pinned builder contract
         run: |
           longshot="$RUNNER_TEMP/longshot-contract"
@@ -144,17 +217,27 @@ jobs:
             python3 -I "$RUNNER_TEMP/tooling/scripts/release.py" --product launcher verify "tests/fixtures/release/$stable/SHA256SUMS"
           done
           LAUNCHER="$PWD" python3 -I "$RUNNER_TEMP/tooling/tests/test_release.py"
-      - name: Cache registry downloads
+      - name: The files' hashes, for the next restore
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.crates.outputs.cache-hit != 'true' }}
+        run: python3 -I scripts/ci_source_times.py record target
+      - name: Save the crates and their builds
         if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.crates.outputs.cache-hit != 'true' }}
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: ~/.cargo/registry
-          key: launcher-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          path: |
+            ~/.cargo/registry
+            target
+          key: launcher-target-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
+  # (tier 3: a push to main, or a run by hand with tier main; in tier 2, a ready pull request that touches what it checks,
+  # the plan's package (ci_changes.py's PACKAGE: release packaging, the updater, the upgrade harness). The longest job by
+  # far, so other pull requests leave it to main)
   package:
     name: Release packages and stable upgrades
-    needs: changes
-    if: needs.changes.outputs.package == 'true'
+    needs: plan
+    if: >-
+      needs.plan.outputs.passthrough != 'true' && (needs.plan.outputs.tier == 'main'
+      || (needs.plan.outputs.tier == 'full' && needs.plan.outputs.package == 'true'))
     runs-on: ci
     timeout-minutes: 60
     steps:
@@ -178,3 +261,78 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Run the v1.3.0/v1.3.1 updater on Linux and Windows
         run: tests/update_handoff/run.sh v2.0.0 dist "$RUNNER_TEMP/handoff"
+
+  # (the statuses a branch protection requires: each fails when a job it needs failed or was cancelled, or the plan did;
+  # a job the plan skipped is fine)
+  fast:
+    name: Fast
+    needs: [plan, lint]
+    if: always()
+    runs-on: ci
+    timeout-minutes: 5
+    steps:
+      - name: Tier 1's jobs
+        env:
+          PLAN: ${{ needs.plan.result }}
+          LINT: ${{ needs.lint.result }}
+        run: |
+          echo "plan: $PLAN, lint: $LINT"
+          [ "$PLAN" = success ] && [ "$LINT" = success ]
+
+  # (skipped in a WIP pull request's run, which runs no tier 2. On an edit that passes through, it succeeds at once. A
+  # pull request's run whose Fast and Full both passed, every job the plan wanted run and a success, saves the pull
+  # request's pass marker for its head and base: the one cache a pull request writes, its own (docs/ci.md))
+  full:
+    name: Full
+    needs: [plan, fast, build-test, package]
+    if: always() && needs.plan.outputs.tier != 'fast'
+    runs-on: ci
+    timeout-minutes: 5
+    steps:
+      - name: Tier 2's jobs (and tier 3's on main)
+        env:
+          PLAN: ${{ needs.plan.result }}
+          PASSTHROUGH: ${{ needs.plan.outputs.passthrough }}
+          PASSED_IN: ${{ needs.plan.outputs.passed_in }}
+          BUILD_TEST: ${{ needs.build-test.result }}
+          PACKAGE: ${{ needs.package.result }}
+        run: |
+          [ "$PLAN" = success ] || { echo "::error::the plan failed"; exit 1; }
+          if [ "$PASSTHROUGH" = true ]; then
+            echo "Full already passed in $PASSED_IN: nothing to run again"
+            exit 0
+          fi
+          echo "build-test: $BUILD_TEST, package: $PACKAGE"
+          for result in "$BUILD_TEST" "$PACKAGE"; do
+            case $result in failure|cancelled) exit 1 ;; esac
+          done
+      # (Fast passed, and every job the plan wanted ran and succeeded: build-test unless the change is docs alone,
+      # package when the plan asked for it. Skipped where wanted, a pass-through, or a superseded run (the pull request's
+      # head or base moved on from the event's, so its plan read newer files): no marker. The file holds nothing
+      # that is read, only the run that saved it)
+      - name: Write the pass marker
+        id: pass
+        if: success() && github.event_name == 'pull_request' && needs.plan.outputs.tier == 'full'
+        env:
+          FAST: ${{ needs.fast.result }}
+          PASSTHROUGH: ${{ needs.plan.outputs.passthrough }}
+          SUPERSEDED: ${{ needs.plan.outputs.superseded }}
+          BUILD_TEST: ${{ needs.build-test.result }}=${{ needs.plan.outputs.code }}
+          PACKAGE: ${{ needs.package.result }}=${{ needs.plan.outputs.package }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          [ "$FAST" = success ] && [ "$PASSTHROUGH" != true ] || exit 0
+          [ "$SUPERSEDED" = false ] || { echo "superseded (${SUPERSEDED:-not said}): no marker"; exit 0; }
+          for job in "$BUILD_TEST" "$PACKAGE"; do
+            case $job in success=*|skipped=false) ;; *) echo "not a full pass ($job): no marker"; exit 0 ;; esac
+          done
+          mkdir -p full-passed
+          echo "Fast and Full passed in run $RUN_NUMBER" > full-passed/run
+          echo "write=true" >> "$GITHUB_OUTPUT"
+      - name: Save the pass marker
+        if: success() && steps.pass.outputs.write == 'true' && needs.plan.outputs.superseded == 'false'
+        continue-on-error: true
+        uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: full-passed
+          key: full-passed-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-${{ github.event.pull_request.base.sha }}

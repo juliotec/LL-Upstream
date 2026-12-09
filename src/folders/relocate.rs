@@ -1817,7 +1817,7 @@ mod tests {
         assert_eq!(available(&root), Some(Target::Portable));
 
         // A move a crash interrupted: the next start undoes what this account's record lists.
-        let token = "0123456789abcdef0123456789abcdef";
+        let token = "0123456789abcdef0123456789abcdef"; // gitleaks:allow (a made-up token for the test)
         let stage = base.join(format!("{STAGE}crashed"));
         fs::create_dir(&stage)?;
         fs::write(stage.join("copied"), b"half")?;

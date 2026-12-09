@@ -26,8 +26,9 @@ NAME = "source-hashes.json"
 
 def tracked() -> list[str]:
     out = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout
-    # (files only: a symlink's target is a tracked file itself, or is not the checkout's)
-    paths = (pathlib.Path(p) for p in out.decode().split("\0") if p)
+    # (a path is bytes, not always UTF-8: os.fsdecode keeps any name, os.fsencode gives it back. Files only: a symlink's
+    # target is a tracked file itself, or is not the checkout's)
+    paths = (pathlib.Path(os.fsdecode(p)) for p in out.split(b"\0") if p)
     return [str(p) for p in paths if p.is_file() and not p.is_symlink()]
 
 
@@ -39,7 +40,8 @@ def main(argv: list[str]) -> int:
     match argv:
         case ["record", target]:
             hashes = {p: digest(p) for p in tracked()}
-            pathlib.Path(target, NAME).write_text(json.dumps(hashes, sort_keys=True), encoding="utf-8")
+            text = json.dumps(hashes, sort_keys=True, ensure_ascii=True)   # (a non-UTF-8 name as its \udcXX escapes)
+            pathlib.Path(target, NAME).write_text(text, encoding="ascii")
             print(f"{len(hashes)} files' SHA-256 recorded")
         case ["apply", target]:
             try:
