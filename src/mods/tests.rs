@@ -343,6 +343,21 @@ case "$1" in
    else exit 2; fi ;;
  allow) printf '%s\n' "$@" > "$profile/granted"; echo '{"ok":true,"result":{"accepted":true}}' ;;
  source)
+   if test -f "$profile/sources"; then
+     # (a list kept between calls: one address a line)
+     case "$2" in
+       list) printf '{"ok":true,"result":['; sep=
+         while read -r u; do printf '%s{"url":"%s","name":"R"}' "$sep" "$u"; sep=,; done < "$profile/sources"
+         echo ']}' ;;
+       add) if test -f "$profile/add-fails"; then echo '{"ok":false,"error":{"text":"the index could not be read"}}'; exit 1; fi
+         echo "$3" >> "$profile/sources"; echo '{"ok":true,"result":{"name":"Longshot mods","key":"K","mods":[]}}' ;;
+       remove) grep -vxF "$3" "$profile/sources" > "$profile/sources.new" || true
+         mv "$profile/sources.new" "$profile/sources"; echo '{"ok":true,"result":{}}' ;;
+       order) shift 2; printf '%s\n' "$@" > "$profile/sources"; echo '{"ok":true,"result":[]}' ;;
+       *) exit 2 ;;
+     esac
+     exit 0
+   fi
    case "$2" in
      list) if test -f "$profile/two-sources"; then
          echo '{"ok":true,"result":[{"url":"https://example.test/repo","name":"Example repo"},{"url":"https://example.test/b","name":"B repo"}]}'
@@ -1531,4 +1546,111 @@ fn a_gamebanana_download_remembers_where_it_came_from_until_it_is_uninstalled() 
     assert!(origin::read(home, &profile).is_empty() && screen.origins.is_empty());
     assert!(origin::picture(home, 7).is_none());
     Ok(())
+}
+
+#[cfg(unix)]
+fn longshot_mods_case(
+    stored: &[&str],
+    add_fails: bool,
+) -> (tempfile::TempDir, Vec<String>, Screen) {
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = crate::players::current_dir(home).unwrap();
+    let mut list = stored.join("\n");
+    if !list.is_empty() {
+        list.push('\n');
+    }
+    fs::write(profile.join("sources"), list).unwrap();
+    if add_fails {
+        fs::write(profile.join("add-fails"), "").unwrap();
+    }
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None).unwrap();
+    let _ = screen.load(home, Section::Sources);
+    let after = fs::read_to_string(profile.join("sources")).unwrap();
+    (tmp, after.lines().map(str::to_owned).collect(), screen)
+}
+
+#[cfg(unix)]
+#[test]
+fn longshot_mods_is_added_to_a_list_without_it() {
+    let (_tmp, after, screen) = longshot_mods_case(&["https://example.test/repo"], false);
+    assert_eq!(
+        after,
+        ["https://example.test/repo", super::actions::LONGSHOT_MODS]
+    );
+    assert!(
+        screen
+            .rows
+            .iter()
+            .any(|r| r["url"] == super::actions::LONGSHOT_MODS)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn longshot_mods_moves_from_its_former_address_keeping_its_place() {
+    let former = super::actions::LONGSHOT_MODS_FORMER[0];
+    let (_tmp, after, _) = longshot_mods_case(&[former, "https://example.test/repo"], false);
+    assert_eq!(
+        after,
+        [super::actions::LONGSHOT_MODS, "https://example.test/repo"]
+    );
+    // (both stored already: the former one goes)
+    let (_tmp, after, _) = longshot_mods_case(
+        &[
+            "https://example.test/repo",
+            super::actions::LONGSHOT_MODS,
+            former,
+        ],
+        false,
+    );
+    assert_eq!(
+        after,
+        ["https://example.test/repo", super::actions::LONGSHOT_MODS]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_add_keeps_the_former_address_and_says_why() {
+    let former = super::actions::LONGSHOT_MODS_FORMER[0];
+    let (_tmp, after, screen) = longshot_mods_case(&[former, "https://example.test/repo"], true);
+    assert_eq!(
+        after,
+        [former, "https://example.test/repo"],
+        "nothing removed before the new one is in"
+    );
+    assert_eq!(screen.rows.len(), 2, "the repositories that load are shown");
+    assert!(
+        screen.failed && screen.message.contains("Longshot Mods could not be added"),
+        "{}",
+        screen.message
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_move_from_a_stale_order_is_refused() {
+    let lm = super::actions::LONGSHOT_MODS;
+    let (tmp, _, mut screen) = longshot_mods_case(&[lm, "https://example.test/repo"], false);
+    let home = tmp.path();
+    let profile = crate::players::current_dir(home).unwrap();
+    // (the same addresses, another order: as Longshot Mods' setup may leave them)
+    fs::write(
+        profile.join("sources"),
+        format!("https://example.test/repo\n{lm}\n"),
+    )
+    .unwrap();
+    let e = screen.move_source(home, 0, 1).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("changed while this page was open"),
+        "{e:#}"
+    );
+    let after = fs::read_to_string(profile.join("sources")).unwrap();
+    assert_eq!(
+        after,
+        format!("https://example.test/repo\n{lm}\n"),
+        "nothing written"
+    );
 }

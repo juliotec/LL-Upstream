@@ -97,6 +97,8 @@ export global Mods {
     in property <string> section: "installed";
     out property <length> list-row-height: root.section == "discover" ? 82px : 74px;
     in property <bool> choosing-default-sources;
+    // (the selected repository is Longshot Mods, built in: it has no Remove)
+    in property <bool> sheet-built-in;
     in-out property <bool> gamebanana-enabled;
     callback default-sources(bool, bool);
     in property <[string]> source-options;
@@ -1067,7 +1069,7 @@ component RepositoryCard inherits Rectangle {
 }
 
 export component DefaultModSourcesDialog inherits ModalLayer {
-    wrap-focus(backwards) => { if backwards { go.focus(); } else { longshot.focus(); } }
+    wrap-focus(backwards) => { if backwards { go.focus(); } else { banana.focus(); } }
     dismissed => { if !Mods.busy { Mods.action("installed"); } }
 
     DialogCard {
@@ -1086,10 +1088,11 @@ export component DefaultModSourcesDialog inherits ModalLayer {
                 padding-top: 6px;
                 padding-bottom: 6px;
                 spacing: 4px;
+                // (built in, always on: shown so the player sees it is included)
                 longshot := CheckBox {
                     text: "Longshot Mods";
                     checked: true;
-                    enabled: !Mods.busy;
+                    enabled: false;
                 }
                 banana := CheckBox {
                     text: "GameBanana";
@@ -1272,7 +1275,7 @@ export component RepositorySheet inherits ModalLayer {
                 DialogActions {
                     horizontal-stretch: 1;
 
-                    if Mods.sheet-index >= 0: DialogAction {
+                    if Mods.sheet-index >= 0 && !Mods.sheet-built-in: DialogAction {
                         label: Locale.t("Remove");
                         icon: @image-url("icons/trash.svg");
                         danger: true;

@@ -14,9 +14,81 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Longshot's own repository, built in: the newest signed index MagicBeanAdmin/Release publishes (LongshotMods'
+/// `index-<N>` releases), at a fixed address on the release mirror. It is always in the list: the launcher adds it
+/// when it is missing and offers no way to remove it.
 pub(super) const LONGSHOT_MODS: &str =
-    "https://git.magicbean.dev/MagicBeanDev/LongshotMods/raw/branch/main/longshot-repo.json";
+    "https://releases.magicbean.dev/MagicBeanDev/LongshotMods/longshot-repo.json";
+/// Where it was before, same key: a stored source on one of these is Longshot's own too, and is moved to
+/// [`LONGSHOT_MODS`] (the builder does it itself from Longshot's FORMER list; an older builder leaves it to us).
+pub(super) const LONGSHOT_MODS_FORMER: &[&str] =
+    &["https://git.magicbean.dev/MagicBeanDev/LongshotMods/raw/branch/main/longshot-repo.json"];
 const LONGSHOT_MODS_KEY: &str = "/2K8LBF+S7sVughrFqXczP4V4mjrL0HWrbEm++dKliU=";
+
+/// Whether a repository address is Longshot's own, at its address now or a former one.
+pub(super) fn is_longshot_mods(url: &str) -> bool {
+    url == LONGSHOT_MODS || LONGSHOT_MODS_FORMER.contains(&url)
+}
+
+/// The builder commands that put Longshot's own repository in the `source list` `sources` at its address now, in the
+/// order they run (the first failure stops the rest): its add with the built-in key when it is missing; then, if it was
+/// stored at a former address, the list reordered so it takes that place (the order decides a clash between
+/// repositories), and each former address removed. A list that has both drops the former ones. So a failed add leaves
+/// the list as it was, the former address still there.
+fn longshot_mods_commands(sources: &[Value]) -> Vec<Vec<OsString>> {
+    let urls: Vec<&str> = sources.iter().map(|source| field(source, "url")).collect();
+    let former: Vec<&str> = urls
+        .iter()
+        .copied()
+        .filter(|url| LONGSHOT_MODS_FORMER.contains(url))
+        .collect();
+    let mut commands = Vec::new();
+    if !urls.contains(&LONGSHOT_MODS) {
+        commands.push(args(&[
+            "source",
+            "add",
+            LONGSHOT_MODS,
+            "--yes",
+            "--accept-key",
+            LONGSHOT_MODS_KEY,
+        ]));
+    }
+    if !former.is_empty() {
+        // (at the first place either address holds, the former ones after the rest: on a later try too, whether the
+        // reorder or the removal failed before, it never drops below a repository it was above)
+        let place = urls
+            .iter()
+            .position(|url| *url == LONGSHOT_MODS || former.contains(url))
+            .unwrap_or(0);
+        let mut wanted: Vec<&str> = urls
+            .iter()
+            .copied()
+            .filter(|url| *url != LONGSHOT_MODS && !former.contains(url))
+            .collect();
+        wanted.insert(place.min(wanted.len()), LONGSHOT_MODS);
+        wanted.extend(former.iter().copied());
+        if wanted != urls {
+            let mut order = args(&["source", "order"]);
+            order.extend(wanted.iter().map(|url| OsString::from(*url)));
+            commands.push(order);
+        }
+    }
+    commands.extend(former.iter().map(|url| args(&["source", "remove", url])));
+    commands
+}
+
+/// The lock every change to the builder's repository list takes: Longshot Mods' setup and the repositories' sheet
+/// (add, remove, order) never run at once, whichever page started them.
+pub(super) fn sources_lock() -> std::sync::MutexGuard<'static, Vec<(PathBuf, PathBuf)>> {
+    LONGSHOT_MODS_ENSURED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Longshot Mods checked to be in the builder's list, per profile and builder, this run of the launcher. Held while
+/// it is checked, so two pages (a background Discover read, the repositories' sheet) never change the list at once.
+static LONGSHOT_MODS_ENSURED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// install's, add's, enable's or each import's `code`: the next start builds the mod's code into the game.
 fn changes_code(result: &Value) -> bool {
@@ -248,8 +320,25 @@ impl Screen {
                 &crate::home::data_folder(root, &settings),
             )?;
         }
+        // (a change to the repositories waits for Longshot Mods' setup, which another page may be running)
+        let held = (action == Some("source")).then(sources_lock);
+        if held.is_some() && command.get(1).and_then(|w| w.to_str()) == Some("order") {
+            // (the order is built from the rows shown: refused, under the same lock, if the builder's list is no
+            // longer those rows in that order; Longshot Mods' setup may have moved or removed one meanwhile)
+            let (now, _) = self.run(root, &args(&["source", "list"]))?;
+            let have: Vec<&str> = now
+                .as_array()
+                .map(|all| all.iter().map(|s| field(s, "url")).collect())
+                .unwrap_or_default();
+            let shown: Vec<&str> = self.rows.iter().map(|r| field(r, "url")).collect();
+            ensure!(
+                have == shown,
+                "The repositories changed while this page was open. Look at the list again and move it once more."
+            );
+        }
         // (the builder's own notes repeat what the review said: the page says only what the player must know)
         let (result, _) = self.run(root, command)?;
+        drop(held);
         // (a repository's result is shown as its card, built from the builder's fields, not from its text)
         self.added_source.clear();
         if action == Some("source") && command.get(1).and_then(|w| w.to_str()) == Some("add") {
@@ -919,6 +1008,10 @@ impl Screen {
             url.starts_with("https://"),
             "Enter an HTTPS repository address."
         );
+        ensure!(
+            !LONGSHOT_MODS_FORMER.contains(&url),
+            "That is Longshot Mods' old address. Longshot Mods is built in, at its new one."
+        );
         let mut command = args(&["source", "add", url]);
         let (found, _) = self.run(root, &command)?;
         let key = field(&found, "key");
@@ -963,32 +1056,37 @@ impl Screen {
         Ok(())
     }
 
-    fn set_default_sources(&mut self, root: &Path, longshot: bool, gamebanana: bool) -> Result<()> {
+    /// Longshot's own repository put in the builder's list at its address now, once a run per profile and builder (a
+    /// player who removed it with the builder's own commands gets it back: it is built in).
+    pub(super) fn ensure_longshot_mods(&mut self, root: &Path) -> Result<()> {
+        let mut done = sources_lock();
+        let who = identity(root).ok();
+        if who.as_ref().is_some_and(|w| done.contains(w)) {
+            return Ok(());
+        }
+        let (sources, _) = self.run(root, &args(&["source", "list"]))?;
+        let sources = sources
+            .as_array()
+            .context("The builder returned an unreadable repository list.")?
+            .clone();
+        for command in longshot_mods_commands(&sources) {
+            self.run(root, &command)
+                .context("Longshot Mods could not be added to your repositories")?;
+        }
+        if let Some(w) = who {
+            done.push(w);
+        }
+        Ok(())
+    }
+
+    /// The first visit's choice: GameBanana or not (Longshot Mods is built in, always on).
+    fn set_default_sources(&mut self, root: &Path, gamebanana: bool) -> Result<()> {
         ensure!(
             self.choosing_default_sources,
             "Open Add mods to choose the default sources."
         );
-        let (sources, _) = self.run(root, &args(&["source", "list"]))?;
-        let has_longshot = sources
-            .as_array()
-            .context("The builder returned an unreadable repository list.")?
-            .iter()
-            .any(|source| field(source, "url") == LONGSHOT_MODS);
-        if longshot != has_longshot {
-            let command = if longshot {
-                args(&[
-                    "source",
-                    "add",
-                    LONGSHOT_MODS,
-                    "--yes",
-                    "--accept-key",
-                    LONGSHOT_MODS_KEY,
-                ])
-            } else {
-                args(&["source", "remove", LONGSHOT_MODS])
-            };
-            self.change(root, &command)?;
-        }
+        // (the GameBanana choice is saved whether or not Longshot Mods can be reached now: Discover's load adds it, or
+        // says why it couldn't, and the next visit tries again)
         crate::home::patch_settings(
             root,
             &serde_json::json!({
@@ -1036,7 +1134,13 @@ impl Screen {
                 self.move_source(root, index, target)?;
             }
             "refresh-source" => return self.change(root, &args(&["source", "refresh", url])),
-            "remove-source" => self.review = Some(self.review_remove_source(row, url)),
+            "remove-source" => {
+                ensure!(
+                    !is_longshot_mods(url),
+                    "Longshot Mods is built in: it can't be removed."
+                );
+                self.review = Some(self.review_remove_source(row, url));
+            }
             _ => bail!("Choose a repository action."),
         }
         Ok(())
@@ -1342,11 +1446,7 @@ impl Screen {
                 return self.discover(root, action == "discover");
             }
             "default-sources" => {
-                return self.set_default_sources(
-                    root,
-                    matches!(entry, "both" | "longshot"),
-                    matches!(entry, "both" | "gamebanana"),
-                );
+                return self.set_default_sources(root, matches!(entry, "both" | "gamebanana"));
             }
             "browse-source" => {
                 ensure!(self.section == Section::Discover, "Open Add mods first.");
@@ -1532,5 +1632,96 @@ impl Listed {
             cheats: emu.cheats,
             left_out: emu.left_out.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod default_source_tests {
+    use super::*;
+
+    fn list(urls: &[&str]) -> Vec<Value> {
+        urls.iter()
+            .map(|url| serde_json::json!({"url": url, "name": "Some repo"}))
+            .collect()
+    }
+
+    fn add() -> Vec<OsString> {
+        args(&[
+            "source",
+            "add",
+            LONGSHOT_MODS,
+            "--yes",
+            "--accept-key",
+            LONGSHOT_MODS_KEY,
+        ])
+    }
+
+    #[test]
+    fn longshot_mods_is_known_at_its_address_now_and_its_former_one() {
+        assert!(is_longshot_mods(LONGSHOT_MODS));
+        assert!(is_longshot_mods(LONGSHOT_MODS_FORMER[0]));
+        assert!(LONGSHOT_MODS.starts_with("https://releases.magicbean.dev/"));
+        assert!(LONGSHOT_MODS_FORMER[0].contains("/raw/branch/main/"));
+        assert!(!is_longshot_mods(
+            "https://git.magicbean.dev/HumanBean/LongshotMods/raw/branch/main/longshot-repo.json"
+        ));
+        assert!(!is_longshot_mods(""));
+    }
+
+    #[test]
+    fn longshot_mods_is_added_when_missing_and_moved_from_a_former_address() {
+        assert!(longshot_mods_commands(&list(&[LONGSHOT_MODS])).is_empty());
+        assert!(
+            longshot_mods_commands(&list(&["https://example.org/repo.json", LONGSHOT_MODS]))
+                .is_empty()
+        );
+        assert_eq!(
+            longshot_mods_commands(&list(&["https://example.org/repo.json"])),
+            vec![add()]
+        );
+        assert_eq!(longshot_mods_commands(&[]), vec![add()]);
+        let former = LONGSHOT_MODS_FORMER[0];
+        // (added first, put in the former address's place, then the former one removed: a failed add removes nothing)
+        assert_eq!(
+            longshot_mods_commands(&list(&[former, "https://example.org/repo.json"])),
+            vec![
+                add(),
+                args(&[
+                    "source",
+                    "order",
+                    LONGSHOT_MODS,
+                    "https://example.org/repo.json",
+                    former
+                ]),
+                args(&["source", "remove", former]),
+            ]
+        );
+        assert_eq!(
+            longshot_mods_commands(&list(&[
+                former,
+                "https://example.org/repo.json",
+                LONGSHOT_MODS
+            ])),
+            vec![
+                args(&[
+                    "source",
+                    "order",
+                    LONGSHOT_MODS,
+                    "https://example.org/repo.json",
+                    former
+                ]),
+                args(&["source", "remove", former]),
+            ],
+            "both stored (an add whose reorder failed): put in the former one's place, then the former one goes"
+        );
+        assert_eq!(
+            longshot_mods_commands(&list(&[
+                LONGSHOT_MODS,
+                "https://example.org/repo.json",
+                former
+            ])),
+            vec![args(&["source", "remove", former])],
+            "a removal that failed after the reorder: kept first, only the removal again"
+        );
     }
 }

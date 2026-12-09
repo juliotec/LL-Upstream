@@ -733,6 +733,30 @@ impl Screen {
     }
 
     pub(super) fn load(&mut self, root: &Path, section: Section) -> Result<()> {
+        // (Longshot Mods is built in: back in the list before it is shown or searched. Its failure is said beside the
+        // repositories that do load, never in their place)
+        let setup = if section == Section::Installed {
+            None
+        } else {
+            self.ensure_longshot_mods(root).err()
+        };
+        self.load_list(root, section)?;
+        if let Some(e) = setup
+            && !self.basic
+        {
+            // (after what the list said of its own repositories, never in its place)
+            let said = format!("{e:#}");
+            self.message = if self.message.is_empty() {
+                said
+            } else {
+                format!("{}\n{said}", self.message)
+            };
+            self.failed = true;
+        }
+        Ok(())
+    }
+
+    fn load_list(&mut self, root: &Path, section: Section) -> Result<()> {
         self.section = section;
         self.rows.clear();
         self.catalog.clear();
@@ -937,6 +961,11 @@ impl Screen {
             } else {
                 self.selection as i32
             });
+            // (Longshot's own is built in: no Remove for it)
+            m.set_sheet_built_in(super::actions::is_longshot_mods(field(
+                self.selected(),
+                "url",
+            )));
             self.paint_review(ui);
             m.set_status(self.message.as_str().into());
             m.set_status_error(self.failed && !self.message.is_empty());
@@ -1268,7 +1297,7 @@ impl Screen {
     /// A repository as the page names it: Longshot's own always "Longshot Mods", another by the name `source list`
     /// gave it, else by its host.
     pub(super) fn source_label(&self, url: &str) -> String {
-        if url == super::actions::LONGSHOT_MODS {
+        if super::actions::is_longshot_mods(url) {
             return LONGSHOT_MODS_NAME.to_owned();
         }
         self.source_names
@@ -1675,7 +1704,7 @@ pub(super) const LONGSHOT_MODS_NAME: &str = "Longshot Mods";
 
 /// A repository's name as the launcher shows it: Longshot's own always as "Longshot Mods", whatever its file says.
 fn repository_name(r: &Value) -> &str {
-    if field(r, "url") == super::actions::LONGSHOT_MODS {
+    if super::actions::is_longshot_mods(field(r, "url")) {
         LONGSHOT_MODS_NAME
     } else {
         name(r)
@@ -1721,5 +1750,36 @@ mod catalog_tests {
         assert_eq!(fallback.initials, "E");
         assert!(fallback.browser_url.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn longshot_mods_is_named_the_same_at_its_former_address() {
+        let screen = Screen {
+            source_names: vec![
+                (
+                    super::super::actions::LONGSHOT_MODS_FORMER[0].to_owned(),
+                    "Old name".to_owned(),
+                ),
+                (
+                    "https://example.org/repo.json".to_owned(),
+                    "Example".to_owned(),
+                ),
+            ],
+            ..Default::default()
+        };
+        for url in [
+            super::super::actions::LONGSHOT_MODS,
+            super::super::actions::LONGSHOT_MODS_FORMER[0],
+        ] {
+            assert_eq!(screen.source_label(url), LONGSHOT_MODS_NAME);
+            let row = serde_json::json!({"url": url, "name": "Whatever the file says"});
+            assert_eq!(repository_name(&row), LONGSHOT_MODS_NAME);
+        }
+        assert_eq!(
+            screen.source_label("https://example.org/repo.json"),
+            "Example"
+        );
+        let other = serde_json::json!({"url": "https://example.org/repo.json", "name": "Example"});
+        assert_eq!(repository_name(&other), "Example");
     }
 }
