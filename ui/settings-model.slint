@@ -136,6 +136,20 @@ export global Preferences {
     callback dlss5-add();
     callback dlss5-answer(bool);
     callback dlss5-remove(int);
+    // (Windows) the player's MFG Unlocker (src/preferences/mfg.rs): shown with an NVIDIA RTX 20, 30 or 40 GPU, none found, or
+    // a copy already added
+    in property <bool> mfg-shown;
+    in property <Dlss5Row> mfg-row;
+    in property <bool> mfg-busy;
+    in property <int> mfg-percent;
+    in property <[Dlss5Note]> mfg-notes;
+    in property <string> mfg-folder;
+    // (the question about a file GitHub's release lists could not be asked of: empty, no question)
+    in property <string> mfg-confirm;
+    callback mfg-check();
+    callback mfg-add();
+    callback mfg-answer(bool);
+    callback mfg-remove();
     callback navigate(Page);
     pure callback bundled-license(int) -> string;
 }

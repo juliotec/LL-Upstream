@@ -2432,5 +2432,22 @@
   "Switch": "切り替える",
   "You have the stable launcher {0} installed, and this download is {1}. Switch to the nightly channel, or open the launcher you have.": "安定版ランチャー {0} がインストールされていますが、このダウンロードは {1} です。Nightly チャンネルに切り替えるか、インストール済みのランチャーを開いてください。",
   "You have the nightly launcher {0} installed, and this download is {1}. Switch to the stable channel, or open the launcher you have. Stable updates arrive once a stable release is newer than this one.": "Nightly ランチャー {0} がインストールされていますが、このダウンロードは {1} です。安定版チャンネルに切り替えるか、インストール済みのランチャーを開いてください。安定版のアップデートは、これより新しい安定版が出たときに届きます。",
-  "Close the Longshot Launcher, then choose Switch again.": "Longshot Launcher を閉じてから、もう一度「切り替える」を選んでください。"
+  "Close the Longshot Launcher, then choose Switch again.": "Longshot Launcher を閉じてから、もう一度「切り替える」を選んでください。",
+  "MFG UNLOCKER (COMMUNITY MOD)": "MFG UNLOCKER（コミュニティ MOD）",
+  "Add MFG Unlocker file…": "MFG Unlocker のファイルを追加…",
+  "A community mod, made neither by NVIDIA nor by Longshot. It lets DLSS Frame Generation run on RTX 30 GPUs (on RTX 20 as an experiment) and make more than one frame on RTX 40 GPUs.": "NVIDIA でも Longshot でもなく、コミュニティが作った MOD です。RTX 30 の GPU で DLSS フレーム生成を動かし（RTX 20 では試験的に）、RTX 40 の GPU では 1 枚より多くのフレームを生成できるようにします。",
+  "Your MFG Unlocker file (MFGUnlocker.dll)": "お使いの MFG Unlocker ファイル（MFGUnlocker.dll）",
+  "Added. The game uses it from its next start, in a version with Frame Generation through NVIDIA Streamline on.": "追加しました。NVIDIA Streamline によるフレーム生成がオンのバージョンで、ゲームの次回起動から使われます。",
+  "This is not MFG Unlocker (MFGUnlocker.dll).": "これは MFG Unlocker（MFGUnlocker.dll）ではありません。",
+  "This MFG Unlocker is too old: Longshot needs version {0} or newer.": "この MFG Unlocker は古すぎます。Longshot にはバージョン {0} 以降が必要です。",
+  "This file cannot stand in for winmm.dll: it lacks {0}, which the game needs.": "このファイルは winmm.dll の代わりになりません。ゲームに必要な {0} がありません。",
+  "A folder on the way to the MFG Unlocker file is a link, so the launcher does not write there.": "MFG Unlocker のファイルまでの途中にあるフォルダーがリンクのため、ランチャーはそこに書き込みません。",
+  "Longshot does not include or download MFG Unlocker. Add the MFGUnlocker.dll you have: the launcher checks it and copies it to {0}. Then turn on Frame Generation through NVIDIA Streamline for a version: at each Play the launcher puts the copy beside that version's game as winmm.dll. Removing it here, or turning Streamline off, takes it away again.": "Longshot は MFG Unlocker を同梱もダウンロードもしません。お持ちの MFGUnlocker.dll を追加してください。ランチャーが確認して {0} にコピーします。次に、バージョンで NVIDIA Streamline によるフレーム生成をオンにしてください。プレイのたびに、ランチャーがコピーをそのバージョンのゲームの横に winmm.dll として置きます。ここで削除するか Streamline をオフにすると、再び取り除きます。",
+  "This is not an official MFG Unlocker release: no release on GitHub lists this file's SHA-256.": "これは MFG Unlocker の公式リリースではありません。GitHub のどのリリースにも、このファイルの SHA-256 はありません。",
+  "Checked with GitHub: it is the official MFG Unlocker release {0}.": "GitHub で確認済み: MFG Unlocker の公式リリース {0} です。",
+  "It could not be checked with MFG Unlocker's releases on GitHub, so it was added on its other checks.": "GitHub の MFG Unlocker のリリースと照合できなかったため、ほかの確認結果に基づいて追加しました。",
+  "Add MFG Unlocker without GitHub's check?": "GitHub での確認なしで MFG Unlocker を追加しますか？",
+  "Add anyway": "それでも追加",
+  "MFG Unlocker's releases on GitHub could not be checked just now, so this file is not confirmed as an official release. It passed the other checks. Windows loads it into the game at each Play. Add it anyway?": "いま GitHub の MFG Unlocker のリリースを確認できなかったため、このファイルは公式リリースとして確認されていません。ほかの確認には合格しています。プレイのたびに Windows がこれをゲームに読み込みます。それでも追加しますか？",
+  "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "追加しませんでした。GitHub で確認できなかったためです。ランチャーのコピーは元のままです。"
 }

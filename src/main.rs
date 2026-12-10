@@ -27,6 +27,7 @@ mod home;
 mod i18n;
 mod live;
 mod logbook;
+mod mfg;
 mod mods;
 mod players;
 mod preferences;

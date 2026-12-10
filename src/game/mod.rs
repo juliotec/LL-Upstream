@@ -52,6 +52,39 @@ pub(crate) use library::FETCH_LOCK;
 pub(crate) use library::{check_move_record, forget_moved_version, record_moved_version};
 pub use library::{install_root, managed_folders, owned_folder};
 
+/// The game folders where a Play may have placed MFG Unlocker ([`crate::mfg::take_away_from`]): each folder in the
+/// `builds` of every folder that may hold a version ([`library::version_candidates`]), none through a link. No ownership
+/// or builder check: [`crate::mfg::sync`] deletes only the files its own record in a folder holds, by content, so a
+/// folder it never placed anything in is left as it is, and a version whose check would fail is still cleaned. A
+/// version with no `builds` has none; a list that can't be read is an error, never taken as empty.
+pub(crate) fn game_folders(root: &Path) -> Result<Vec<std::path::PathBuf>> {
+    use anyhow::Context as _;
+    let mut folders = Vec::new();
+    for version in library::version_candidates(root)? {
+        let builds = version.join("builds");
+        if versions::linked(&builds) {
+            continue;
+        }
+        let entries = match std::fs::read_dir(&builds) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("Could not list {}.", home::display(&builds)));
+            }
+        };
+        for entry in entries {
+            let entry =
+                entry.with_context(|| format!("Could not list {}.", home::display(&builds)))?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() && !versions::linked(&path) {
+                folders.push(path);
+            }
+        }
+    }
+    Ok(folders)
+}
+
 /// Every version folder that describes itself.
 pub(crate) fn playable_folders(root: &Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
     Ok(versions::listed(root)?

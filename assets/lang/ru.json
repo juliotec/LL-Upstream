@@ -2585,5 +2585,22 @@
   "Switch": "Перейти",
   "You have the stable launcher {0} installed, and this download is {1}. Switch to the nightly channel, or open the launcher you have.": "У вас установлен стабильный лаунчер {0}, а эта загрузка — {1}. Перейдите на канал nightly или откройте свой лаунчер.",
   "You have the nightly launcher {0} installed, and this download is {1}. Switch to the stable channel, or open the launcher you have. Stable updates arrive once a stable release is newer than this one.": "У вас установлен nightly-лаунчер {0}, а эта загрузка — {1}. Перейдите на стабильный канал или откройте свой лаунчер. Стабильные обновления появятся, когда стабильная версия станет новее этой.",
-  "Close the Longshot Launcher, then choose Switch again.": "Закройте Longshot Launcher, затем снова нажмите «Перейти»."
+  "Close the Longshot Launcher, then choose Switch again.": "Закройте Longshot Launcher, затем снова нажмите «Перейти».",
+  "MFG UNLOCKER (COMMUNITY MOD)": "MFG UNLOCKER (МОД СООБЩЕСТВА)",
+  "Add MFG Unlocker file…": "Добавить файл MFG Unlocker…",
+  "A community mod, made neither by NVIDIA nor by Longshot. It lets DLSS Frame Generation run on RTX 30 GPUs (on RTX 20 as an experiment) and make more than one frame on RTX 40 GPUs.": "Мод сообщества, созданный не NVIDIA и не Longshot. Он позволяет DLSS Frame Generation работать на видеокартах RTX 30 (на RTX 20 — экспериментально) и создавать больше одного кадра на видеокартах RTX 40.",
+  "Your MFG Unlocker file (MFGUnlocker.dll)": "Ваш файл MFG Unlocker (MFGUnlocker.dll)",
+  "Added. The game uses it from its next start, in a version with Frame Generation through NVIDIA Streamline on.": "Добавлен. Игра использует его со следующего запуска в версии с включённой генерацией кадров через NVIDIA Streamline.",
+  "This is not MFG Unlocker (MFGUnlocker.dll).": "Это не MFG Unlocker (MFGUnlocker.dll).",
+  "This MFG Unlocker is too old: Longshot needs version {0} or newer.": "Этот MFG Unlocker слишком старый: Longshot нужна версия {0} или новее.",
+  "This file cannot stand in for winmm.dll: it lacks {0}, which the game needs.": "Этот файл не может заменить winmm.dll: в нём нет {0}, а это нужно игре.",
+  "A folder on the way to the MFG Unlocker file is a link, so the launcher does not write there.": "Папка на пути к файлу MFG Unlocker является ссылкой, поэтому лаунчер туда не пишет.",
+  "Longshot does not include or download MFG Unlocker. Add the MFGUnlocker.dll you have: the launcher checks it and copies it to {0}. Then turn on Frame Generation through NVIDIA Streamline for a version: at each Play the launcher puts the copy beside that version's game as winmm.dll. Removing it here, or turning Streamline off, takes it away again.": "Longshot не содержит и не скачивает MFG Unlocker. Добавьте имеющийся у вас MFGUnlocker.dll: лаунчер проверит его и скопирует в {0}. Затем включите для версии генерацию кадров через NVIDIA Streamline: при каждом нажатии «Играть» лаунчер кладёт копию рядом с игрой этой версии под именем winmm.dll. Если удалить его здесь или выключить Streamline, лаунчер снова её уберёт.",
+  "This is not an official MFG Unlocker release: no release on GitHub lists this file's SHA-256.": "Это не официальный выпуск MFG Unlocker: ни один выпуск на GitHub не содержит SHA-256 этого файла.",
+  "Checked with GitHub: it is the official MFG Unlocker release {0}.": "Проверено через GitHub: это официальный выпуск MFG Unlocker {0}.",
+  "It could not be checked with MFG Unlocker's releases on GitHub, so it was added on its other checks.": "Не удалось проверить его по выпускам MFG Unlocker на GitHub, поэтому он добавлен по результатам остальных проверок.",
+  "Add MFG Unlocker without GitHub's check?": "Добавить MFG Unlocker без проверки через GitHub?",
+  "Add anyway": "Всё равно добавить",
+  "MFG Unlocker's releases on GitHub could not be checked just now, so this file is not confirmed as an official release. It passed the other checks. Windows loads it into the game at each Play. Add it anyway?": "Сейчас не удалось проверить выпуски MFG Unlocker на GitHub, поэтому этот файл не подтверждён как официальный выпуск. Остальные проверки он прошёл. Windows загружает его в игру при каждом нажатии «Играть». Всё равно добавить?",
+  "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "Не добавлен: его не удалось проверить через GitHub. Копия лаунчера осталась прежней."
 }

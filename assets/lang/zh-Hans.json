@@ -2432,5 +2432,22 @@
   "Switch": "切换",
   "You have the stable launcher {0} installed, and this download is {1}. Switch to the nightly channel, or open the launcher you have.": "你已安装稳定版启动器 {0}，而此下载为 {1}。切换到 Nightly 通道，或打开你已有的启动器。",
   "You have the nightly launcher {0} installed, and this download is {1}. Switch to the stable channel, or open the launcher you have. Stable updates arrive once a stable release is newer than this one.": "你已安装 Nightly 启动器 {0}，而此下载为 {1}。切换到稳定版通道，或打开你已有的启动器。当有比此版本更新的稳定版时，你将收到稳定版更新。",
-  "Close the Longshot Launcher, then choose Switch again.": "请关闭 Longshot Launcher，然后再次选择“切换”。"
+  "Close the Longshot Launcher, then choose Switch again.": "请关闭 Longshot Launcher，然后再次选择“切换”。",
+  "MFG UNLOCKER (COMMUNITY MOD)": "MFG UNLOCKER（社区模组）",
+  "Add MFG Unlocker file…": "添加 MFG Unlocker 文件…",
+  "A community mod, made neither by NVIDIA nor by Longshot. It lets DLSS Frame Generation run on RTX 30 GPUs (on RTX 20 as an experiment) and make more than one frame on RTX 40 GPUs.": "社区制作的模组，并非由 NVIDIA 或 Longshot 制作。它让 DLSS 帧生成可以在 RTX 30 GPU 上运行（在 RTX 20 上为实验性），并在 RTX 40 GPU 上生成不止一帧。",
+  "Your MFG Unlocker file (MFGUnlocker.dll)": "你的 MFG Unlocker 文件（MFGUnlocker.dll）",
+  "Added. The game uses it from its next start, in a version with Frame Generation through NVIDIA Streamline on.": "已添加。在开启了通过 NVIDIA Streamline 进行帧生成的版本中，游戏从下次启动起使用它。",
+  "This is not MFG Unlocker (MFGUnlocker.dll).": "这不是 MFG Unlocker（MFGUnlocker.dll）。",
+  "This MFG Unlocker is too old: Longshot needs version {0} or newer.": "此 MFG Unlocker 太旧：Longshot 需要 {0} 或更新版本。",
+  "This file cannot stand in for winmm.dll: it lacks {0}, which the game needs.": "此文件无法代替 winmm.dll：它缺少游戏需要的 {0}。",
+  "A folder on the way to the MFG Unlocker file is a link, so the launcher does not write there.": "通往 MFG Unlocker 文件的路径上有一个文件夹是链接，因此启动器不会在那里写入。",
+  "Longshot does not include or download MFG Unlocker. Add the MFGUnlocker.dll you have: the launcher checks it and copies it to {0}. Then turn on Frame Generation through NVIDIA Streamline for a version: at each Play the launcher puts the copy beside that version's game as winmm.dll. Removing it here, or turning Streamline off, takes it away again.": "Longshot 不包含也不下载 MFG Unlocker。添加你已有的 MFGUnlocker.dll：启动器会检查它并复制到 {0}。然后为某个版本开启通过 NVIDIA Streamline 进行帧生成：每次开始游戏时，启动器都会把副本作为 winmm.dll 放在该版本的游戏旁边。在这里移除它或关闭 Streamline，会再次将其移走。",
+  "This is not an official MFG Unlocker release: no release on GitHub lists this file's SHA-256.": "这不是 MFG Unlocker 的官方版本：GitHub 上没有任何版本列出此文件的 SHA-256。",
+  "Checked with GitHub: it is the official MFG Unlocker release {0}.": "已通过 GitHub 检查：这是 MFG Unlocker 的官方版本 {0}。",
+  "It could not be checked with MFG Unlocker's releases on GitHub, so it was added on its other checks.": "无法与 GitHub 上的 MFG Unlocker 版本核对，因此根据其他检查结果添加了它。",
+  "Add MFG Unlocker without GitHub's check?": "不经 GitHub 检查就添加 MFG Unlocker？",
+  "Add anyway": "仍然添加",
+  "MFG Unlocker's releases on GitHub could not be checked just now, so this file is not confirmed as an official release. It passed the other checks. Windows loads it into the game at each Play. Add it anyway?": "目前无法检查 GitHub 上的 MFG Unlocker 版本，因此此文件未被确认为官方版本。它通过了其他检查。每次开始游戏时，Windows 都会把它加载到游戏中。仍然添加吗？",
+  "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "未添加：无法通过 GitHub 检查它。启动器的副本保持原样。"
 }

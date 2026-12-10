@@ -15,6 +15,7 @@ These are the default application paths. Linux uses absolute `XDG_DATA_HOME` and
 | Save backups | `~/.local/share/longshot/save-backups/` | `%LOCALAPPDATA%\Longshot\save-backups\` | `Longshot/data/save-backups/` |
 | The game's user folder (recordings, mod screenshots, mouse sensitivity, temporary files) | `~/.local/share/longshot/` | `%APPDATA%\Longshot\` | `Longshot/data/profiles/<id>/user/` |
 | DLSS 5 files added in Settings | not used | `%LOCALAPPDATA%\Longshot\ngx\` | `Longshot/data/ngx/` |
+| MFG Unlocker added in Settings (each Play copies it beside the game as `winmm.dll`) | not used | `%LOCALAPPDATA%\Longshot\mfg\` | `Longshot/data/mfg/` |
 | Windows sandbox's permission record and crash dump scratch | none | `%LOCALAPPDATA%\Longshot\sandbox\` | `Longshot/data/sandbox/` |
 | The game's own Mesa and NVIDIA shader caches (Linux) | `~/.cache/longshot/{mesa,nvidia}/` | the driver's own folders | `driver-cache/` in the builder's cache |
 | Desktop integration | `$XDG_DATA_HOME/applications/longshot-launcher.desktop` and `icons/hicolor/512x512/apps/longshot-launcher.png`; when the first-run question's tick is left on, or Settings adds it, also `longshot-launcher.desktop` in the account's desktop folder (`XDG_DESKTOP_DIR`, else `~/Desktop` when that directory exists) | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\` and the current user's LongshotLauncher uninstall entry | `Longshot/.portable` records the portable run mode, not a desktop-integration choice |
@@ -31,10 +32,10 @@ installed user folder are copied into the profile's, and kept where they were. D
 
 **Settings → Launcher → Convert to portable…** moves an installed launcher into a folder you choose, and **Install…**
 moves a portable one to the installed places above. The program, the settings and logs, profiles, saves, mods, installed
-versions, save backups, NFC tags, the builder's cache and shader store and, on Windows, DLSS 5 files (`ngx`) and the
-sandbox's record go into the other column of the table. A folder chosen for the data or cache in Settings is moved
-too, and the new copy follows its own layout again. DLSS 5 files or a sandbox record the new place already has are
-kept, and so are the old ones, where they were. The folder must hold links (not FAT32 or exFAT).
+versions, save backups, NFC tags, the builder's cache and shader store and, on Windows, DLSS 5 files (`ngx`), MFG
+Unlocker (`mfg`) and the sandbox's record go into the other column of the table. A folder chosen for the data or cache in Settings is moved
+too, and the new copy follows its own layout again. DLSS 5 files, MFG Unlocker or a sandbox record the new place
+already has are kept, and so are the old ones, where they were. The folder must hold links (not FAT32 or exFAT).
 
 The move is a transaction:
 

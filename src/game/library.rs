@@ -177,6 +177,71 @@ pub(super) fn owned_candidates(home: &Path) -> Result<Vec<PathBuf>> {
     Ok(result)
 }
 
+/// Every folder that may hold a version of this launcher's, for a list that must not miss one
+/// ([`super::game_folders`]): each folder in the default versions folder, and each folder a version location record
+/// names. No ownership or builder check, as [`owned_candidates`] makes (a folder whose check fails is in this list too),
+/// and none through a link: a record whose folder has a link in its path is left out, as the version scan leaves it
+/// ([`safe_path`]). Only a path that is not there counts as none: a folder, record or list that can't be looked at or
+/// read is an error, by its path
+pub(super) fn version_candidates(home: &Path) -> Result<Vec<PathBuf>> {
+    let mut result = Vec::new();
+    let default = home.join("versions");
+    ensure!(!linked(&default), "The default versions folder is a link.");
+    let unreadable = |path: &Path| format!("Could not read {}.", home::display(path));
+    if plain_kind(&default).map_err(|()| anyhow::anyhow!(unreadable(&default)))? == Some(true) {
+        for entry in fs::read_dir(&default).with_context(|| unreadable(&default))? {
+            let folder = entry.with_context(|| unreadable(&default))?.path();
+            if plain_kind(&folder).map_err(|()| anyhow::anyhow!(unreadable(&folder)))? == Some(true)
+            {
+                result.push(folder);
+            }
+        }
+    }
+    let locations = home.join(LOCATIONS);
+    if plain_kind(&locations).map_err(|()| anyhow::anyhow!(unreadable(&locations)))? != Some(true) {
+        return Ok(result);
+    }
+    for entry in fs::read_dir(&locations).with_context(|| unreadable(&locations))? {
+        let path = entry.with_context(|| unreadable(&locations))?.path();
+        if !path.extension().is_some_and(|e| e == "json") {
+            continue;
+        }
+        let record = home::read_json(&path).with_context(|| unreadable(&path))?;
+        // (a record that names no folder, as text, is damaged: the version it was for can't be found, so it is an error,
+        // never a skip)
+        let Some(folder) = record["folder"]
+            .as_str()
+            .filter(|folder| !folder.is_empty())
+            .map(PathBuf::from)
+        else {
+            anyhow::bail!(
+                "{} names no version folder: the version it records could not be listed.",
+                home::display(&path)
+            );
+        };
+        if !safe_path(&folder) || result.contains(&folder) {
+            continue;
+        }
+        if plain_kind(&folder).map_err(|()| anyhow::anyhow!(unreadable(&folder)))? == Some(true) {
+            result.push(folder);
+        }
+    }
+    Ok(result)
+}
+
+/// What is at path, by its own metadata (a link not followed): Some(true) a folder, Some(false) a file, None nothing
+/// there or a link; Err when it can't be looked at (any error but not found)
+fn plain_kind(path: &Path) -> std::result::Result<Option<bool>, ()> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+        Ok(meta) if crate::fsx::is_link(&meta) => Ok(None),
+        Ok(meta) if meta.is_dir() => Ok(Some(true)),
+        Ok(meta) if meta.is_file() => Ok(Some(false)),
+        Ok(_) => Ok(None),
+    }
+}
+
 pub fn managed_folders(home: &Path) -> Result<Vec<PathBuf>> {
     let mut result = owned_candidates(home)?;
     if let Ok(reserved) = super::registry::stable_only(home) {

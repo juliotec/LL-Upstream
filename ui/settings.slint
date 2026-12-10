@@ -184,7 +184,7 @@ export component SettingsPage inherits HorizontalLayout {
                     label: item.name;
                     detail: item.summary;
                     selected: Preferences.section == item.section;
-                    clicked => { if !Players.busy && !Preferences.cleaning && !Preferences.dlss5-busy { Preferences.section = item.section; } }
+                    clicked => { if !Players.busy && !Preferences.cleaning && !Preferences.dlss5-busy && !Preferences.mfg-busy { Preferences.section = item.section; } }
                 }
             }
         }
@@ -267,7 +267,7 @@ export component SettingsPage inherits HorizontalLayout {
                                 }
                             }
                             if Preferences.section == SettingsGroup.game: VerticalLayout {
-                                init => { if Game.windows { Game.check-nvidia-cache(); Preferences.dlss5-check(); } if Preferences.linux { Preferences.check-controller-rules(); } }
+                                init => { if Game.windows { Game.check-nvidia-cache(); Preferences.dlss5-check(); Preferences.mfg-check(); } if Preferences.linux { Preferences.check-controller-rules(); } }
                                 alignment: start;
                                 spacing: 26px;
 
@@ -307,7 +307,7 @@ export component SettingsPage inherits HorizontalLayout {
 
                                 Action {
                                     label: Locale.t("Manage storage");
-                                    enabled: !Preferences.dlss5-busy;
+                                    enabled: !Preferences.dlss5-busy && !Preferences.mfg-busy;
                                     clicked => { Preferences.section = SettingsGroup.storage; }
                                 }
 
@@ -375,6 +375,67 @@ export component SettingsPage inherits HorizontalLayout {
                                     Hint {
                                         text: Locale.fill(Locale.t("Longshot does not include or download NVIDIA's DLSS 5. Add the files you have: the launcher tells NVIDIA's own file from the community FP16 file and copies each to {0}, which every version uses and no update changes."), Preferences.dlss5-folder, "")
                                             + " " + Locale.t("They need a version built with NVIDIA DLSS. Turn DLSS 5 on in the game's Graphics tab. A file in a version's own ngx folder comes first.");
+                                    }
+                                }
+                                // (Windows, an NVIDIA RTX 20, 30 or 40 GPU: the player's own MFG Unlocker, copied once; each Play puts it
+                                // beside the game as winmm.dll for a version that takes Streamline, and takes it away otherwise)
+                                if Game.windows && Preferences.mfg-shown: VerticalLayout {
+                                    spacing: 14px;
+
+                                    Kicker {
+                                        text: Locale.t("MFG UNLOCKER (COMMUNITY MOD)");
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 14px;
+                                        cross-axis-alignment: center;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 4px;
+                                            Text {
+                                                text: Preferences.mfg-row.title;
+                                                color: Ink.text;
+                                                font-weight: 700;
+                                                font-size: 17px;
+                                                wrap: word-wrap;
+                                            }
+                                            Hint { text: Locale.t(Preferences.mfg-row.about); }
+                                            Hint {
+                                                text: Locale.fill(Locale.t(Preferences.mfg-row.line), Preferences.mfg-row.value, "");
+                                                color: Ink.sand;
+                                            }
+                                        }
+                                        if Preferences.mfg-row.removable: Action {
+                                            label: Locale.t("Remove");
+                                            enabled: !Preferences.mfg-busy && !Game.busy && !Game.playing;
+                                            clicked => { Preferences.mfg-remove(); }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 14px;
+                                        cross-axis-alignment: center;
+
+                                        Action {
+                                            label: Locale.t("Add MFG Unlocker file…");
+                                            // (also while this launcher builds or plays: an Add writes only its own copy)
+                                            enabled: !Preferences.mfg-busy && !Preferences.cleaning && !Preferences.relocating && !Preferences.changing-folder;
+                                            clicked => { Preferences.mfg-add(); }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 4px;
+                                            if Preferences.mfg-busy && Preferences.mfg-percent >= 0: Hint {
+                                                text: Locale.fill(Locale.t("Copying and checking… {0}%"), "" + Preferences.mfg-percent, "");
+                                                color: Ink.sand;
+                                            }
+                                            for note in Preferences.mfg-notes: Hint {
+                                                text: Locale.fill(Locale.t(note.text), note.value, "");
+                                                color: note.bad ? Ink.gold : Ink.sage;
+                                            }
+                                        }
+                                    }
+                                    Hint {
+                                        text: Locale.fill(Locale.t("Longshot does not include or download MFG Unlocker. Add the MFGUnlocker.dll you have: the launcher checks it and copies it to {0}. Then turn on Frame Generation through NVIDIA Streamline for a version: at each Play the launcher puts the copy beside that version's game as winmm.dll. Removing it here, or turning Streamline off, takes it away again."), Preferences.mfg-folder, "");
                                     }
                                 }
                             }

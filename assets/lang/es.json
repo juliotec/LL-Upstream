@@ -2534,5 +2534,22 @@
   "Switch": "Cambiar",
   "You have the stable launcher {0} installed, and this download is {1}. Switch to the nightly channel, or open the launcher you have.": "Tienes instalado el launcher estable {0} y esta descarga es {1}. Cambia al canal nightly o abre el launcher que tienes.",
   "You have the nightly launcher {0} installed, and this download is {1}. Switch to the stable channel, or open the launcher you have. Stable updates arrive once a stable release is newer than this one.": "Tienes instalado el launcher nightly {0} y esta descarga es {1}. Cambia al canal estable o abre el launcher que tienes. Las actualizaciones estables llegarán cuando una versión estable sea más reciente que esta.",
-  "Close the Longshot Launcher, then choose Switch again.": "Cierra el Longshot Launcher y luego elige Cambiar de nuevo."
+  "Close the Longshot Launcher, then choose Switch again.": "Cierra el Longshot Launcher y luego elige Cambiar de nuevo.",
+  "MFG UNLOCKER (COMMUNITY MOD)": "MFG UNLOCKER (MOD DE LA COMUNIDAD)",
+  "Add MFG Unlocker file…": "Añadir archivo de MFG Unlocker…",
+  "A community mod, made neither by NVIDIA nor by Longshot. It lets DLSS Frame Generation run on RTX 30 GPUs (on RTX 20 as an experiment) and make more than one frame on RTX 40 GPUs.": "Un mod de la comunidad, no creado por NVIDIA ni por Longshot. Permite que DLSS Frame Generation funcione en GPU RTX 30 (en RTX 20, de forma experimental) y genere más de un fotograma en GPU RTX 40.",
+  "Your MFG Unlocker file (MFGUnlocker.dll)": "Tu archivo de MFG Unlocker (MFGUnlocker.dll)",
+  "Added. The game uses it from its next start, in a version with Frame Generation through NVIDIA Streamline on.": "Añadido. El juego lo usa desde su próximo inicio, en una versión con la generación de fotogramas con NVIDIA Streamline activada.",
+  "This is not MFG Unlocker (MFGUnlocker.dll).": "Esto no es MFG Unlocker (MFGUnlocker.dll).",
+  "This MFG Unlocker is too old: Longshot needs version {0} or newer.": "Este MFG Unlocker es demasiado antiguo: Longshot necesita la versión {0} o posterior.",
+  "This file cannot stand in for winmm.dll: it lacks {0}, which the game needs.": "Este archivo no puede sustituir a winmm.dll: le falta {0}, que el juego necesita.",
+  "A folder on the way to the MFG Unlocker file is a link, so the launcher does not write there.": "Una carpeta en el camino al archivo de MFG Unlocker es un enlace, así que el launcher no escribe ahí.",
+  "Longshot does not include or download MFG Unlocker. Add the MFGUnlocker.dll you have: the launcher checks it and copies it to {0}. Then turn on Frame Generation through NVIDIA Streamline for a version: at each Play the launcher puts the copy beside that version's game as winmm.dll. Removing it here, or turning Streamline off, takes it away again.": "Longshot no incluye ni descarga MFG Unlocker. Añade el MFGUnlocker.dll que tengas: el launcher lo comprueba y lo copia en {0}. Después activa la generación de fotogramas con NVIDIA Streamline en una versión: en cada Jugar, el launcher pone la copia junto al juego de esa versión como winmm.dll. Si lo quitas aquí o desactivas Streamline, la vuelve a quitar.",
+  "This is not an official MFG Unlocker release: no release on GitHub lists this file's SHA-256.": "Esta no es una versión oficial de MFG Unlocker: ninguna versión en GitHub incluye el SHA-256 de este archivo.",
+  "Checked with GitHub: it is the official MFG Unlocker release {0}.": "Comprobado con GitHub: es la versión oficial {0} de MFG Unlocker.",
+  "It could not be checked with MFG Unlocker's releases on GitHub, so it was added on its other checks.": "No se pudo comprobar con las versiones de MFG Unlocker en GitHub, así que se añadió según las demás comprobaciones.",
+  "Add MFG Unlocker without GitHub's check?": "¿Añadir MFG Unlocker sin la comprobación de GitHub?",
+  "Add anyway": "Añadir de todos modos",
+  "MFG Unlocker's releases on GitHub could not be checked just now, so this file is not confirmed as an official release. It passed the other checks. Windows loads it into the game at each Play. Add it anyway?": "No se pudieron comprobar ahora las versiones de MFG Unlocker en GitHub, así que este archivo no está confirmado como versión oficial. Ha superado las demás comprobaciones. Windows lo carga en el juego en cada Jugar. ¿Añadirlo de todos modos?",
+  "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "No añadido: no se pudo comprobar con GitHub. La copia del launcher se queda como estaba."
 }

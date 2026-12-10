@@ -1,7 +1,7 @@
 //! Bulk cleanup enumerates the launcher's own files first. A custom work folder,
 //! a registered external installation, and a source dump can all share a drive.
 use super::{CACHES, Protected, Protection, Removal, is_link, removal_target};
-use crate::{dlss5, game, home, players};
+use crate::{dlss5, game, home, mfg, players};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
@@ -18,6 +18,9 @@ enum Kind {
     Preferences,
     /// (Windows) one of the DLSS 5 files the launcher copied ([`dlss5::added`]), removed only while it is still the launcher's
     Dlss5(dlss5::Kind),
+    /// (Windows) the launcher's copy of MFG Unlocker ([`mfg::added`]); the copies Play placed beside builds that stay go
+    /// with it
+    Mfg,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -27,6 +30,7 @@ pub struct Plan {
     /// The uninstaller's plan: the launcher's builds stay, as its dialog promises
     keep_versions: bool,
     dlss5: Option<PathBuf>,
+    mfg: Option<PathBuf>,
     entries: BTreeMap<PathBuf, Kind>,
 }
 
@@ -46,10 +50,18 @@ impl Plan {
                 &self.root,
                 self.include_profiles,
                 self.keep_versions,
-                self.dlss5.as_deref()
+                self.dlss5.as_deref(),
+                self.mfg.as_deref()
             )?,
             "The folders changed. Review the list again before removing anything."
         );
+        // (the game folders where Play may have placed MFG Unlocker, found before anything is removed)
+        let games = if self.entries.values().any(|kind| *kind == Kind::Mfg) {
+            game::game_folders(&self.root)?
+        } else {
+            Vec::new()
+        };
+        let mut mfg_done = false;
         // (a build from source holding its folder: nothing is removed until it is done)
         let mut _locks = Vec::new();
         for (path, kind) in &self.entries {
@@ -75,7 +87,7 @@ impl Plan {
                 Kind::Cache | Kind::UserData => {
                     Removal::Directory.execute(path)?;
                 }
-                Kind::File | Kind::Preferences | Kind::Dlss5(_) => {}
+                Kind::File | Kind::Preferences | Kind::Dlss5(_) | Kind::Mfg => {}
             }
         }
         for (path, kind) in &self.entries {
@@ -85,6 +97,13 @@ impl Plan {
                 Kind::Dlss5(dlss5) => {
                     if let Some(folder) = &self.dlss5 {
                         remove_dlss5(folder, *dlss5)?;
+                    }
+                }
+                // (the copy and every placed one in one go, once, whichever of them the plan lists)
+                Kind::Mfg if !mfg_done => {
+                    mfg_done = true;
+                    if let Some(folder) = &self.mfg {
+                        remove_mfg(&games, folder)?;
                     }
                 }
                 _ => {}
@@ -104,21 +123,51 @@ fn remove_dlss5(folder: &Path, kind: dlss5::Kind) -> Result<()> {
     }
 }
 
+/// The launcher's copy of MFG Unlocker removed, after the copies Play placed in games (the builds that stay) are taken
+/// away; a file there that is not the launcher's stays
+fn remove_mfg(games: &[PathBuf], folder: &Path) -> Result<()> {
+    let _work = mfg::exclusive();
+    if let Some((game, error)) = mfg::take_away_from(games).into_iter().next() {
+        return Err(error).with_context(|| {
+            format!(
+                "Could not take MFG Unlocker away from {}.",
+                home::display(game.as_path())
+            )
+        });
+    }
+    mfg::remove(folder)
+        .map(|_| ())
+        .map_err(|error| anyhow::anyhow!("Could not remove the MFG Unlocker file: {error}"))
+}
+
 pub fn plan(root: &Path, include_profiles: bool) -> Result<Plan> {
-    plan_with(root, include_profiles, false, dlss5::folder().as_deref())
+    plan_with(
+        root,
+        include_profiles,
+        false,
+        dlss5::folder().as_deref(),
+        mfg::folder().as_deref(),
+    )
 }
 
 /// The uninstaller's "also remove launcher data": the caches and settings, never profiles, save backups or builds.
 pub fn plan_for_uninstall(root: &Path) -> Result<Plan> {
-    plan_with(root, false, true, dlss5::folder().as_deref())
+    plan_with(
+        root,
+        false,
+        true,
+        dlss5::folder().as_deref(),
+        mfg::folder().as_deref(),
+    )
 }
 
-/// The plan, with the DLSS 5 files' folder (none: none on this system)
+/// The plan, with the DLSS 5 files' folder and MFG Unlocker's (none: none on this system)
 fn plan_with(
     root: &Path,
     include_profiles: bool,
     keep_versions: bool,
     dlss5: Option<&Path>,
+    mfg: Option<&Path>,
 ) -> Result<Plan> {
     let anchor = root.canonicalize()?;
     ensure!(
@@ -198,11 +247,22 @@ fn plan_with(
             entries.insert(path, Kind::Dlss5(kind));
         }
     }
+    // (MFG Unlocker: the launcher's copy, and the copies Play placed beside builds, by their records: also when the copy
+    // itself is gone, as after a Remove that could not take one of them away)
+    if let Some(folder) = mfg {
+        if let Some((path, _)) = mfg::added(folder) {
+            entries.insert(path, Kind::Mfg);
+        }
+        for game in mfg::placed_in(&game::game_folders(root)?) {
+            entries.insert(game.join(mfg::PROXY), Kind::Mfg);
+        }
+    }
     Ok(Plan {
         root: root.into(),
         include_profiles,
         keep_versions,
         dlss5: dlss5.map(Path::to_owned),
+        mfg: mfg.map(Path::to_owned),
         entries,
     })
 }
@@ -368,7 +428,7 @@ mod tests {
         fs::create_dir_all(by_hand.parent().unwrap())?;
         fs::write(&by_hand, &bytes)?;
 
-        let reviewed = plan_with(&root, false, false, Some(&ngx))?;
+        let reviewed = plan_with(&root, false, false, Some(&ngx), None)?;
         assert_eq!(reviewed.dlss5.as_deref(), Some(ngx.as_path()));
         assert_eq!(
             reviewed.entries.get(&placed.path),
@@ -377,7 +437,7 @@ mod tests {
         assert!(!reviewed.entries.contains_key(&by_hand));
         assert!(reviewed.review().contains("nvngx_dlssnr.dll"));
         assert!(
-            !plan_with(&root, false, false, None)?
+            !plan_with(&root, false, false, None, None)?
                 .entries
                 .contains_key(&placed.path)
         );
@@ -385,6 +445,185 @@ mod tests {
         remove_dlss5(&ngx, dlss5::Kind::Nvidia)?;
         remove_dlss5(&ngx, dlss5::Kind::Fp16)?;
         assert!(!placed.path.exists() && by_hand.is_file() && chosen.is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn remove_everything_takes_the_launchers_mfg_unlocker_copy() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("launcher");
+        crate::players::initialize(&root)?;
+        let folder = tmp.path().join("local/Longshot/mfg");
+        fs::create_dir_all(&folder)?;
+        let copy = folder.join(mfg::FILE_NAME);
+        fs::write(&copy, b"MZ the launcher's copy")?;
+        let reviewed = plan_with(&root, false, false, None, Some(&folder))?;
+        assert_eq!(reviewed.mfg.as_deref(), Some(folder.as_path()));
+        assert_eq!(reviewed.entries.get(&copy), Some(&Kind::Mfg));
+        assert!(reviewed.review().contains(mfg::FILE_NAME));
+        assert!(
+            !plan_with(&root, false, false, None, None)?
+                .entries
+                .contains_key(&copy)
+        );
+        remove_mfg(&[], &folder)?;
+        assert!(!copy.exists() && !folder.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_location_record_that_cant_be_read_stops_the_mfg_unlocker_plan() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("launcher");
+        players::initialize(&root)?;
+        assert!(game::game_folders(&root)?.is_empty());
+        // (a record of a version in another folder: unreadable, so that version can't be listed)
+        let locations = root.join("version-locations");
+        fs::create_dir_all(&locations)?;
+        fs::write(locations.join("0123.json"), b"{ not a record")?;
+        assert!(game::game_folders(&root).is_err());
+        let folder = tmp.path().join("local/Longshot/mfg");
+        assert!(plan_with(&root, false, true, None, Some(&folder)).is_err());
+        // (without MFG Unlocker the plan does not list game folders, so it is not stopped)
+        assert!(plan_with(&root, false, true, None, None).is_ok());
+        // (a record that reads, naming a folder that can't be looked at: an error that is not "not found", as an access
+        // refused is. On Windows a name it refuses; elsewhere a path through a file)
+        let refused = if cfg!(windows) {
+            PathBuf::from("C:\\bad<name>")
+        } else {
+            fs::write(tmp.path().join("a-file"), b"")?;
+            tmp.path().join("a-file").join("folder")
+        };
+        fs::write(
+            locations.join("0123.json"),
+            serde_json::json!({"format": 1, "folder": refused.to_string_lossy(), "owner": "x"})
+                .to_string(),
+        )?;
+        let error =
+            game::game_folders(&root).expect_err("a folder that can't be looked at is reported");
+        assert!(
+            format!("{error:#}").contains(&*refused.to_string_lossy()),
+            "{error:#}"
+        );
+        // (one that is JSON but names no folder as text: damaged, so an error that names it)
+        for damaged in [
+            serde_json::json!({}),
+            serde_json::json!({"format": 1, "folder": 42}),
+        ] {
+            fs::write(locations.join("0123.json"), damaged.to_string())?;
+            let error = game::game_folders(&root).expect_err("a record with no folder is reported");
+            assert!(format!("{error:#}").contains("0123.json"), "{error:#}");
+        }
+        // (one whose folder is gone: not there, so not an error)
+        fs::write(
+            locations.join("0123.json"),
+            serde_json::json!({"format": 1, "folder": tmp.path().join("gone").to_string_lossy(), "owner": "x"})
+                .to_string(),
+        )?;
+        assert!(game::game_folders(&root)?.is_empty());
+        Ok(())
+    }
+
+    /// A copy Play placed in game, as its record holds it
+    fn placed_copy(game: &Path) -> Result<PathBuf> {
+        fs::create_dir_all(game)?;
+        let placed = game.join(mfg::PROXY);
+        fs::write(&placed, b"MZ the copy Play placed")?;
+        let entry = dlss5::Entry::of(&placed, None)?;
+        fs::write(
+            game.join(mfg::RECORD),
+            format!("{}={}\n", mfg::PROXY, entry.line()),
+        )?;
+        Ok(placed)
+    }
+
+    #[test]
+    fn remove_everything_also_cleans_a_version_whose_builder_cant_be_checked() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("launcher");
+        players::initialize(&root)?;
+        // (a version folder with no builder program and no record of its own: the version list leaves it out)
+        let game = root
+            .join("versions")
+            .join("half-removed")
+            .join("builds/default");
+        let placed = placed_copy(&game)?;
+        assert_eq!(game::game_folders(&root)?, std::slice::from_ref(&game));
+        let folder = tmp.path().join("local/Longshot/mfg");
+        let reviewed = plan_with(&root, false, true, None, Some(&folder))?;
+        assert_eq!(reviewed.entries.get(&placed), Some(&Kind::Mfg));
+        reviewed.execute()?;
+        assert!(!placed.exists() && !game.join(mfg::RECORD).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_recorded_version_folder_through_a_link_is_left_out() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("launcher");
+        players::initialize(&root)?;
+        let real = tmp.path().join("library/real");
+        placed_copy(&real.join("builds/default"))?;
+        placed_copy(&real.join("inner/builds/default"))?;
+        let link = tmp.path().join("library/link");
+        #[cfg(windows)]
+        junction::create(&real, &link)?;
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(&real, &link)?;
+        let locations = root.join("version-locations");
+        fs::create_dir_all(&locations)?;
+        // (a stale record whose folder is now a link: the version scan never follows it, nor does this list)
+        fs::write(
+            locations.join("0123.json"),
+            serde_json::json!({"format": 1, "folder": link.to_string_lossy(), "owner": "x"})
+                .to_string(),
+        )?;
+        assert!(game::game_folders(&root)?.is_empty());
+        // (and one through a linked folder above it)
+        fs::write(
+            locations.join("0123.json"),
+            serde_json::json!({"format": 1, "folder": link.join("inner").to_string_lossy(), "owner": "x"})
+                .to_string(),
+        )?;
+        assert!(game::game_folders(&root)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn remove_everything_takes_the_copies_play_placed_also_when_the_launchers_copy_is_gone()
+    -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("launcher");
+        players::initialize(&root)?;
+        let version = root.join("versions").join("nightly-1-mfg");
+        game::fake_listed_version(&version, "nightly-1-mfg")?;
+        let game = version.join("builds/default");
+        let other = version.join("builds/other");
+        fs::create_dir_all(&other)?;
+        // (a copy Play placed, as its record holds it; and the player's own winmm.dll in another build)
+        let placed = game.join(mfg::PROXY);
+        fs::write(&placed, b"MZ the copy Play placed")?;
+        let entry = dlss5::Entry::of(&placed, None)?;
+        fs::write(
+            game.join(mfg::RECORD),
+            format!("{}={}\n", mfg::PROXY, entry.line()),
+        )?;
+        let players_own = other.join(mfg::PROXY);
+        fs::write(&players_own, b"MZ the player's own")?;
+        // (the launcher's copy itself is gone, as after a Remove that could not take a placed one away)
+        let folder = tmp.path().join("local/Longshot/mfg");
+        let reviewed = plan_with(&root, false, true, None, Some(&folder))?;
+        assert_eq!(reviewed.entries.get(&placed), Some(&Kind::Mfg));
+        assert!(!reviewed.entries.contains_key(&players_own));
+        reviewed.execute()?;
+        assert!(!placed.exists() && !game.join(mfg::RECORD).exists());
+        assert!(players_own.is_file(), "the player's file stays");
+        assert!(
+            !plan_with(&root, false, true, None, Some(&folder))?
+                .entries
+                .values()
+                .any(|kind| *kind == Kind::Mfg)
+        );
         Ok(())
     }
 

@@ -2,6 +2,7 @@
 mod controller_rules;
 mod dlss5;
 mod folders;
+mod mfg;
 mod relocate;
 use crate::{Locale, MainWindow, Preferences, SettingToggle, Updates, fsx, home, i18n};
 use anyhow::Result;
@@ -303,6 +304,7 @@ pub fn bind(ui: &MainWindow, root: &Path) -> Result<()> {
         .on_display_path(|path| crate::home::display(Path::new(path.as_str())).into());
     crate::storage::cleanup::bind(ui, root);
     dlss5::bind(ui);
+    mfg::bind(ui);
     relocate::bind(ui, root);
     i18n::bind_messages(&ui.global::<Locale>());
     let (weak, path) = (ui.as_weak(), root.to_owned());

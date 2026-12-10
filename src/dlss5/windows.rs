@@ -115,26 +115,64 @@ unsafe fn organization_of(state: HANDLE) -> Option<String> {
 /// A file's description (its version resource's FileDescription, in the first language it lists, else US English); none
 /// when it has none
 pub(crate) fn description(path: &Path) -> Option<String> {
+    version_string(path, "FileDescription")
+}
+
+/// A file's version resource, read whole; none when it has none. (u32s: the resource's values are aligned to 4 bytes
+/// within it, so the block is too)
+fn version_block(path: &Path) -> Option<Vec<u32>> {
     let name = wide(path);
     let mut ignored = 0u32;
     let size = unsafe { GetFileVersionInfoSizeW(name.as_ptr(), &mut ignored) };
     if size == 0 {
         return None;
     }
-    // (u32s: the resource's values are aligned to 4 bytes within it, so the block is too)
     let mut block = vec![0u32; (size as usize).div_ceil(4)];
     if unsafe { GetFileVersionInfoW(name.as_ptr(), 0, size, block.as_mut_ptr().cast()) } == 0 {
         return None;
     }
-    let query = |sub: &str| -> Option<(*const c_void, u32)> {
-        let sub: Vec<u16> = sub.encode_utf16().chain([0]).collect();
-        let mut value = ptr::null_mut();
-        let mut length = 0u32;
-        let found =
-            unsafe { VerQueryValueW(block.as_ptr().cast(), sub.as_ptr(), &mut value, &mut length) }
-                != 0;
-        (found && !value.is_null() && length > 0).then_some((value.cast_const(), length))
-    };
+    Some(block)
+}
+
+/// The value at sub in a version resource ([`version_block`]): a pointer into block, which outlives it, and its length
+fn query_block(block: &[u32], sub: &str) -> Option<(*const c_void, u32)> {
+    let sub: Vec<u16> = sub.encode_utf16().chain([0]).collect();
+    let mut value = ptr::null_mut();
+    let mut length = 0u32;
+    let found =
+        unsafe { VerQueryValueW(block.as_ptr().cast(), sub.as_ptr(), &mut value, &mut length) }
+            != 0;
+    (found && !value.is_null() && length > 0).then_some((value.cast_const(), length))
+}
+
+/// A file's product version, from its version resource's fixed part (VS_FIXEDFILEINFO's dwProductVersionMS and LS): four
+/// numbers, 1.7.3.5 as [1, 7, 3, 5]; none when it has none
+pub(crate) fn product_version(path: &Path) -> Option<[u16; 4]> {
+    use windows_sys::Win32::Storage::FileSystem::VS_FIXEDFILEINFO;
+    let block = version_block(path)?;
+    let (value, bytes) = query_block(&block, r"\")?;
+    if (bytes as usize) < size_of::<VS_FIXEDFILEINFO>() {
+        return None;
+    }
+    // (the pointer is into block, which lives on; the fixed part is aligned to 4 bytes within it)
+    let fixed = unsafe { &*value.cast::<VS_FIXEDFILEINFO>() };
+    if fixed.dwSignature != 0xFEEF_04BD {
+        return None;
+    }
+    let (high, low) = (fixed.dwProductVersionMS, fixed.dwProductVersionLS);
+    Some([
+        (high >> 16) as u16,
+        high as u16,
+        (low >> 16) as u16,
+        low as u16,
+    ])
+}
+
+/// One string of a file's version resource (FileDescription, ProductName...), in the first language it lists, else US
+/// English; none when it has none
+pub(crate) fn version_string(path: &Path, key: &str) -> Option<String> {
+    let block = version_block(path)?;
+    let query = |sub: &str| query_block(&block, sub);
     let mut languages: Vec<(u16, u16)> = Vec::new();
     if let Some((value, bytes)) = query(r"\VarFileInfo\Translation") {
         // (pairs of language and code page, u16 each; the pointer is into block, which lives on)
@@ -150,7 +188,7 @@ pub(crate) fn description(path: &Path) -> Option<String> {
     languages.extend([(0x0409, 0x04b0), (0x0409, 0x04e4), (0x0409, 0x0000)]);
     languages.into_iter().find_map(|(language, code_page)| {
         let (value, chars) = query(&format!(
-            r"\StringFileInfo\{language:04x}{code_page:04x}\FileDescription"
+            r"\StringFileInfo\{language:04x}{code_page:04x}\{key}"
         ))?;
         let text = unsafe { std::slice::from_raw_parts(value.cast::<u16>(), chars as usize) };
         let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());

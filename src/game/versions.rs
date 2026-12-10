@@ -474,6 +474,12 @@ pub(super) fn start_for(
     super::sharing::before_play(&builder, &exe, &found.folder)?;
     let enabled =
         modules::prepare_play_on(&builder, &version, found.can("streamline"), cfg!(windows))?;
+    // (MFG Unlocker beside the game's program for a version that takes Streamline, else the launcher's copy taken away)
+    let streamline = found.can("streamline")
+        && version
+            .takes_streamline(&builder.settings, cfg!(windows))
+            .unwrap_or(false);
+    crate::mfg::before_play(&found.folder, streamline);
     let mut cmd = super::builder_cli::invoke_for(
         &builder,
         &exe,

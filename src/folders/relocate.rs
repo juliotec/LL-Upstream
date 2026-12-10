@@ -157,11 +157,13 @@ const OWN_ENTRIES: &[&str] = &[
     "recovered-settings",
     "ngx",
     "sandbox",
+    "mfg",
 ];
 
 /// The game's own folders (Windows), which an installed launcher keeps in `%LOCALAPPDATA%\Longshot`
-/// and a portable one in its data folder: DLSS 5 files and the sandbox's record.
-const GAME_FOLDERS: &[&str] = &["ngx", "sandbox"];
+/// and a portable one in its own or its data folder: DLSS 5 files, the sandbox's record and the
+/// launcher's copy of MFG Unlocker.
+const GAME_FOLDERS: &[&str] = &["ngx", "sandbox", "mfg"];
 
 /// The stable launcher's files, in the folder an installed launcher shares with it: copied, and
 /// kept for a player who goes back to it.
@@ -214,9 +216,10 @@ struct Layout {
     nfc: Option<PathBuf>,
     builder_data: PathBuf,
     /// The folder each of the game's own folders ([`GAME_FOLDERS`], in that order) is in: only on
-    /// Windows. A portable launcher's DLSS 5 files are beside its settings
-    /// (`dlss5::portable_folder`), its sandbox record in the data folder it names to the game.
-    game: Option<[PathBuf; 2]>,
+    /// Windows. A portable launcher's DLSS 5 files and MFG Unlocker are beside its settings
+    /// (`dlss5::portable_folder`, `mfg::portable_folder`), its sandbox record in the data folder it
+    /// names to the game.
+    game: Option<[PathBuf; 3]>,
     program: PathBuf,
 }
 
@@ -230,10 +233,10 @@ impl Layout {
         let game = if !cfg!(windows) {
             None
         } else if home::is_portable(root) {
-            Some([control.clone(), data.clone()])
+            Some([control.clone(), data.clone(), control.clone()])
         } else {
             let shared = tree::absolute(&home::system_data_folder()?.join("Longshot"))?;
-            Some([shared.clone(), shared])
+            Some([shared.clone(), shared.clone(), shared])
         };
         Ok(Self {
             lock: root.to_owned(),
@@ -261,7 +264,7 @@ impl Layout {
             backups: data.join("save-backups"),
             nfc: Some(data.join("nfc")),
             builder_data: data.join("builder-data"),
-            game: cfg!(windows).then(|| [data.clone(), data.clone()]),
+            game: cfg!(windows).then(|| [data.clone(), data.clone(), data.clone()]),
             program: folder.join(program),
             data,
         }
@@ -281,7 +284,7 @@ impl Layout {
             nfc: Some(tree::absolute(&shared.join("nfc"))?),
             game: if cfg!(windows) {
                 let shared = tree::absolute(&shared)?;
-                Some([shared.clone(), shared])
+                Some([shared.clone(), shared.clone(), shared])
             } else {
                 None
             },

@@ -634,16 +634,16 @@ pub(crate) fn added(folder: &Path) -> Vec<(Kind, PathBuf)> {
 /// A copy as placed: its bytes, last write time, file identity (the volume and file index on Windows, the device and inode
 /// elsewhere: the same file, not another one with the same size and time) and SHA-256
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Entry {
-    bytes: u64,
-    written: u128,
-    identity: String,
-    sha256: String,
+pub(crate) struct Entry {
+    pub(crate) bytes: u64,
+    pub(crate) written: u128,
+    pub(crate) identity: String,
+    pub(crate) sha256: String,
 }
 
 impl Entry {
     /// The file at path as it is now; sha256: given (already known), else read whole
-    fn of(path: &Path, sha256: Option<String>) -> io::Result<Entry> {
+    pub(crate) fn of(path: &Path, sha256: Option<String>) -> io::Result<Entry> {
         let mut file = fs::File::open(path)?;
         let (bytes, written, identity) = Self::facts(&file)?;
         let sha256 = match sha256 {
@@ -662,7 +662,7 @@ impl Entry {
         })
     }
 
-    fn facts(file: &fs::File) -> io::Result<(u64, u128, String)> {
+    pub(crate) fn facts(file: &fs::File) -> io::Result<(u64, u128, String)> {
         let meta = file.metadata()?;
         let written = meta
             .modified()?
@@ -672,14 +672,14 @@ impl Entry {
         Ok((meta.len(), written, identity(file)?))
     }
 
-    fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         format!(
             "{} {} {} {}",
             self.bytes, self.written, self.identity, self.sha256
         )
     }
 
-    fn parse(text: &str) -> Option<Entry> {
+    pub(crate) fn parse(text: &str) -> Option<Entry> {
         let mut parts = text.split(' ');
         let entry = Entry {
             bytes: parts.next()?.parse().ok()?,
@@ -700,7 +700,7 @@ impl Entry {
 }
 
 #[cfg(windows)]
-fn identity(file: &fs::File) -> io::Result<String> {
+pub(crate) fn identity(file: &fs::File) -> io::Result<String> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
@@ -717,7 +717,7 @@ fn identity(file: &fs::File) -> io::Result<String> {
 }
 
 #[cfg(unix)]
-fn identity(file: &fs::File) -> io::Result<String> {
+pub(crate) fn identity(file: &fs::File) -> io::Result<String> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
     Ok(format!("u{:016x}{:016x}", meta.dev(), meta.ino()))
@@ -862,7 +862,7 @@ fn reconcile(folder: &Path) -> io::Result<()> {
     record.write(folder)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
