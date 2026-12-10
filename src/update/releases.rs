@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+const ORIGIN: &str = "https://git.magicbean.dev";
 const CDN: &str = "https://git-cdn.magicbean.dev";
 /// The release mirror: the published releases' files at the forge's own paths, and `<owner>/<repo>/releases.json` (the
 /// published releases as the forge lists them, links here), served by Cloudflare with no Worker in front. Written by the
