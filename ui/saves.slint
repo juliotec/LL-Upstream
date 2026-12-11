@@ -23,6 +23,7 @@ import {
 
 import { QuestStrip, QuestChart } from "save-marks.slint";
 import { MoreButton } from "more-button.slint";
+import { Progress, ProgressChapters, ProgressList } from "progress.slint";
 
 export component SavePicture inherits Rectangle {
     in property <image> picture;
@@ -151,6 +152,13 @@ export component SavePage inherits HorizontalLayout {
     private property <int> index:max(0,root.selected >= 0 && root.selected < Players.slots.length ? root.selected : Players.slot-index);
     changed index => { summary.content-y = 0px; }
     private property <SlotRow> slot:Players.slots[root.index];
+    // the details may move to another slot (a copy sorted first): the progress follows, so an edit goes to the save shown
+    private property <string> progress-slot: root.slot.id;
+    changed progress-slot => {
+        if root.details {
+            Progress.open(self.progress-slot);
+        }
+    }
     private property <bool> has-save: Players.slots.length > 0;
     private property <bool> details <=> Players.save-details-open;
     private property <bool> returning-to-save;
@@ -260,9 +268,9 @@ export component SavePage inherits HorizontalLayout {
                 slot: root.slot;
                 expanded: true;
             }
-            SavePicture {
+            ProgressList {
                 vertical-stretch: 1;
-                picture: root.slot.thumbnail;
+                init => { Progress.open(root.slot.id); }
             }
 
             HorizontalLayout {
@@ -340,9 +348,11 @@ export component SavePage inherits HorizontalLayout {
                             clicked => { root.returning-to-save = true; root.details = true; }
                         }
                     }
-                    if root.details: Kicker {
-                        text: Locale.t("ADVENTURE PROGRESS");
+                    if root.details: SavePicture {
+                        height: root.height < 540px ? 76px : 164px;
+                        picture: root.slot.thumbnail;
                     }
+                    if root.details: ProgressChapters { }
                     if root.details && root.has-progress: QuestChart {
                         slot: root.slot;
                     }
@@ -383,9 +393,6 @@ export component SavePage inherits HorizontalLayout {
                             label: Locale.t("Progress file");
                             value: root.slot.bytes;
                         }
-                    }
-                    if root.details: Note {
-                        text: Locale.t("This build does not report story, chest or heart-piece completion.");
                     }
                 }
             }

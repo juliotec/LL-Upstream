@@ -132,9 +132,10 @@ fn command_timeout(words: &[OsString]) -> std::time::Duration {
     // (reads answer fast: a hung builder must not keep every button on the page disabled for the long action limit)
     let second = words.get(1).and_then(|w| w.to_str());
     match words.first().and_then(|w| w.to_str()) {
-        Some("installed" | "resolve" | "permissions" | "tags" | "settings") => {
-            std::time::Duration::from_secs(60)
-        }
+        Some(
+            "installed" | "resolve" | "permissions" | "tags" | "settings" | "save-progress"
+            | "save-progress-mark",
+        ) => std::time::Duration::from_secs(60),
         Some("search" | "details") => std::time::Duration::from_secs(120),
         Some("source") if second == Some("list") => std::time::Duration::from_secs(60),
         Some("source") => std::time::Duration::from_secs(5 * 60),

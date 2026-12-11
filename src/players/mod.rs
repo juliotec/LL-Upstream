@@ -34,6 +34,43 @@ pub(crate) use stable::{
     user_folder as stable_user,
 };
 
+/// The progress.sav of slot `slot` ("slot_NN") of the active profile, if there is a profile.
+pub(crate) fn slot_file(home: &Path, slot: &str) -> Result<Option<PathBuf>> {
+    anyhow::ensure!(saves::slot_name(slot), "not a save slot: {slot}");
+    let Some(dir) = active_dir(home)? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        saves::slots_dir(&dir)?.join(slot).join("progress.sav"),
+    ))
+}
+
+/// The latest save of the active profile that the game reads (`slot_00` to `slot_99`: an import can bring others): the
+/// slot whose caption the game dated last, the file's date breaking ties. Its progress.sav. (A running game commits each of its saves there; its working copy in "save-work" is not read.)
+pub(crate) fn latest_progress(home: &Path) -> Result<Option<PathBuf>> {
+    let Some(dir) = active_dir(home)? else {
+        return Ok(None);
+    };
+    let root = saves::slots_dir(&dir)?;
+    if !root.is_dir() {
+        return Ok(None);
+    }
+    type Order = (Option<chrono::NaiveDateTime>, std::time::SystemTime);
+    let mut latest: Option<(Order, PathBuf)> = None;
+    for slot in saves::slots(&root)? {
+        let file = slot.join("progress.sav");
+        if crate::progress::page_slot(&file).is_none() {
+            continue;
+        }
+        let saved = caption::read(&slot.join("caption.sav"), None).and_then(|c| c.time);
+        let order = (saved, fs::metadata(&file)?.modified()?);
+        if latest.as_ref().is_none_or(|(o, _)| order > *o) {
+            latest = Some((order, file));
+        }
+    }
+    Ok(latest.map(|(_, file)| file))
+}
+
 pub(crate) fn migrate_stable(home: &Path) -> Result<()> {
     stable::migrate(home)?;
     crate::mods::migrate_stable(home)

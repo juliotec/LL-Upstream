@@ -100,6 +100,8 @@ export {
     ChipLine,
     ReviewPart,
 }
+import { ProgressPage } from "progress.slint";
+export { Progress, ProgressChapter, ProgressLine, ProgressReward } from "progress.slint";
 export { NewsPost } from "shell-model.slint";
 export { ShortcutTrustWindow } from "shortcut-trust.slint";
 export { SetupWindow, TrackWindow } from "setup.slint";
@@ -448,6 +450,7 @@ export component MainWindow inherits Window {
                     for tab in [
                         { name:"Home", page:root.home-destination },
                         { name:"Saves", page:Page.saves },
+                        { name:"Progress", page:Page.progress },
                         { name:"Versions", page:Page.versions },
                         { name:"Mods", page:Page.mods },
                         { name:"Settings", page:Page.settings }
@@ -541,6 +544,7 @@ export component MainWindow inherits Window {
                                 retry => { Updates.check(); }
                             }
                             if root.page == Page.mods: ModsPage { }
+                            if root.page == Page.progress: ProgressPage { }
                             if root.page == Page.logs: LogsPage { }
                             if root.page == Page.profiles || root.page == Page.saves || root.page == Page.choose-player: PlayersPage {
                                 section: root.page == Page.profiles ? "Profiles" : root.page == Page.saves ? "Saves" : "Who’s playing?";

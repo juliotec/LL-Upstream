@@ -258,9 +258,10 @@ fn dispatch(ui: &MainWindow, input: Press) {
                 && !ui.global::<Game>().get_first_run()
                 && shortcuts_available(ui)
             {
-                const TABS: [Page; 5] = [
+                const TABS: [Page; 6] = [
                     Page::Home,
                     Page::Saves,
+                    Page::Progress,
                     Page::Versions,
                     Page::Mods,
                     Page::Settings,

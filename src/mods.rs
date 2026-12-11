@@ -41,6 +41,26 @@ pub(crate) fn query(command: std::process::Command, words: &[&str]) -> Result<(V
     builder::execute(command, &builder::args(words))
 }
 
+/// The code of a `mod` command's refusal (`refused`, `usage`, `not_found`...), `mod_tooling_missing` for a builder
+/// without mod tools; none for any other failure.
+pub(crate) fn refusal(e: &anyhow::Error) -> Option<&str> {
+    if e.is::<builder::MissingTools>() {
+        return Some("mod_tooling_missing");
+    }
+    e.downcast_ref::<builder::Refused>()
+        .map(|r| r.code.as_str())
+}
+
+/// A refusal of code `code`, as the builder gives one (for tests elsewhere).
+#[cfg(test)]
+pub(crate) fn refused(code: &str) -> anyhow::Error {
+    builder::Refused {
+        code: code.into(),
+        text: code.into(),
+    }
+    .into()
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 enum Section {
     #[default]

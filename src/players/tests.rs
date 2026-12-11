@@ -345,6 +345,24 @@ fn recognises_game_processes_and_numbers_zero_based_slots() {
     assert_eq!(slot_label("slot_099"), "Slot 100");
 }
 
+/// An imported slot past the 100 the game reads (`slot_100`, newer) is not the latest save: Progress follows one it reads.
+#[test]
+fn the_latest_save_is_one_the_game_reads() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    initialize(home.path())?;
+    let root = saves::slots_dir(&current_dir(home.path())?)?;
+    for slot in ["slot_00", "slot_100"] {
+        std::fs::create_dir_all(root.join(slot))?;
+        std::fs::write(root.join(slot).join("progress.sav"), b"synthetic")?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        latest_progress(home.path())?,
+        Some(root.join("slot_00").join("progress.sav"))
+    );
+    Ok(())
+}
+
 #[test]
 fn save_names_preserve_game_bytes_and_unrelated_profile_data() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;

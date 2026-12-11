@@ -31,6 +31,7 @@ mod mfg;
 mod mods;
 mod players;
 mod preferences;
+mod progress;
 mod renderer;
 mod shell;
 mod storage;
@@ -141,7 +142,7 @@ fn navigate(ui: &MainWindow, root: &Path, page: Page) {
             mods::refresh(ui);
             Ok(())
         }
-        Page::Versions | Page::Build | Page::Launch => Ok(()),
+        Page::Versions | Page::Build | Page::Launch | Page::Progress => Ok(()),
     };
     if matches!(page, Page::Home | Page::Versions) {
         game::forget_build_folders();
@@ -236,6 +237,7 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
     window_events::bind(&ui, root.clone());
     mods::bind(&ui, &root);
     logbook::bind(&ui, &root);
+    progress::bind(&ui, root.clone());
     shell::bind(&ui);
     graphics_driver::bind(&ui, root.clone());
     let poke = root.join("launcher.show");

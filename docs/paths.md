@@ -103,6 +103,7 @@ portable there.
 | `profiles/<id>/profile.json` | Profile name, selected version and save, and profile mod settings |
 | `profiles/<id>/saves/save/<account>/slot_XX/` | Save progress and optional caption or screenshot data |
 | `profiles/<id>/saves/save-work/` | Game save transactions |
+| `profiles/<id>/saves/progress-backups/` | A save as it was before each line the Progress page marked done (the game's builder writes them, one file each, none removed) |
 | `profiles/<id>/mods/`, `mods.json`, `trust.json` | Profile mods, switches and content approvals |
 | `profiles/<id>/settings/settings.toml`, `profiles/<id>/settings.ini` | Game options: `settings/settings.toml` for a game whose build lists the `settings_folder` feature (the builder copies `settings.ini` into `settings/` once, before its first start), `settings.ini` for older games |
 | `recovered-settings/` | Build-local options preserved when removing a version if there are several settings files, no single profile claims them, or the owning profile already has different options. Recovery recognizes `config/settings.ini`, legacy `longshot_options.ini`, and `settings.ini` at the root of a known build |
