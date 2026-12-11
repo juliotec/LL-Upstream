@@ -2486,7 +2486,7 @@
   "Close the Longshot Launcher, then choose Switch again.": "Sluit de Longshot Launcher en kies dan opnieuw Overstappen.",
   "MFG UNLOCKER (COMMUNITY MOD)": "MFG UNLOCKER (COMMUNITYMOD)",
   "Add MFG Unlocker file…": "MFG Unlocker-bestand toevoegen…",
-  "A community mod, made neither by NVIDIA nor by Longshot. It lets DLSS Frame Generation run on RTX 30 GPUs (on RTX 20 as an experiment) and make more than one frame on RTX 40 GPUs.": "Een communitymod, niet gemaakt door NVIDIA of Longshot. Hiermee draait DLSS Frame Generation op RTX 30-GPU's (op RTX 20 als experiment) en maakt het op RTX 40-GPU's meer dan één frame.",
+  "A community mod (NVIDIA GPU only), made neither by NVIDIA nor by Longshot. It lets DLSS Frame Generation run on RTX 30 GPUs (on RTX 20 as an experiment) and make more than one frame on RTX 40 GPUs.": "Een communitymod (alleen NVIDIA-GPU's), niet gemaakt door NVIDIA of Longshot. Hiermee draait DLSS Frame Generation op RTX 30-GPU's (op RTX 20 als experiment) en maakt het op RTX 40-GPU's meer dan één frame.",
   "Your MFG Unlocker file (MFGUnlocker.dll)": "Je MFG Unlocker-bestand (MFGUnlocker.dll)",
   "Added. The game uses it from its next start, in a version with Frame Generation through NVIDIA Streamline on.": "Toegevoegd. De game gebruikt het vanaf de volgende start, in een versie met Frame Generation via NVIDIA Streamline aan.",
   "This is not MFG Unlocker (MFGUnlocker.dll).": "Dit is geen MFG Unlocker (MFGUnlocker.dll).",

@@ -2537,7 +2537,7 @@
   "Close the Longshot Launcher, then choose Switch again.": "Feche o Longshot Launcher e escolha Mudar novamente.",
   "MFG UNLOCKER (COMMUNITY MOD)": "MFG UNLOCKER (MOD DA COMUNIDADE)",
   "Add MFG Unlocker file…": "Adicionar arquivo do MFG Unlocker…",
-  "A community mod, made neither by NVIDIA nor by Longshot. It lets DLSS Frame Generation run on RTX 30 GPUs (on RTX 20 as an experiment) and make more than one frame on RTX 40 GPUs.": "Um mod da comunidade, feito nem pela NVIDIA nem pelo Longshot. Ele permite que o DLSS Frame Generation rode em GPUs RTX 30 (em RTX 20, de forma experimental) e gere mais de um quadro em GPUs RTX 40.",
+  "A community mod (NVIDIA GPU only), made neither by NVIDIA nor by Longshot. It lets DLSS Frame Generation run on RTX 30 GPUs (on RTX 20 as an experiment) and make more than one frame on RTX 40 GPUs.": "Um mod da comunidade (somente GPUs NVIDIA), feito nem pela NVIDIA nem pelo Longshot. Ele permite que o DLSS Frame Generation rode em GPUs RTX 30 (em RTX 20, de forma experimental) e gere mais de um quadro em GPUs RTX 40.",
   "Your MFG Unlocker file (MFGUnlocker.dll)": "Seu arquivo do MFG Unlocker (MFGUnlocker.dll)",
   "Added. The game uses it from its next start, in a version with Frame Generation through NVIDIA Streamline on.": "Adicionado. O jogo o usa a partir da próxima inicialização, em uma versão com a geração de quadros pelo NVIDIA Streamline ativada.",
   "This is not MFG Unlocker (MFGUnlocker.dll).": "Este não é o MFG Unlocker (MFGUnlocker.dll).",

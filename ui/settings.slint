@@ -5,6 +5,7 @@ import { NfcPanel } from "nfc.slint";
 import { LicenseDocument } from "license-document.slint";
 import { SourcePicker } from "source-chooser.slint";
 import { Dropdown } from "menu.slint";
+import { ModTag } from "mods.slint";
 import { GameLanguageDropdown } from "game-language.slint";
 import { CheckBox } from "check-box.slint";
 import { ScrollView, PageList } from "scroll-view.slint";
@@ -392,12 +393,20 @@ export component SettingsPage inherits HorizontalLayout {
                                         VerticalLayout {
                                             horizontal-stretch: 1;
                                             spacing: 4px;
-                                            Text {
-                                                text: Preferences.mfg-row.title;
-                                                color: Ink.text;
-                                                font-weight: 700;
-                                                font-size: 17px;
-                                                wrap: word-wrap;
+                                            // (a community mod's: experimental, as the mods page tags one)
+                                            HorizontalLayout {
+                                                spacing: 10px;
+                                                alignment: start;
+                                                Text {
+                                                    text: Preferences.mfg-row.title;
+                                                    color: Ink.text;
+                                                    font-weight: 700;
+                                                    font-size: 17px;
+                                                    vertical-alignment: center;
+                                                }
+                                                ModTag {
+                                                    text: Locale.t("Experimental");
+                                                }
                                             }
                                             Hint { text: Locale.t(Preferences.mfg-row.about); }
                                             Hint {

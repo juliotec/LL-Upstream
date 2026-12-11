@@ -88,7 +88,7 @@ fn show_row(ui: &MainWindow, found: InPlace) {
     ui.global::<Preferences>().set_mfg_row(Dlss5Row {
         title: "MFG Unlocker".into(),
         about: i18n::key(
-            "A community mod, made neither by NVIDIA nor by Longshot. It lets DLSS Frame Generation run on RTX 30 GPUs (on RTX 20 as an experiment) and make more than one frame on RTX 40 GPUs.",
+            "A community mod (NVIDIA GPU only), made neither by NVIDIA nor by Longshot. It lets DLSS Frame Generation run on RTX 30 GPUs (on RTX 20 as an experiment) and make more than one frame on RTX 40 GPUs.",
         )
         .into(),
         line: line.into(),
