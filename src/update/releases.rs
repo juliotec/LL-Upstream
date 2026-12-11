@@ -184,16 +184,22 @@ fn bytes_once(url: &str, max: u64) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn api(repo: &str) -> Result<String> {
+/// The GitHub owner and repository the releases live under: this fork's own repositories, never the
+/// upstream's, so the launcher only ever offers what this fork publishes.
+fn full(repo: &str) -> Result<String> {
     ensure!(
         matches!(repo, "Longshot" | "LongshotLauncher"),
         "Unknown release repository."
     );
-    let full = match repo {
+    Ok(match repo {
         "Longshot" => "juliotec/L-Upstream",
         _ => "juliotec/LL-Upstream",
-    };
-    Ok(format!("https://api.github.com/repos/{full}/releases"))
+    }
+    .to_owned())
+}
+
+fn api(repo: &str) -> Result<String> {
+    Ok(format!("https://api.github.com/repos/{}/releases", full(repo)?))
 }
 
 /// The published releases from the mirror's `releases.json`, or None when it cannot be had (the caller asks the forge).
@@ -201,8 +207,14 @@ fn mirrored(repo: &str) -> Option<Vec<ListedRelease>> {
     if no_mirror() {
         return None;
     }
-    api(repo).ok()?;
-    let url = format!("{MIRROR}/MagicBeanDev/{repo}/releases.json");
+    let full = full(repo).ok()?;
+    // The mirror only serves the upstream's repositories (MagicBeanDev/...); this fork publishes to its own
+    // (juliotec/...), which the mirror does not hold, so there is no fork mirror to read and the forge (GitHub)
+    // is asked directly.
+    if !full.starts_with("MagicBeanDev/") {
+        return None;
+    }
+    let url = format!("{MIRROR}/{full}/releases.json");
     let mut buf = Vec::new();
     get(&url)
         .ok()?
