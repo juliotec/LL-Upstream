@@ -344,10 +344,22 @@ impl Screen {
         lines.join("\n\n")
     }
 
-    /// A release's sections: what it asks for in the permissions' words, what it needs, its licence.
+    /// A release's sections: a large download's warning, what it asks for in the permissions' words, what it needs,
+    /// its size, its licence.
     pub(super) fn release_parts(&self, release: &Value) -> Vec<Part> {
         let w = &self.words;
         let mut parts = Vec::new();
+        let size = release["size"].as_u64();
+        if let Some(size) = size.filter(|&s| s > LARGE_DOWNLOAD) {
+            parts.push(Part::new(
+                w.t("LARGE DOWNLOAD"),
+                "text",
+                vec![w.f(
+                    "This download is {0}. Confirm only if you have the space and the time for it.",
+                    &[&mod_size(size)],
+                )],
+            ));
+        }
         let permissions = names(&release["permissions"]);
         parts.push(if permissions.is_empty() {
             Part::new(
@@ -383,6 +395,9 @@ impl Screen {
         }
         if !notes.is_empty() {
             parts.push(Part::new(w.t("NOTE"), "text", notes));
+        }
+        if let Some(size) = size {
+            parts.push(Part::new(w.t("SIZE"), "text", vec![mod_size(size)]));
         }
         if let Some(licence) = release["licence"].as_str() {
             parts.push(Part::new(w.t("LICENCE"), "chips", vec![licence.to_owned()]));
@@ -425,6 +440,9 @@ impl Screen {
             parts.push(Part::new(w.t("NOTE"), "text", notes));
         }
         parts.extend(self.source_link(source_code(row)));
+        if let Some(size) = row["latest"]["size"].as_u64() {
+            parts.push(Part::new(w.t("SIZE"), "text", vec![mod_size(size)]));
+        }
         if let Some(licence) = row["licence"].as_str() {
             parts.push(Part::new(w.t("LICENCE"), "chips", vec![licence.to_owned()]));
         }
@@ -1353,6 +1371,9 @@ impl Screen {
                 .unwrap_or("")
                 .to_owned(),
                 version(field(&r["latest"], "version")),
+                r["latest"]["size"]
+                    .as_u64()
+                    .map_or_else(String::new, mod_size),
             ],
             Section::Sources => vec![
                 field(r, "url")
@@ -1717,9 +1738,73 @@ pub(super) fn host(url: &str) -> &str {
     rest.split('/').next().unwrap_or(rest)
 }
 
+/// A download over this many bytes (1 GB, as the mods site counts) is said to be large in its review, which is the
+/// confirmation it asks.
+pub(super) const LARGE_DOWNLOAD: u64 = 1 << 30;
+
+/// A mod's size as the mods site writes it, 1024 a step: KB (rounded, at least 1) under 1 MB, MB to one decimal, GB
+/// to two.
+pub(super) fn mod_size(bytes: u64) -> String {
+    const MB: u64 = 1 << 20;
+    const GB: u64 = 1 << 30;
+    if bytes < MB {
+        format!("{} KB", ((bytes as f64 / 1024.).round() as u64).max(1))
+    } else if bytes < GB {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    } else {
+        format!("{:.2} GB", bytes as f64 / GB as f64)
+    }
+}
+
 #[cfg(test)]
 mod catalog_tests {
     use super::*;
+
+    #[test]
+    fn sizes_are_written_as_the_mods_site_writes_them() {
+        assert_eq!(mod_size(0), "1 KB");
+        assert_eq!(mod_size(1_500), "1 KB");
+        assert_eq!(mod_size(1_536), "2 KB");
+        assert_eq!(mod_size(999_999), "977 KB");
+        assert_eq!(mod_size(1 << 20), "1.0 MB");
+        assert_eq!(mod_size(12_345_678), "11.8 MB");
+        assert_eq!(mod_size(1_234_567_890), "1.15 GB");
+        assert_eq!(LARGE_DOWNLOAD, 1024 * 1024 * 1024);
+    }
+
+    /// A release's size is in its review and its side card; over 1 GB the review says first that it is large.
+    #[test]
+    fn a_release_shows_its_size_and_a_large_one_is_said_first() {
+        let screen = Screen::default();
+        let small = screen.release_parts(&serde_json::json!({"size": 12_345_678}));
+        assert!(
+            small
+                .iter()
+                .any(|p| p.label == "SIZE" && p.lines == ["11.8 MB"])
+        );
+        // (1 GB exactly is not over it)
+        let edge = screen.release_parts(&serde_json::json!({ "size": LARGE_DOWNLOAD }));
+        assert!(edge.iter().all(|p| p.label != "LARGE DOWNLOAD"));
+        assert!(small.iter().all(|p| p.label != "LARGE DOWNLOAD"));
+        let large = screen.release_parts(&serde_json::json!({"size": 4_200_000_000u64}));
+        assert_eq!(large[0].label, "LARGE DOWNLOAD");
+        assert!(
+            large[0].lines[0].contains("3.91 GB"),
+            "{:?}",
+            large[0].lines
+        );
+        let row = serde_json::json!({"id": "a/b", "latest": {"version": "1.0.0", "size": 2_048}});
+        let card = screen.discover_parts(&row);
+        assert!(
+            card.iter()
+                .any(|p| p.label == "SIZE" && p.lines == ["2 KB"])
+        );
+        let screen = Screen {
+            section: Section::Discover,
+            ..Default::default()
+        };
+        assert!(screen.meta(&row).contains("2 KB"), "{}", screen.meta(&row));
+    }
 
     #[test]
     fn new_repositories_show_icons_and_browser_links_when_provided() -> Result<()> {

@@ -115,6 +115,8 @@ export global Mods {
     // The GameBanana row being downloaded (-1: none), and how far, 0 to 1 (-1: not known yet, or unpacking).
     in property <int> download-index: -1;
     in property <float> download-fraction: -1;
+    // (a confirmed large download: its progress shows in the review dialog while it runs)
+    in property <bool> download-dialog;
     in property <int> online-file-count;
     in property <[OnlineModRow]> online-rows;
     in property <[OnlineFileRow]> online-files;
@@ -2222,6 +2224,10 @@ export component ModsReviewDialog inherits ModalLayer {
 
             foot := VerticalLayout {
                 spacing: 10px;
+
+                if Mods.busy && Mods.download-dialog: ProgressBar {
+                    fraction: Mods.download-fraction;
+                }
 
                 if Mods.status != "" && !Mods.status-error: CopyText {
                     text: Mods.status;

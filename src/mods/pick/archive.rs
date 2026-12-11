@@ -1,4 +1,4 @@
-use super::{MOD_MAX, Picked, Problem, folder, inside, io_problem, junk, rar, sevenz, shown};
+use super::{Picked, Problem, folder, inside, io_problem, junk, rar, sevenz, shown};
 use rar_reader::sanitize_path;
 use std::{
     collections::BTreeSet,
@@ -38,9 +38,6 @@ impl StagedArchive {
         if !metadata.is_file() {
             return Err(Problem::Unsafe(shown(path)));
         }
-        if metadata.len() > MOD_MAX {
-            return Err(Problem::TooLarge(shown(path)));
-        }
         let input = File::open(path).map_err(|error| io_problem(path, &error))?;
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         let leaf = sanitize_path(&stem)
@@ -69,7 +66,7 @@ impl StagedArchive {
 /// Both archive readers write only checked paths into the same private staging directory.
 pub(super) struct Output<'a> {
     pub(super) source: &'a Path,
-    payload: PathBuf,
+    pub(super) payload: PathBuf,
     seen: BTreeSet<String>,
 }
 

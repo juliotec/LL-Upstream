@@ -29,9 +29,28 @@ use std::{
 
 /// The game's title id, as emulators name its folders (the builder's `emulators::TITLE`).
 pub(super) const TITLE: &str = "0400486024DEC000";
-/// One mod's limits, the builder's: `sources::MOD_MAX` bytes, `mod_archive::MAX_ENTRIES` entries.
-pub(super) const MOD_MAX: u64 = 512 << 20;
-pub(super) const ENTRIES: usize = 50_000;
+/// One mod's limits, the builder's (Longshot's `modtool::sources` and `modtool::files`, `mod_archive`):
+///
+/// - a Longshot mod (`mod add`), which the builder streams from disk: no byte limit, only the room it is written to,
+///   in at most [`ADD_ENTRIES`] files or zip entries (`mod_archive::MAX_ENTRIES`);
+/// - a download, streamed to disk by the launcher and the builder alike: [`DOWNLOAD_MAX`] bytes;
+/// - mods in the emulators' layout from the player's own disk (`mod import`), copied file by file: no byte limit,
+///   only room on the disk they are written to ([`room`]), in at most [`ENTRIES`] files (`files::FILES_MAX`), which
+///   also bounds what the launcher reads of any path chosen;
+/// - each entry of a Longshot mod's zip over [`RATIO_FLOOR`] unpacks to at most [`RATIO`] times its compressed size
+///   (`mod_archive::MAX_RATIO`), and to exactly its declared size: a zip bomb is refused.
+pub(super) const DOWNLOAD_MAX: u64 = 8 << 30;
+pub(super) const ADD_ENTRIES: usize = if cfg!(test) { 100 } else { ADD_ENTRIES_BUILDER };
+pub(super) const ENTRIES: usize = if cfg!(test) { 300 } else { ENTRIES_BUILDER };
+/// The folders the launcher reads in a chosen path, apart from the files: a bound on the scan of its own, so a path of
+/// many folders and few files is still read (the builder counts files only).
+const FOLDERS: usize = if cfg!(test) { 600 } else { 1_000_000 };
+/// The builder's counts as they are: the tests hold the launcher to smaller ones ([`ADD_ENTRIES`], [`ENTRIES`]), so
+/// that an archive over them is a few hundred entries.
+const ADD_ENTRIES_BUILDER: usize = 50_000;
+const ENTRIES_BUILDER: usize = 500_000;
+const RATIO: u64 = 200;
+const RATIO_FLOOR: u64 = 1 << 20;
 /// How deep below the chosen folder mods are looked for (the builder's `import::DEPTH`).
 const DEPTH: usize = 4;
 const MANIFEST: &str = "mod.toml";
@@ -79,6 +98,8 @@ pub(super) struct Picked {
     pub(super) stamp: String,
     /// Its name as the player sees it.
     pub(super) shown: String,
+    /// Its files' bytes together (unpacked, for a zip), shown before it is added.
+    pub(super) size: u64,
 }
 
 /// Why a chosen path cannot be added, with what was found; `say` words it for the player.
@@ -94,6 +115,9 @@ pub(super) enum Problem {
     Damaged(String),
     Password(String),
     TooLarge(String),
+    TooMany(String),
+    TooManyFolders(String),
+    NoSpace(String),
     OtherGame(String, String),
     Save(String),
     GameFile(String),
@@ -122,7 +146,10 @@ impl Problem {
             Mixed(n, names) => w.f("{0} holds Longshot mods and emulator mods together: {1}. Add them one at a time: choose each mod's own folder.", &[n, &names.join(", ")]),
             Damaged(n) => w.f("{0} is damaged or is not a complete zip. Download it again, or extract it with another program and choose the extracted folder.", &[n]),
             Password(n) => w.f("{0} is protected with a password. Extract it with its password first, then choose the extracted folder.", &[n]),
-            TooLarge(n) => w.f("{0} is too large: a mod can hold at most 512 MB in 50,000 files.", &[n]),
+            TooLarge(n) => w.f("{0} holds too many files: a Longshot mod can hold at most 50,000.", &[n]),
+            TooMany(n) => w.f("{0} holds too many files: a mod can hold at most 500,000.", &[n]),
+            TooManyFolders(n) => w.f("{0} holds too many folders: the launcher reads at most 1,000,000 in what is chosen.", &[n]),
+            NoSpace(n) => w.f("There is not enough free disk space to add {0}. Free some space, then choose it again.", &[n]),
             OtherGame(n, id) => w.f("{0} is a mod for another game (title ID {1}). Mods for this game are in folders named {2}.", &[n, id, TITLE]),
             Save(n) => w.f("{0} is a game save, not a mod. Import saves on the Saves page.", &[n]),
             GameFile(n) => w.f("{0} is a game file, not a mod. Choose a mod: a .lsmod file, a .zip, or a folder.", &[n]),
@@ -217,6 +244,7 @@ fn file(path: &Path) -> Result<Picked, Problem> {
                 },
                 stamp: file_stamp(path)?,
                 shown,
+                size: fs::metadata(path).map_or(0, |m| m.len()),
             });
         }
         "7z" | "rar" => return Err(Problem::Archive(shown)),
@@ -279,10 +307,12 @@ fn folder(path: &Path) -> Result<Picked, Problem> {
         shown.clone()
     };
     let found = tree.analyse(path, false, &shown, &root_name)?;
+    let size = tree.taken(path, &found);
     Ok(Picked {
         found,
         stamp: tree.stamp,
         shown,
+        size,
     })
 }
 
@@ -296,10 +326,6 @@ fn zip(path: &Path) -> Result<Picked, Problem> {
     {
         return Err(Problem::Archive(shown));
     }
-    let len = file.metadata().map_err(|e| io_problem(path, &e))?.len();
-    if len > MOD_MAX {
-        return Err(Problem::TooLarge(shown));
-    }
     let archive = zip::ZipArchive::new(file).map_err(|e| match e {
         zip::result::ZipError::Io(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             io_problem(path, &e)
@@ -307,10 +333,10 @@ fn zip(path: &Path) -> Result<Picked, Problem> {
         _ => Problem::Damaged(shown.clone()),
     })?;
     if archive.len() > ENTRIES {
-        return Err(Problem::TooLarge(shown));
+        return Err(Problem::TooMany(shown));
     }
     let mut tree = Tree::default();
-    let mut total = 0u64;
+    let mut bombed = false;
     for i in 0..archive.len() {
         let item = archive
             .by_index_data(i)
@@ -332,25 +358,57 @@ fn zip(path: &Path) -> Result<Picked, Problem> {
         {
             return Err(Problem::Unsafe(shown));
         }
-        total = total.saturating_add(item.size());
-        if total > MOD_MAX {
-            return Err(Problem::TooLarge(shown));
-        }
+        // (the package reader's rule, for a Longshot mod's zip only: an emulator mod's zip is unpacked to its
+        // declared sizes, after the room for them is found)
+        bombed |= bomb(item.size(), item.compressed_size());
         let rel = name.trim_end_matches('/');
         if !rel.is_empty() {
             tree.add(rel, item.is_dir(), item.size(), false);
         }
     }
     tree.stamp = file_stamp(path)?;
+    tree.entries = archive.len();
     let stem = path
         .file_stem()
         .map_or_else(|| shown.clone(), |s| s.to_string_lossy().into_owned());
     let found = tree.analyse(path, true, &shown, &stem)?;
+    if bombed && matches!(found, Found::Add { .. }) {
+        return Err(Problem::UnreadableArchive(shown));
+    }
+    let size = tree.taken(path, &found);
     Ok(Picked {
         found,
         stamp: tree.stamp,
         shown,
+        size,
     })
+}
+
+/// Whether the disk holding `into` has room for `bytes` (refused when the system tells it has not; written then, an
+/// entry is still held to its declared size).
+pub(super) fn room(path: &Path, into: &Path, bytes: u64) -> Result<(), Problem> {
+    #[cfg(test)]
+    let free = FREE
+        .with(std::cell::Cell::get)
+        .or_else(|| crate::game::available_bytes(into));
+    #[cfg(not(test))]
+    let free = crate::game::available_bytes(into);
+    match free {
+        Some(free) if free < bytes => Err(Problem::NoSpace(shown(path))),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The free bytes [`room`] sees on this test's thread, when set: a disk's room made exact.
+    pub(super) static FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether a zip entry unpacks to more than [`RATIO`] times its compressed size (past [`RATIO_FLOOR`]): the archive
+/// reader's rule against a zip bomb.
+fn bomb(size: u64, compressed: u64) -> bool {
+    size > RATIO_FLOOR && size > compressed.max(1).saturating_mul(RATIO)
 }
 
 fn file_stamp(path: &Path) -> Result<String, Problem> {
@@ -373,6 +431,8 @@ struct Tree {
     nodes: BTreeMap<String, Node>,
     children: BTreeMap<String, BTreeSet<String>>,
     stamp: String,
+    /// A zip's entries (0 for a folder).
+    entries: usize,
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -416,6 +476,7 @@ impl Tree {
         let mut tree = Self::default();
         let mut stamp = Vec::new();
         let mut stack = vec![(root.to_owned(), String::new())];
+        let (mut files, mut folders) = (0usize, 0usize);
         while let Some((dir, rel)) = stack.pop() {
             let read = fs::read_dir(&dir).map_err(|e| io_problem(root, &e))?;
             for entry in read {
@@ -436,8 +497,15 @@ impl Tree {
                     .map_or(0, |d| d.as_nanos());
                 stamp.push(format!("{here}\0{size}\0{modified}\0{link}"));
                 tree.add(&here, is_dir, size, link);
-                if tree.nodes.len() > ENTRIES {
-                    return Err(Problem::TooLarge(shown(root)));
+                // (counted as read, not from the tree: two names the tree holds as one count twice, as they are read)
+                files += usize::from(!is_dir);
+                folders += usize::from(is_dir);
+                // (the limit is on files; folders get a bound of their own, so a scan stays bounded)
+                if files > ENTRIES {
+                    return Err(Problem::TooMany(shown(root)));
+                }
+                if folders > FOLDERS {
+                    return Err(Problem::TooManyFolders(shown(root)));
                 }
                 if is_dir {
                     stack.push((entry.path(), here));
@@ -505,6 +573,32 @@ impl Tree {
             } else if depth < DEPTH {
                 self.find(&rel, depth + 1, emus, manifests);
             }
+        }
+    }
+
+    /// The bytes the add or import of `found` takes: a Longshot mod's folder, or each emulator mod's romfs and exefs
+    /// (what an import leaves out is not counted).
+    fn taken(&self, root: &Path, found: &Found) -> u64 {
+        let size = |rel: &str| {
+            if rel.is_empty() {
+                self.nodes.values().map(|n| n.size).sum()
+            } else {
+                self.under(rel).1
+            }
+        };
+        match found {
+            Found::Add { path, .. } => size(
+                &path
+                    .strip_prefix(root)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default(),
+            ),
+            Found::Import { mods, .. } => mods
+                .iter()
+                .flat_map(|m| self.kids(&m.rel))
+                .filter(|(rel, n)| n.dir && matches!(part(last(rel)), Some("romfs" | "exefs")))
+                .map(|(rel, _)| self.under(&rel).1)
+                .sum(),
         }
     }
 
@@ -588,6 +682,18 @@ impl Tree {
             }
             (0, 1) => {
                 let rel = &manifests[0];
+                // (the builder streams a Longshot mod from disk: no byte limit, but its own, smaller file count)
+                // (a zip's entries; a folder's files under the mod)
+                let count = if zip {
+                    self.entries
+                } else if rel.is_empty() {
+                    self.nodes.values().filter(|n| !n.dir && !n.link).count()
+                } else {
+                    self.under(rel).0
+                };
+                if count > ADD_ENTRIES {
+                    return Err(Problem::TooLarge(shown.to_owned()));
+                }
                 if !zip {
                     return Ok(Found::Add {
                         path: if rel.is_empty() {
@@ -638,31 +744,21 @@ impl Tree {
                         cheats: false,
                         left_out: Vec::new(),
                     };
-                    let mut total = 0u64;
                     for (kid, node) in self.kids(rel) {
                         if !node.dir {
                             emu.left_out.push(last(&kid).to_owned());
                             continue;
                         }
-                        let (files, size, link) = self.under(&kid);
+                        let (files, _, link) = self.under(&kid);
                         if link {
                             return Err(Problem::Unsafe(shown.to_owned()));
                         }
                         match part(last(&kid)) {
-                            Some("romfs") => {
-                                emu.romfs |= files > 0;
-                                total += size;
-                            }
-                            Some("exefs") => {
-                                emu.exefs |= files > 0;
-                                total += size;
-                            }
+                            Some("romfs") => emu.romfs |= files > 0,
+                            Some("exefs") => emu.exefs |= files > 0,
                             Some("cheats") => emu.cheats = true,
                             _ => emu.left_out.push(format!("{}/", last(&kid))),
                         }
-                    }
-                    if total > MOD_MAX {
-                        return Err(Problem::TooLarge(shown.to_owned()));
                     }
                     if !emu.romfs && !emu.exefs {
                         return Err(if emu.cheats {
@@ -712,9 +808,17 @@ pub(super) fn unpack(path: &Path, into: &Path) -> Result<(), Problem> {
     let file = File::open(path).map_err(|e| io_problem(path, &e))?;
     let mut archive = zip::ZipArchive::new(file).map_err(damaged)?;
     if archive.len() > ENTRIES {
-        return Err(Problem::TooLarge(shown));
+        return Err(Problem::TooMany(shown));
     }
-    let mut total = 0u64;
+    // (what the loop below skips takes no room)
+    let declared = (0..archive.len()).fold(0u64, |sum, i| {
+        sum.saturating_add(archive.by_index_raw(i).map_or(0, |e| {
+            // (a folder's entry writes no payload, whatever size it declares)
+            let skipped = e.is_dir() || e.name().is_ok_and(|n| junk(&n.replace('\\', "/")));
+            if skipped { 0 } else { e.size() }
+        }))
+    });
+    room(path, into, declared)?;
     let mut seen = BTreeSet::new();
     for i in 0..archive.len() {
         let mut item = archive.by_index(i).map_err(|e| match e {
@@ -756,10 +860,6 @@ pub(super) fn unpack(path: &Path, into: &Path) -> Result<(), Problem> {
             continue;
         }
         let size = item.size();
-        total = total.saturating_add(size);
-        if total > MOD_MAX {
-            return Err(Problem::TooLarge(shown));
-        }
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| io_problem(path, &e))?;
         }
@@ -827,6 +927,82 @@ mod tests {
         fn read(&self, rel: &str) -> Result<Found, Problem> {
             read(&self.root.join(rel), &self.profile).map(|p| p.found)
         }
+    }
+
+    /// Past the 512 MB a mod was once held to (a sparse file: no disk used).
+    const LARGE: u64 = (512 << 20) + 1;
+
+    /// Mods of the player's own disk past the old 512 MB add however large, emulator and Longshot mods alike (the
+    /// builder streams both from disk); an emulator mod past a Longshot mod's file count (ADD_ENTRIES: 50,000, 100
+    /// in tests) is an import, and a Longshot mod's zip past it is refused.
+    #[test]
+    fn large_mods_are_added_and_many_file_longshot_mods_refused() {
+        let p = place();
+        let big = p.write("Randomizer/romfs/huge.bin", b"");
+        File::options()
+            .write(true)
+            .open(&big)
+            .unwrap()
+            .set_len(LARGE)
+            .unwrap();
+        assert!(one(p.read("Randomizer").unwrap()).romfs);
+        p.write("Heavy/mod.toml", b"id = \"a/b\"");
+        let big = p.write("Heavy/data.bin", b"");
+        File::options()
+            .write(true)
+            .open(&big)
+            .unwrap()
+            .set_len(LARGE)
+            .unwrap();
+        assert!(matches!(
+            p.read("Heavy"),
+            Ok(Found::Add {
+                kind: Kind::Folder,
+                ..
+            })
+        ));
+        let names: Vec<String> = (0..=ADD_ENTRIES)
+            .map(|n| format!("romfs/{}/{n}.bin", n % 100))
+            .collect();
+        let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"r"[..])).collect();
+        let zip = p.zip("OOTR.zip", &entries);
+        let emu = one(p.read("OOTR.zip").unwrap());
+        assert_eq!((emu.name.as_str(), emu.romfs), ("OOTR", true));
+        let into = p.root.join("unpacked");
+        unpack(&zip, &into).unwrap();
+        assert!(into.join("romfs/0/100.bin").is_file());
+        // (as a Longshot mod's zip, the builder's package reader takes 50,000 entries)
+        let mut entries = entries;
+        entries.push(("mod.toml", b"id = \"a/b\""));
+        p.zip("Many.zip", &entries);
+        assert_eq!(
+            p.read("Many.zip"),
+            Err(Problem::TooLarge("Many.zip".into()))
+        );
+    }
+
+    /// A zip bomb of emulator mods is held to the room on the disk for its declared sizes: refused before anything is
+    /// written when they do not fit (a Longshot mod's zip keeps the ratio rule: [`the_ratio_rule_holds_longshot_zips_only`]).
+    /// A file that only compresses well under the floor is not one.
+    #[test]
+    fn zip_bombs_are_refused() {
+        let p = place();
+        let path = p.root.join("bomb.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        let deflated =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("romfs/small.bin", deflated).unwrap();
+        zip.write_all(&[0u8; 4096]).unwrap();
+        zip.start_file("romfs/zeros.bin", deflated).unwrap();
+        zip.write_all(&vec![0u8; 8 << 20]).unwrap();
+        zip.finish().unwrap();
+        let into = p.root.join("bomb");
+        FREE.with(|free| free.set(Some(1 << 20)));
+        let unpacked = unpack(&path, &into);
+        FREE.with(|free| free.set(None));
+        assert_eq!(unpacked, Err(Problem::NoSpace("bomb.zip".into())));
+        assert!(!into.join("romfs/zeros.bin").exists());
+        assert!(bomb(8 << 20, 8 << 10) && !bomb(4096, 10) && !bomb(8 << 20, 1 << 20));
     }
 
     fn import(found: Found) -> Vec<Emu> {
@@ -1052,9 +1228,9 @@ mod tests {
             .write(true)
             .open(&big)
             .unwrap()
-            .set_len(MOD_MAX + 1)
+            .set_len(LARGE)
             .unwrap();
-        assert_eq!(problem("Big"), Problem::TooLarge("Big".into()));
+        assert!(one(p.read("Big").unwrap()).romfs, "no byte limit");
         p.write("Other/0100000000010000/romfs/a", b"a");
         assert_eq!(
             problem("Other"),
@@ -1169,7 +1345,10 @@ mod tests {
             ),
             (Problem::Damaged(n()), "Download it again"),
             (Problem::Password(n()), "password"),
-            (Problem::TooLarge(n()), "512 MB"),
+            (Problem::TooLarge(n()), "50,000"),
+            (Problem::TooMany(n()), "500,000"),
+            (Problem::TooManyFolders(n()), "1,000,000"),
+            (Problem::NoSpace(n()), "free disk space"),
             (
                 Problem::OtherGame(n(), "0100000000010000".into()),
                 "title ID 0100000000010000",
@@ -1196,5 +1375,123 @@ mod tests {
             );
             assert_eq!(problem.to_string(), text);
         }
+    }
+
+    /// A deflated zip of `entries` (a zip of padding packs far past the archive reader's ratio).
+    fn deflated(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, bytes) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    /// An emulator mod's zip with a padded file past the ratio is unpacked to its declared sizes; a Longshot mod's
+    /// zip, which the builder's package reader takes, is refused.
+    #[test]
+    fn the_ratio_rule_holds_longshot_zips_only() {
+        let p = place();
+        let padding = vec![0u8; 4 << 20];
+        let emu = p.root.join("Padded.zip");
+        deflated(&emu, &[("romfs/pad.bin", &padding)]);
+        assert!(one(p.read("Padded.zip").unwrap()).romfs);
+        let into = p.root.join("unpacked");
+        unpack(&emu, &into).unwrap();
+        assert_eq!(
+            fs::metadata(into.join("romfs/pad.bin")).unwrap().len(),
+            4 << 20
+        );
+        deflated(
+            &p.root.join("Bomb.zip"),
+            &[("mod.toml", b"id = \"a/b\""), ("data.bin", &padding)],
+        );
+        assert_eq!(
+            p.read("Bomb.zip"),
+            Err(Problem::UnreadableArchive("Bomb.zip".into()))
+        );
+    }
+
+    /// The size shown is what the import takes: a backup beside the romfs is left out, and not counted.
+    #[test]
+    fn the_size_shown_is_what_is_taken() {
+        let p = place();
+        p.write("Skin/romfs/a.bin", &[1; 10]);
+        p.write("Skin/backup.bin", &[1; 1000]);
+        assert_eq!(read(&p.root.join("Skin"), &p.profile).unwrap().size, 10);
+        p.write("Own/mod.toml", b"id = \"a/b\"");
+        p.write("Own/data.bin", &[1; 20]);
+        let own = read(&p.root.join("Own"), &p.profile).unwrap();
+        assert_eq!(own.size, 20 + "id = \"a/b\"".len() as u64);
+    }
+
+    /// The file limit counts files: folders, one per file here, are not held to it, but to a bound of their own.
+    #[test]
+    fn folders_do_not_count_against_the_file_limit() {
+        let p = place();
+        for n in 0..ENTRIES - 10 {
+            fs::create_dir_all(p.root.join(format!("Deep/romfs/{n}/x"))).unwrap();
+            if n < 200 {
+                p.write(&format!("Deep/romfs/{n}/a.bin"), b"a");
+            }
+        }
+        assert!(one(p.read("Deep").unwrap()).romfs);
+        for n in 0..FOLDERS {
+            fs::create_dir_all(p.root.join(format!("Wide/romfs/{n}"))).unwrap();
+        }
+        p.write("Wide/romfs/a.bin", b"a");
+        assert_eq!(p.read("Wide"), Err(Problem::TooManyFolders("Wide".into())));
+    }
+
+    /// Two names the tree reads as one (not UTF-8, both shown with the same replacement) are counted as read.
+    #[cfg(unix)]
+    #[test]
+    fn names_read_as_one_are_still_counted() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let p = place();
+        let romfs = p.root.join("Odd/romfs");
+        fs::create_dir_all(&romfs).unwrap();
+        for name in [&b"\xff.bin"[..], &b"\xfe.bin"[..]] {
+            fs::write(romfs.join(std::ffi::OsStr::from_bytes(name)), b"a").unwrap();
+        }
+        assert!(one(p.read("Odd").unwrap()).romfs);
+        // (one folder past the bound as read, at it in the tree: two of them are read as one)
+        let wide = p.root.join("Wide/romfs");
+        for n in 0..FOLDERS - 2 {
+            fs::create_dir_all(wide.join(n.to_string())).unwrap();
+        }
+        for name in [&b"\xff"[..], &b"\xfe"[..]] {
+            fs::create_dir_all(wide.join(std::ffi::OsStr::from_bytes(name))).unwrap();
+        }
+        fs::write(wide.join("a.bin"), b"a").unwrap();
+        assert_eq!(p.read("Wide"), Err(Problem::TooManyFolders("Wide".into())));
+    }
+
+    /// A Longshot mod's folder is held to the file count its zip is (ADD_ENTRIES: 50,000, 100 in tests).
+    #[test]
+    fn a_longshot_folder_past_the_file_count_is_refused() {
+        let p = place();
+        p.write("Busy/mod.toml", b"id = \"a/b\"");
+        for n in 0..ADD_ENTRIES {
+            p.write(&format!("Busy/data/{n}.bin"), b"a");
+        }
+        assert_eq!(p.read("Busy"), Err(Problem::TooLarge("Busy".into())));
+    }
+
+    /// The room a zip needs leaves out what its unpacking skips.
+    #[test]
+    fn skipped_entries_take_no_room() {
+        let p = place();
+        let big = vec![0u8; 64 << 10];
+        let zip = p.zip(
+            "Mac.zip",
+            &[("romfs/a.bin", b"data"), ("__MACOSX/romfs/._a.bin", &big)],
+        );
+        FREE.with(|free| free.set(Some(1024)));
+        let unpacked = unpack(&zip, &p.root.join("unpacked"));
+        FREE.with(|free| free.set(None));
+        unpacked.unwrap();
     }
 }

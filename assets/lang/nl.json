@@ -1803,6 +1803,8 @@
   "SELECTED VERSION": "Geselecteerde versie",
   "SHARING WITH THE TEAM": "DEELLEN MET HET TEAM",
   "SIZE": "GROOTTE",
+  "LARGE DOWNLOAD": "GROTE DOWNLOAD",
+  "This download is {0}. Confirm only if you have the space and the time for it.": "Deze download is {0}. Bevestig alleen als je er de ruimte en de tijd voor hebt.",
   "START HERE": "BEGIN HIER",
   "STATUS": "STATUS",
   "STEP 2 OF 3": "STAP 2 VAN 3",
@@ -2333,7 +2335,10 @@
   "{0} holds Longshot mods and emulator mods together: {1}. Add them one at a time: choose each mod's own folder.": "{0} bevat Longshot-mods en emulatormods door elkaar: {1}. Voeg ze een voor een toe: kies de eigen map van elke mod.",
   "{0} is damaged or is not a complete zip. Download it again, or extract it with another program and choose the extracted folder.": "{0} is beschadigd of geen volledige zip. Download hem opnieuw, of pak hem uit met een ander programma en kies de uitgepakte map.",
   "{0} is protected with a password. Extract it with its password first, then choose the extracted folder.": "{0} is beveiligd met een wachtwoord. Pak hem eerst uit met het wachtwoord en kies dan de uitgepakte map.",
-  "{0} is too large: a mod can hold at most 512 MB in 50,000 files.": "{0} is te groot: een mod kan hoogstens 512 MB in 50.000 bestanden bevatten.",
+  "{0} holds too many files: a Longshot mod can hold at most 50,000.": "{0} bevat te veel bestanden: een Longshot-mod kan er hoogstens 50.000 bevatten.",
+  "{0} holds too many folders: the launcher reads at most 1,000,000 in what is chosen.": "{0} bevat te veel mappen: de launcher leest er hoogstens 1.000.000 in wat gekozen is.",
+  "{0} holds too many files: a mod can hold at most 500,000.": "{0} bevat te veel bestanden: een mod kan er hoogstens 500.000 bevatten.",
+  "There is not enough free disk space to add {0}. Free some space, then choose it again.": "Er is niet genoeg vrije schijfruimte om {0} toe te voegen. Maak ruimte vrij en kies het opnieuw.",
   "{0} is a mod for another game (title ID {1}). Mods for this game are in folders named {2}.": "{0} is een mod voor een ander spel (titel-ID {1}). Mods voor dit spel staan in mappen met de naam {2}.",
   "{0} is a game save, not a mod. Import saves on the Saves page.": "{0} is een save, geen mod. Importeer saves op de pagina Saves.",
   "{0} is a game file, not a mod. Choose a mod: a .lsmod file, a .zip, or a folder.": "{0} is een spelbestand, geen mod. Kies een mod: een .lsmod-bestand, een .zip of een map.",
@@ -2530,5 +2535,6 @@
   "Add MFG Unlocker without GitHub's check?": "MFG Unlocker toevoegen zonder controle via GitHub?",
   "Add anyway": "Toch toevoegen",
   "MFG Unlocker's releases on GitHub could not be checked just now, so this file is not confirmed as an official release. It passed the other checks. Windows loads it into the game at each Play. Add it anyway?": "De releases van MFG Unlocker op GitHub konden nu niet worden gecontroleerd, dus dit bestand is niet bevestigd als officiële release. Het heeft de andere controles doorstaan. Windows laadt het bij elke Spelen in de game. Toch toevoegen?",
-  "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "Niet toegevoegd: het kon niet met GitHub worden gecontroleerd. De kopie van de launcher blijft zoals hij was."
+  "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "Niet toegevoegd: het kon niet met GitHub worden gecontroleerd. De kopie van de launcher blijft zoals hij was.",
+  "GameBanana does not list this download's size. Confirm only if you have the space and the time for it.": "GameBanana vermeldt de grootte van deze download niet. Bevestig alleen als je er de ruimte en de tijd voor hebt."
 }

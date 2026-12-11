@@ -1223,9 +1223,12 @@ fn an_emulator_mod_is_imported_only_after_its_review() -> anyhow::Result<()> {
             "THE GAME'S WARNING",
             "IT HOLDS",
             "WHAT HAPPENS",
-            "IT ASKS FOR"
+            "IT ASKS FOR",
+            "SIZE"
         ]
     );
+    // (the size found on the disk, before it is added: its files unpacked)
+    assert_eq!(review.parts.last().unwrap().lines, ["1 KB"]);
     for said in [
         "An emulator mod",
         "Faster Text  ·  romfs, exefs",

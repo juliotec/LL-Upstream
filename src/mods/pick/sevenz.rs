@@ -1,4 +1,4 @@
-use super::{ENTRIES, MOD_MAX, Problem, archive::Output, shown};
+use super::{ENTRIES, Problem, archive::Output, room, shown};
 use sevenz_rust2::{ArchiveReader, Error, Password};
 use std::{
     fs::File,
@@ -12,7 +12,7 @@ pub(super) fn unpack(input: File, output: &mut Output<'_>) -> Result<(), Problem
         Error::UnsupportedCompressionMethod(method) if method == "AES256_SHA256" => {
             Problem::Password(name.clone())
         }
-        Error::MaxMemLimited { .. } => Problem::TooLarge(name.clone()),
+        Error::MaxMemLimited { .. } => Problem::UnreadableArchive(name.clone()),
         Error::Io(ref error, _) => error
             .get_ref()
             .and_then(|cause| cause.downcast_ref::<Problem>())
@@ -25,14 +25,16 @@ pub(super) fn unpack(input: File, output: &mut Output<'_>) -> Result<(), Problem
             .map_err(failure)?;
     archive.set_thread_count(1);
     let files = &archive.archive().files;
-    if files.len() > ENTRIES
-        || files
-            .iter()
-            .fold(0u64, |sum, entry| sum.saturating_add(entry.size))
-            > MOD_MAX
-    {
-        return Err(Problem::TooLarge(name));
+    if files.len() > ENTRIES {
+        return Err(Problem::TooMany(name));
     }
+    room(
+        output.source,
+        &output.payload,
+        files
+            .iter()
+            .fold(0u64, |sum, entry| sum.saturating_add(entry.size)),
+    )?;
     // 7z records Windows reparse points in the low bits and Unix file mode in the high bits.
     for entry in files {
         let attributes = entry.windows_attributes;

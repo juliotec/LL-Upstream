@@ -239,6 +239,8 @@ struct Review {
     overwrites: Vec<String>,
     /// A GameBanana download: where it came from, kept once it is installed.
     origin: Option<Pending>,
+    /// A large GameBanana download its confirm starts: nothing is downloaded before.
+    fetch: Option<online::Fetch>,
 }
 
 /// What a reviewed GameBanana download keeps once installed: where it came from, and its picture when the list had it.
@@ -636,6 +638,16 @@ pub fn bind(ui: &MainWindow, root: &Path) {
         if action == "add" {
             m.set_entry("".into());
         }
+        // (a large download's confirm: the transfer starts with it, and its progress shows in the dialog)
+        if action == "confirm"
+            && screen
+                .guard()
+                .review
+                .as_ref()
+                .is_some_and(|r| r.fetch.is_some())
+        {
+            follow_download(&ui, -1, true);
+        }
         start(&ui, &root, &screen, move |state, root| {
             state.act(root, &action, &entry, selected)
         });
@@ -945,8 +957,15 @@ thread_local! {
 
 /// Follows a GameBanana download in the side card of its mod until the page is no longer busy.
 fn show_download(ui: &MainWindow, row: i32) {
+    follow_download(ui, row, false);
+}
+
+/// Follows a download until the page is no longer busy: in the side card of row `row`, and in the review dialog when
+/// `dialog` (a confirmed large download, whose dialog stays up while it runs).
+fn follow_download(ui: &MainWindow, row: i32, dialog: bool) {
     let m = ui.global::<Mods>();
     m.set_download_index(row);
+    m.set_download_dialog(dialog);
     m.set_download_fraction(-1.0);
     let weak = ui.as_weak();
     DOWNLOAD_TIMER.with(|timer| {
@@ -960,6 +979,7 @@ fn show_download(ui: &MainWindow, row: i32) {
                     m.set_download_fraction(online::download_fraction());
                 } else {
                     m.set_download_index(-1);
+                    m.set_download_dialog(false);
                     DOWNLOAD_TIMER.with(slint::Timer::stop);
                 }
             },

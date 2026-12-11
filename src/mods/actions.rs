@@ -130,6 +130,9 @@ impl Screen {
             .review
             .take()
             .context("Choose an action to review first.")?;
+        if let Some(fetch) = review.fetch {
+            return self.fetch(root, fetch);
+        }
         if !review.local.is_empty() {
             let profile = players::current_dir(root)?;
             // (the zip's unpacked copy, when there is one, is removed with the review once the folders are in)
@@ -523,9 +526,20 @@ impl Screen {
             let picked = pick::read(path, profile).map_err(|p| anyhow!(p.say(&self.words)))?;
             (picked, None)
         };
+        // (a large download, or a large archive staged, can take longer than a builder action: the review gets its own
+        // time)
+        self.deadline = Some(std::time::Instant::now() + super::builder::ACTION_TIMEOUT);
+        let size = picked.size;
         self.review_pick(root, profile, picked, replacing)?;
         if let (Some(review), Some(stage)) = (&mut self.review, scratch) {
             review.scratch = Some(stage);
+        }
+        // (what was found on the disk, before it is added)
+        let label = self.words.t("SIZE");
+        if let Some(review) = &mut self.review {
+            review
+                .parts
+                .push(Part::new(label, "text", vec![super::view::mod_size(size)]));
         }
         Ok(())
     }

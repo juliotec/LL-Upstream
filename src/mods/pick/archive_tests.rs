@@ -1,6 +1,6 @@
 //! RAR and 7z archives made here, byte by byte (RAR 4, stored) or with the 7z writer: what a hostile mod download could
 //! hold is refused before anything leaves the staging folder.
-use super::super::{ENTRIES, Found, MOD_MAX, Problem};
+use super::super::{ENTRIES, Found, Problem, room};
 use super::StagedArchive;
 use std::path::Path;
 
@@ -182,20 +182,47 @@ fn a_rar_that_escapes_links_or_repeats_a_name_is_refused() {
 }
 
 #[test]
-fn a_rar_larger_than_a_mod_may_be_is_refused_before_it_is_written() {
-    let entry = RarEntry {
-        declared: Some(u32::try_from(MOD_MAX + 1).unwrap()),
-        ..RarEntry::file("Sprint/romfs/a.bin", b"data")
-    };
-    let (home, found) = stage("mod.rar", &rar4(&[entry]));
+fn a_rar_larger_than_the_disk_or_its_declared_sizes_is_refused() {
+    // (five entries each declaring 4 GiB, holding 4 bytes: refused for want of room, or when one is not its size)
+    let names: Vec<String> = (0..5).map(|n| format!("Sprint/romfs/{n}.bin")).collect();
+    let entries: Vec<RarEntry> = names
+        .iter()
+        .map(|n| RarEntry {
+            declared: Some(u32::MAX - 1),
+            ..RarEntry::file(n, b"data")
+        })
+        .collect();
+    // (a disk with a few bytes free: refused for want of room, before any payload file is made)
+    super::super::FREE.with(|free| free.set(Some(1024)));
+    let (home, found) = stage("mod.rar", &rar4(&entries));
+    super::super::FREE.with(|free| free.set(None));
+    assert!(matches!(found, Err(Problem::NoSpace(_))), "{found:?}");
+    assert!(
+        walkdir(&home.path().join("scratch"))
+            .iter()
+            .all(|p| !p.ends_with(".bin")),
+        "a payload file was made"
+    );
+    drop(home);
+    // (room enough: refused when an entry is not its declared size)
+    super::super::FREE.with(|free| free.set(Some(u64::MAX)));
+    let (home, found) = stage("mod.rar", &rar4(&entries));
+    super::super::FREE.with(|free| free.set(None));
     assert!(
         matches!(
             found,
-            Err(Problem::TooLarge(_) | Problem::UnreadableArchive(_))
+            Err(Problem::UnreadableArchive(_) | Problem::Damaged(_))
         ),
         "{found:?}"
     );
-    assert!(!home.path().join("scratch/mod/Sprint/romfs/a.bin").exists());
+    drop(home);
+    // (more than any disk holds)
+    let dir = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        room(dir.path(), dir.path(), u64::MAX),
+        Err(Problem::NoSpace(_))
+    ));
+    assert!(room(dir.path(), dir.path(), 1).is_ok());
 }
 
 #[test]
@@ -243,6 +270,22 @@ fn a_7z_of_more_entries_than_a_mod_may_have_is_refused() {
     let names: Vec<String> = (0..=ENTRIES).map(|n| format!("Sprint/romfs/{n}")).collect();
     let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
     let (home, found) = stage("mod.7z", &sevenz(&entries, |_| {}));
-    assert!(matches!(found, Err(Problem::TooLarge(_))), "{found:?}");
+    assert!(matches!(found, Err(Problem::TooMany(_))), "{found:?}");
     assert!(!home.path().join("scratch/mod/Sprint").exists());
+}
+
+/// Every file under `dir`, as a path string.
+fn walkdir(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            if entry.path().is_dir() {
+                stack.push(entry.path());
+            } else {
+                found.push(entry.path().to_string_lossy().into_owned());
+            }
+        }
+    }
+    found
 }

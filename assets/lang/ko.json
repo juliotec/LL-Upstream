@@ -1756,6 +1756,8 @@
   "SELECTED VERSION": "선택된 버전",
   "SHARING WITH THE TEAM": "팀과 공유 중",
   "SIZE": "크기",
+  "LARGE DOWNLOAD": "대용량 다운로드",
+  "This download is {0}. Confirm only if you have the space and the time for it.": "이 다운로드는 {0}입니다. 공간과 시간이 충분할 때만 확인하세요.",
   "START HERE": "여기에서 시작",
   "STATUS": "상태",
   "STEP 2 OF 3": "3단계 중 2단계",
@@ -2282,7 +2284,10 @@
   "{0} holds Longshot mods and emulator mods together: {1}. Add them one at a time: choose each mod's own folder.": "{0}에 Longshot 모드와 에뮬레이터 모드가 함께 있습니다: {1}. 하나씩 추가하세요. 각 모드의 폴더를 선택하면 됩니다.",
   "{0} is damaged or is not a complete zip. Download it again, or extract it with another program and choose the extracted folder.": "{0}이(가) 손상되었거나 완전한 zip이 아닙니다. 다시 다운로드하거나, 다른 프로그램으로 압축을 풀고 압축을 푼 폴더를 선택하세요.",
   "{0} is protected with a password. Extract it with its password first, then choose the extracted folder.": "{0}은(는) 암호로 보호되어 있습니다. 먼저 암호로 압축을 푼 다음 압축을 푼 폴더를 선택하세요.",
-  "{0} is too large: a mod can hold at most 512 MB in 50,000 files.": "{0}이(가) 너무 큽니다. 모드는 최대 512MB, 50,000개 파일까지 담을 수 있습니다.",
+  "{0} holds too many files: a Longshot mod can hold at most 50,000.": "{0}에 파일이 너무 많습니다. Longshot 모드는 최대 50,000개 파일까지 담을 수 있습니다.",
+  "{0} holds too many folders: the launcher reads at most 1,000,000 in what is chosen.": "{0}에 폴더가 너무 많습니다. 런처는 선택한 항목에서 최대 1,000,000개까지 읽습니다.",
+  "{0} holds too many files: a mod can hold at most 500,000.": "{0}에 파일이 너무 많습니다. 모드는 최대 500,000개 파일까지 담을 수 있습니다.",
+  "There is not enough free disk space to add {0}. Free some space, then choose it again.": "{0}을(를) 추가할 디스크 여유 공간이 부족합니다. 공간을 확보한 뒤 다시 선택하세요.",
   "{0} is a mod for another game (title ID {1}). Mods for this game are in folders named {2}.": "{0}은(는) 다른 게임용 모드입니다(타이틀 ID {1}). 이 게임의 모드는 {2}(이)라는 폴더에 있습니다.",
   "{0} is a game save, not a mod. Import saves on the Saves page.": "{0}은(는) 세이브 파일이며 모드가 아닙니다. 세이브는 세이브 페이지에서 가져오세요.",
   "{0} is a game file, not a mod. Choose a mod: a .lsmod file, a .zip, or a folder.": "{0}은(는) 게임 파일이며 모드가 아닙니다. 모드를 선택하세요: .lsmod 파일, .zip 또는 폴더.",
@@ -2479,5 +2484,6 @@
   "Add MFG Unlocker without GitHub's check?": "GitHub 확인 없이 MFG Unlocker를 추가할까요?",
   "Add anyway": "그래도 추가",
   "MFG Unlocker's releases on GitHub could not be checked just now, so this file is not confirmed as an official release. It passed the other checks. Windows loads it into the game at each Play. Add it anyway?": "지금 GitHub의 MFG Unlocker 릴리스를 확인할 수 없어서 이 파일은 공식 릴리스로 확인되지 않았습니다. 다른 확인은 통과했습니다. 플레이할 때마다 Windows가 이 파일을 게임에 불러옵니다. 그래도 추가할까요?",
-  "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "추가하지 않았습니다. GitHub에서 확인할 수 없었습니다. 런처의 복사본은 그대로입니다."
+  "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "추가하지 않았습니다. GitHub에서 확인할 수 없었습니다. 런처의 복사본은 그대로입니다.",
+  "GameBanana does not list this download's size. Confirm only if you have the space and the time for it.": "GameBanana에 이 다운로드의 크기가 나와 있지 않습니다. 공간과 시간이 충분할 때만 확인하세요."
 }

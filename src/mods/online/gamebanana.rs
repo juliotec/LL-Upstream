@@ -459,7 +459,8 @@ struct ReleaseFile {
     id: u64,
     #[serde(rename = "_sFile")]
     name: String,
-    #[serde(rename = "_nFilesize")]
+    /// 0 when GameBanana omits it or sends null: a size not listed, held to the most as the file arrives.
+    #[serde(default, rename = "_nFilesize", deserialize_with = "size_or_unknown")]
     size: u64,
     #[serde(rename = "_sDescription")]
     description: Option<String>,
@@ -467,6 +468,11 @@ struct ReleaseFile {
     version: Option<String>,
     #[serde(default, rename = "_bIsArchived")]
     archived: bool,
+}
+
+/// A listed size, or 0 for one GameBanana leaves out or sends as null.
+fn size_or_unknown<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    Ok(Option::<u64>::deserialize(d)?.unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -595,6 +601,15 @@ mod tests {
             choice(item.clone()),
             Some((123, OnlineInstall::Unsupported))
         );
+        // (a size left out or null: the file is still offered, its size not listed)
+        item["Files().aFiles()"] = serde_json::json!([{"_idRow": 4, "_sFile": "current.zip"}]);
+        assert_eq!(choice(item.clone()), Some((123, OnlineInstall::Single)));
+        item["Files().aFiles()"][0]["_nFilesize"] = serde_json::Value::Null;
+        assert_eq!(choice(item.clone()), Some((123, OnlineInstall::Single)));
+        let file: ReleaseFile = serde_json::from_value(
+            serde_json::json!({"_idRow": 4, "_sFile": "a.zip", "_nFilesize": null}),
+        )?;
+        assert_eq!(file.size, 0);
         item["Url().sProfileUrl()"] = "https://example.com/mods/123".into();
         assert_eq!(choice(item), None);
         Ok(())

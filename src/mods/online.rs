@@ -31,8 +31,14 @@ impl Download {
     fn save(&self, dir: &Path) -> Result<PathBuf> {
         let file = self;
         let (stem, extension) = archive_name(&file.name, file.size)
-            .context("Choose a ZIP, RAR, 7z or .lsmod file of up to 512 MB.")?;
+            .context("Choose a ZIP, RAR, 7z or .lsmod file of up to 8 GB.")?;
         let path = dir.join(format!("{stem}.{extension}"));
+        // (a file of no listed size is checked as it arrives: at most DOWNLOAD_MAX bytes)
+        ensure!(
+            crate::game::available_bytes(dir).is_none_or(|free| free >= file.size),
+            "There is not enough free disk space to download {}. Free some space, then try again.",
+            file.name
+        );
         let agent = download_agent();
         let mut url = file.url.clone();
         for _ in 0..REDIRECTS {
@@ -55,18 +61,50 @@ impl Download {
                 url = next;
                 continue;
             }
-            let mut body = Counted(reply.body_mut().with_config().reader().take(file.size + 1));
             let mut out = File::create_new(&path)?;
             let _progress = Progress::start(file.size);
-            let written = io::copy(&mut body, &mut out)?;
-            ensure!(
-                written == file.size,
-                "The download size differs from the GameBanana listing."
-            );
+            receive(reply.body_mut().with_config().reader(), &mut out, file.size)?;
             return Ok(path);
         }
         bail!("GameBanana redirected the download too many times.")
     }
+}
+
+/// A download's body written to `out`: exactly `listed` bytes, or, of no listed size (0), any up to
+/// [`pick::DOWNLOAD_MAX`], counted as they are read. Its bytes written.
+fn receive(body: impl Read, out: &mut impl io::Write, listed: u64) -> Result<u64> {
+    let most = if listed == 0 {
+        pick::DOWNLOAD_MAX
+    } else {
+        listed
+    };
+    let written = io::copy(&mut Counted(body.take(most + 1)), out)?;
+    if listed == 0 {
+        ensure!(written > 0, "GameBanana sent an empty file.");
+        ensure!(
+            written <= pick::DOWNLOAD_MAX,
+            "The download is larger than 8 GB, the most a mod download can be."
+        );
+    } else {
+        ensure!(
+            written == listed,
+            "The download size differs from the GameBanana listing."
+        );
+    }
+    Ok(written)
+}
+
+/// A GameBanana file to download once its confirm is answered: where it comes from, and whether it updates mods.
+pub(super) struct Fetch {
+    file: Download,
+    origin: Origin,
+    picture: Option<Pixels>,
+    updating: bool,
+}
+
+/// Whether a download asks first, its size shown: over [`super::view::LARGE_DOWNLOAD`], or of no listed size.
+fn asks_first(size: u64) -> bool {
+    size == 0 || size > super::view::LARGE_DOWNLOAD
 }
 
 /// Redirects a download may follow before it gives up.
@@ -296,7 +334,8 @@ fn file_rows(files: &[Download], filter: &str) -> Vec<OnlineFileRow> {
 
 /// Turn the filename into a safe, portable basename for the private staging folder.
 fn archive_name(name: &str, size: u64) -> Option<(String, &'static str)> {
-    if size == 0 || size > pick::MOD_MAX || name.contains(['/', '\\', ':']) {
+    // (a size of 0 is one not listed: the download is held to DOWNLOAD_MAX as it arrives)
+    if size > pick::DOWNLOAD_MAX || name.contains(['/', '\\', ':']) {
         return None;
     }
     let (stem, extension) = name.rsplit_once('.')?;
@@ -630,13 +669,15 @@ impl Screen {
                 let (origin, picture) = browser
                     .origin_of(&file)
                     .context("Choose a mod from the catalog first.")?;
-                self.review_gamebanana(root, &file, origin, picture)?;
-                // The importer can fall back to basic mode during review, where Uninstall is unavailable.
-                if self.basic {
-                    self.review = None;
-                    bail!(needs_tools);
-                }
-                Ok(())
+                self.fetch_or_ask(
+                    root,
+                    Fetch {
+                        file,
+                        origin,
+                        picture,
+                        updating: false,
+                    },
+                )
             }
             _ => bail!("Unknown mod catalog action."),
         }
@@ -724,7 +765,65 @@ impl Screen {
             preview.as_ref(),
         );
         let picture = self.origin_pictures.get(&was.gamebanana).cloned();
-        self.review_gamebanana(root, &file, origin, picture)?;
+        self.fetch_or_ask(
+            root,
+            Fetch {
+                file,
+                origin,
+                picture,
+                updating: true,
+            },
+        )
+    }
+
+    /// A GameBanana file's download: started at once, or, when it asks first ([`asks_first`]), a confirm that shows its
+    /// size and starts nothing until it is confirmed ([`Self::fetch`]).
+    fn fetch_or_ask(&mut self, root: &Path, fetch: Fetch) -> Result<()> {
+        if !asks_first(fetch.file.size) {
+            return self.fetch(root, fetch);
+        }
+        let w = &self.words;
+        let warning = if fetch.file.size == 0 {
+            w.t("GameBanana does not list this download's size. Confirm only if you have the space and the time for it.")
+        } else {
+            w.f(
+                "This download is {0}. Confirm only if you have the space and the time for it.",
+                &[&super::view::mod_size(fetch.file.size)],
+            )
+        };
+        let name = fetch.origin.name.clone();
+        self.review = Some(super::Review {
+            title: if fetch.updating {
+                w.f("Update {0}?", &[&name])
+            } else {
+                w.f("Install {0}?", &[&name])
+            },
+            subtitle: words::clean(&fetch.file.name),
+            subject: name,
+            parts: vec![super::Part::new(
+                w.t("LARGE DOWNLOAD"),
+                "text",
+                vec![warning],
+            )],
+            go: if fetch.updating {
+                w.t("Update")
+            } else {
+                w.t("Install")
+            },
+            fetch: Some(fetch),
+            ..Default::default()
+        });
+        Ok(())
+    }
+
+    /// A GameBanana file downloaded, then reviewed as any download is.
+    pub(super) fn fetch(&mut self, root: &Path, fetch: Fetch) -> Result<()> {
+        let needs_tools = self
+            .words
+            .t("Choose a Longshot version with mod tools to install and uninstall downloads here.");
+        ensure!(!self.basic, "{needs_tools}");
+        self.review_gamebanana(root, &fetch.file, fetch.origin, fetch.picture)?;
+        // The importer can fall back to basic mode during review, where Uninstall is unavailable.
         if self.basic {
             self.review = None;
             bail!(needs_tools);
@@ -1105,7 +1204,25 @@ mod tests {
         assert_eq!(archive_name("a.zip.exe", 1), None);
         assert_eq!(archive_name("a.RAR", 1), Some(("a".into(), "rar")));
         assert_eq!(archive_name("a.7Z", 1), Some(("a".into(), "7z")));
-        assert_eq!(archive_name("a.zip", pick::MOD_MAX + 1), None);
+        assert_eq!(archive_name("a.zip", pick::DOWNLOAD_MAX + 1), None);
+        let edge = super::super::view::LARGE_DOWNLOAD;
+        assert!(
+            asks_first(edge + 1) && asks_first(8 << 30),
+            "over 1 GiB asks first"
+        );
+        assert!(
+            !asks_first(edge) && !asks_first(1),
+            "up to 1 GiB starts at once"
+        );
+        assert!(asks_first(0), "a size not listed asks first");
+        assert_eq!(
+            archive_name("big.zip", pick::DOWNLOAD_MAX),
+            Some(("big".into(), "zip"))
+        );
+        assert!(
+            archive_name("a.zip", (512 << 20) + 1).is_some(),
+            "a download past the old 512 MB is fetched"
+        );
         assert_eq!(
             archive_name("CON.skin.zip", 1),
             Some(("mod-con.skin".into(), "zip"))
@@ -1286,6 +1403,90 @@ mod tests {
             .online_action(home.path(), "online-download", "0")
             .unwrap_err();
         assert!(error.to_string().contains("install and uninstall"));
+        Ok(())
+    }
+
+    /// A download of no listed size is taken as it arrives, held to DOWNLOAD_MAX on the bytes read; one of a listed
+    /// size must be exactly it.
+    #[test]
+    fn a_download_of_no_listed_size_is_held_to_the_most_as_read() -> Result<()> {
+        assert!(
+            archive_name("a.zip", 0).is_some(),
+            "a size not listed is offered"
+        );
+        let mut out = Vec::new();
+        assert_eq!(receive(&b"zipdata"[..], &mut out, 0)?, 7);
+        assert_eq!(out, b"zipdata");
+        assert!(
+            receive(&b""[..], &mut Vec::new(), 0).is_err(),
+            "nothing sent"
+        );
+        // (one byte past the most: refused, having read no further than it)
+        let past = io::repeat(1).take(pick::DOWNLOAD_MAX + 10);
+        let mut sink = Counting(0);
+        assert!(receive(past, &mut sink, 0).is_err());
+        assert_eq!(sink.0, pick::DOWNLOAD_MAX + 1);
+        assert_eq!(receive(&b"abc"[..], &mut Vec::new(), 3)?, 3);
+        assert!(receive(&b"abcd"[..], &mut Vec::new(), 3).is_err());
+        assert!(receive(&b"ab"[..], &mut Vec::new(), 3).is_err());
+        Ok(())
+    }
+
+    /// A writer that only counts what it is given.
+    struct Counting(u64);
+
+    impl io::Write for Counting {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0 += buf.len() as u64;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A large GameBanana file asks first, its size shown, and downloads nothing until confirmed: its URL here goes
+    /// nowhere, so a download started would fail.
+    #[test]
+    fn a_large_download_asks_first_and_starts_nothing() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        for (updating, go) in [(false, "Install"), (true, "Update")] {
+            let mut screen = Screen::default();
+            let file = Download {
+                url: Url::parse("http://127.0.0.1:9/big.zip")?,
+                id: 1,
+                name: "big.zip".into(),
+                size: 3 << 30,
+                description: None,
+                version: None,
+            };
+            let origin = Origin {
+                name: "Big".into(),
+                ..Default::default()
+            };
+            screen.fetch_or_ask(
+                home.path(),
+                Fetch {
+                    file,
+                    origin,
+                    picture: None,
+                    updating,
+                },
+            )?;
+            let review = screen.review.take().context("Expected a confirm")?;
+            assert!(review.fetch.is_some() && review.download.is_none());
+            assert_eq!(review.go, go);
+            assert!(
+                review.parts[0].lines[0].contains("3.00 GB"),
+                "{:?}",
+                review.parts[0].lines
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(home.path())?.count(),
+            0,
+            "nothing was staged"
+        );
         Ok(())
     }
 

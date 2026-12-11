@@ -1850,6 +1850,8 @@
   "SELECTED VERSION": "VERSION SÉLECTIONNÉE",
   "SHARING WITH THE TEAM": "PARTAGE AVEC L'ÉQUIPE",
   "SIZE": "TAILLE",
+  "LARGE DOWNLOAD": "TÉLÉCHARGEMENT VOLUMINEUX",
+  "This download is {0}. Confirm only if you have the space and the time for it.": "Ce téléchargement fait {0}. Confirmez seulement si vous avez la place et le temps pour cela.",
   "START HERE": "COMMENCER ICI",
   "STATUS": "STATUT",
   "STEP 2 OF 3": "ÉTAPE 2 SUR 3",
@@ -2384,7 +2386,10 @@
   "{0} holds Longshot mods and emulator mods together: {1}. Add them one at a time: choose each mod's own folder.": "{0} contient à la fois des mods Longshot et des mods d’émulateur : {1}. Ajoutez-les un par un : choisissez le dossier propre à chaque mod.",
   "{0} is damaged or is not a complete zip. Download it again, or extract it with another program and choose the extracted folder.": "{0} est endommagé ou n’est pas un zip complet. Téléchargez-le à nouveau, ou extrayez-le avec un autre programme et choisissez le dossier extrait.",
   "{0} is protected with a password. Extract it with its password first, then choose the extracted folder.": "{0} est protégé par un mot de passe. Extrayez-le d’abord avec son mot de passe, puis choisissez le dossier extrait.",
-  "{0} is too large: a mod can hold at most 512 MB in 50,000 files.": "{0} est trop volumineux : un mod peut contenir au plus 512 Mo en 50 000 fichiers.",
+  "{0} holds too many files: a Longshot mod can hold at most 50,000.": "{0} contient trop de fichiers : un mod Longshot peut en contenir au plus 50 000.",
+  "{0} holds too many folders: the launcher reads at most 1,000,000 in what is chosen.": "{0} contient trop de dossiers : le launcher en lit au plus 1 000 000 dans ce qui est choisi.",
+  "{0} holds too many files: a mod can hold at most 500,000.": "{0} contient trop de fichiers : un mod peut en contenir au plus 500 000.",
+  "There is not enough free disk space to add {0}. Free some space, then choose it again.": "Il n'y a pas assez d'espace disque libre pour ajouter {0}. Libérez de l'espace, puis choisissez-le à nouveau.",
   "{0} is a mod for another game (title ID {1}). Mods for this game are in folders named {2}.": "{0} est un mod pour un autre jeu (ID de titre {1}). Les mods de ce jeu sont dans des dossiers nommés {2}.",
   "{0} is a game save, not a mod. Import saves on the Saves page.": "{0} est une sauvegarde, pas un mod. Importez les sauvegardes depuis la page Sauvegardes.",
   "{0} is a game file, not a mod. Choose a mod: a .lsmod file, a .zip, or a folder.": "{0} est un fichier du jeu, pas un mod. Choisissez un mod : un fichier .lsmod, un .zip ou un dossier.",
@@ -2581,5 +2586,6 @@
   "Add MFG Unlocker without GitHub's check?": "Ajouter MFG Unlocker sans la vérification de GitHub ?",
   "Add anyway": "Ajouter quand même",
   "MFG Unlocker's releases on GitHub could not be checked just now, so this file is not confirmed as an official release. It passed the other checks. Windows loads it into the game at each Play. Add it anyway?": "Les versions de MFG Unlocker sur GitHub n'ont pas pu être vérifiées à l'instant, donc ce fichier n'est pas confirmé comme version officielle. Il a passé les autres vérifications. Windows le charge dans le jeu à chaque Jouer. L'ajouter quand même ?",
-  "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "Non ajouté : il n'a pas pu être vérifié avec GitHub. La copie du launcher reste telle qu'elle était."
+  "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "Non ajouté : il n'a pas pu être vérifié avec GitHub. La copie du launcher reste telle qu'elle était.",
+  "GameBanana does not list this download's size. Confirm only if you have the space and the time for it.": "GameBanana n'indique pas la taille de ce téléchargement. Confirmez seulement si vous avez la place et le temps pour cela."
 }

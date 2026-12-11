@@ -1756,6 +1756,8 @@
   "SELECTED VERSION": "已選取的版本",
   "SHARING WITH THE TEAM": "與團隊分享",
   "SIZE": "大小",
+  "LARGE DOWNLOAD": "大型下載",
+  "This download is {0}. Confirm only if you have the space and the time for it.": "此下載大小為 {0}。只有在你有足夠空間和時間時才確認。",
   "START HERE": "從這裡開始",
   "STATUS": "狀態",
   "STEP 2 OF 3": "步驟 2 of 3",
@@ -2282,7 +2284,10 @@
   "{0} holds Longshot mods and emulator mods together: {1}. Add them one at a time: choose each mod's own folder.": "{0} 同時包含 Longshot 模組和模擬器模組：{1}。請逐一新增：選擇每個模組自己的資料夾。",
   "{0} is damaged or is not a complete zip. Download it again, or extract it with another program and choose the extracted folder.": "{0} 已損毀或不是完整的 zip。請重新下載，或用其他程式解壓縮後選擇解壓縮出的資料夾。",
   "{0} is protected with a password. Extract it with its password first, then choose the extracted folder.": "{0} 受密碼保護。請先用密碼解壓縮，然後選擇解壓縮後的資料夾。",
-  "{0} is too large: a mod can hold at most 512 MB in 50,000 files.": "{0} 太大：一個模組最多包含 50,000 個檔案、共 512 MB。",
+  "{0} holds too many files: a Longshot mod can hold at most 50,000.": "{0} 包含的檔案過多：一個 Longshot 模組最多可包含 50,000 個檔案。",
+  "{0} holds too many folders: the launcher reads at most 1,000,000 in what is chosen.": "{0} 包含的資料夾過多：啟動器在所選內容中最多讀取 1,000,000 個。",
+  "{0} holds too many files: a mod can hold at most 500,000.": "{0} 的檔案太多：一個模組最多包含 500,000 個檔案。",
+  "There is not enough free disk space to add {0}. Free some space, then choose it again.": "磁碟可用空間不足，無法新增 {0}。請釋放一些空間後再選擇一次。",
   "{0} is a mod for another game (title ID {1}). Mods for this game are in folders named {2}.": "{0} 是其他遊戲的模組（標題 ID {1}）。本遊戲的模組位於名為 {2} 的資料夾中。",
   "{0} is a game save, not a mod. Import saves on the Saves page.": "{0} 是遊戲存檔，不是模組。請在存檔頁面匯入存檔。",
   "{0} is a game file, not a mod. Choose a mod: a .lsmod file, a .zip, or a folder.": "{0} 是遊戲檔案，不是模組。請選擇模組：.lsmod 檔案、.zip 或資料夾。",
@@ -2479,5 +2484,6 @@
   "Add MFG Unlocker without GitHub's check?": "不經 GitHub 檢查就新增 MFG Unlocker？",
   "Add anyway": "仍然新增",
   "MFG Unlocker's releases on GitHub could not be checked just now, so this file is not confirmed as an official release. It passed the other checks. Windows loads it into the game at each Play. Add it anyway?": "目前無法檢查 GitHub 上的 MFG Unlocker 版本，因此此檔案未被確認為官方版本。它通過了其他檢查。每次開始遊戲時，Windows 都會把它載入到遊戲中。仍然新增嗎？",
-  "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "未新增：無法透過 GitHub 檢查它。啟動器的副本保持原樣。"
+  "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "未新增：無法透過 GitHub 檢查它。啟動器的副本保持原樣。",
+  "GameBanana does not list this download's size. Confirm only if you have the space and the time for it.": "GameBanana 未列出此下載的大小。僅在你有足夠的空間和時間時確認。"
 }
