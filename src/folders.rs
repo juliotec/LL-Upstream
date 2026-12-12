@@ -204,10 +204,189 @@ fn finish_move(root: &Path, receipt: &Path, recovering: bool) -> Result<()> {
     Ok(())
 }
 
+/// Replace any earlier entry for the same folder and append the plain-spelling path
+/// to a settings history: a saved setting and the folder it resolves to can be
+/// spelled differently, and both spellings must land in the same slot (#479 review).
+/// "Same folder" is decided by Path equality, componentwise: entries differing only
+/// in interior `.` segments or separators are aliases of one entry, and no note can
+/// carry either spelling, so collapsing them can never drop a live match
+/// (#479 review round 32). No cap trim here — `remember_replaced` trims once per
+/// retirement, after every spelling of the folder has collapsed, so a stale alias
+/// cannot have its slot taken by an unrelated root while it still holds headroom
+/// (#479 review round 33).
+fn remember_candidate(history: &mut Vec<Value>, path: &Path) -> Result<()> {
+    let stored = crate::fsx::plain(path);
+    history.retain(|old| match old.as_str() {
+        Some(spread) => Path::new(spread) != stored.as_ref(),
+        None => true,
+    });
+    history.push(serde_json::to_value(stored.as_ref())?);
+    Ok(())
+}
+
+/// A spelling an install's own note can carry: `fs::canonicalize` whenever the last
+/// component exists and is not a link, because install-time reservation canonicalized
+/// the whole folder, on-disk case included. When the last component is a link or
+/// does not exist, or when canonicalization fails, claim the folder by name instead:
+/// canonicalized parent, the component spelled as the setting spelled it, never
+/// followed through the link, so a folder someone replaced with a link still claims
+/// the folder its setting names rather than the link's current target
+/// (#479 review round 28). This is the folder's spelling as it reports itself *now*;
+/// a note written before a rename can carry the older spelling the setting still
+/// holds, and `remember_replaced` records that one too (round 30). History entries
+/// are matched against notes lexically, so they store claimed spellings (round 26).
+fn claimed_spelling(path: &Path) -> PathBuf {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_symlink() => match fs::canonicalize(path) {
+            Ok(real) => real,
+            Err(_) => claim_named_folder(path),
+        },
+        _ => claim_named_folder(path),
+    }
+}
+
+fn claim_named_folder(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(parent) => {
+            let parent = match fs::canonicalize(parent) {
+                Ok(real) => real,
+                Err(_) => claimed_spelling(parent),
+            };
+            match path.file_name() {
+                Some(name) => parent.join(name),
+                None => parent,
+            }
+        }
+        None => path.to_path_buf(),
+    }
+}
+
+/// Whether a path is spelled the way a note could have been written: absolute, with
+/// no `.` or `..` segments, since install-time canonicalization left neither in any
+/// note (#479 review round 30). Interior `.` segments are invisible to
+/// `components()`, so what gets stored is the rebuilt, dot-free path (round 31).
+fn note_spelling_possible(path: &Path) -> bool {
+    path.is_absolute()
+        && !path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        })
+}
+
+/// Record a Versions root this launcher replaced, refusing it only when the very
+/// spelling this writer would store is the folder the reclaim scan always holds:
+/// the history is matched lexically, so another spelling of that folder is a
+/// needed entry and the same spelling is a dead slot (#479 review rounds 19-22).
+/// Each stored candidate is refused on exactly that rule (rounds 26, 31). A folder
+/// renamed (or linked over) since its installs carries notes in its older
+/// spelling, which the saved setting preserves and the folder itself no longer
+/// reports; when that spelling is one a note could have carried, it gets its own
+/// entry alongside the claimed one, rebuilt without interior dots so the same
+/// folder cannot spend two slots on the same spelling (round 30).
+fn remember_replaced(history: &mut Vec<Value>, root: &Path, path: &Path) -> Result<bool> {
+    let claimed = claimed_spelling(path);
+    let stored = crate::fsx::plain(claimed.as_path());
+    let held = root.join("versions");
+    let mut recorded = false;
+    if stored.as_ref() != held.as_path() {
+        remember_candidate(history, stored.as_ref())?;
+        recorded = true;
+    }
+    if note_spelling_possible(path) {
+        let rebuilt = path.components().collect::<PathBuf>();
+        let named = crate::fsx::plain(&rebuilt);
+        if named.as_ref() != stored.as_ref() && named.as_ref() != held.as_path() {
+            remember_candidate(history, named.as_ref())?;
+            recorded = true;
+        }
+    }
+    if recorded {
+        history.drain(..history.len().saturating_sub(64));
+    }
+    Ok(recorded)
+}
+
 fn save_selection(root: &Path, key: &str, selection: &Value) -> Result<()> {
     let mut patch = json!({(key): selection});
     if key == "dataFolder" {
         patch["buildsFolder"] = Value::Null;
+    }
+    // Remember every Versions root this launcher replaces, moved contents or not:
+    // reclaim must still recognize build outputs recorded there after the installs
+    // move on or get deleted (#479 review, F8). This one hook covers every way the
+    // setting can change: leaving contents in place, resetting to Default, a staged
+    // move (its completion and its receipt replay both run here), and a data move
+    // that clears a chosen Versions folder, which counts as replacing it too.
+    // Entries store the claimed spelling, plus the setting's own spelling when a
+    // note could have been written under it (rounds 26, 30). The history is
+    // Versions-typed on purpose: the parents a data or cache move parks are not
+    // our Versions roots, and treating them as such would let another launcher's
+    // cache inside a former folder of ours read as ours.
+    if key == "buildsFolder" || key == "dataFolder" {
+        let settings = home::settings(root)?;
+        // A receipt replay, a re-choosing of the current data folder, a reset to
+        // Default that lands on the same effective folder, and a settings rewrite
+        // that only respells the folder all reach this hook without replacing the
+        // derived library. The scan set is computed from the settings once this
+        // change lands, so "not replaced" means "the same folder is still held",
+        // however it is spelled (#479 review rounds 20-23).
+        let mut after = settings.clone();
+        if let Some(changes) = patch.as_object() {
+            for (name, value) in changes {
+                after[name] = value.clone();
+            }
+        }
+        let active = home::data_folder(root, &after).join("versions");
+        let previous = settings["buildsFolder"].as_str();
+        let replaced = match key {
+            "buildsFolder" => previous.filter(|was| selection.as_str() != Some(was)),
+            _ => previous,
+        };
+        let mut history = settings["versionsHistory"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut replaced_any = false;
+        // install_root ignores a blank saved card, and a blank resolved against the
+        // launcher home would claim the home itself as a retired Versions library
+        // (#479 review round 24).
+        if let Some(previous) = replaced.filter(|was| !was.trim().is_empty()) {
+            // install_root resolves a relative saved card under the launcher home,
+            // and cache notes carry absolute paths: the history must store the
+            // absolute spelling or the entry can never match a note (#479 review
+            // round 23). Refuse only cards the scan still holds after the change,
+            // in the very spelling it holds them: the new selection's install root
+            // is part of that set, so respelling the same folder records nothing,
+            // while a plain spelling the scan lacks still lands (rounds 22, 25).
+            let card = if Path::new(previous).is_absolute() {
+                PathBuf::from(previous)
+            } else {
+                root.join(previous)
+            };
+            let kept = [
+                root.join("versions"),
+                active.clone(),
+                game::install_root(root, &after),
+            ];
+            let stored = crate::fsx::plain(&card);
+            if !kept.iter().any(|held| stored.as_ref() == held.as_path()) {
+                replaced_any |= remember_replaced(&mut history, root, &card)?;
+            }
+        }
+        if key == "dataFolder" {
+            // The derived Versions library rides with the data folder, so its
+            // base is replaced even when nothing was carried and only this
+            // hook runs (#479 review round 19).
+            let base = home::data_folder(root, &settings).join("versions");
+            if base != active {
+                replaced_any |= remember_replaced(&mut history, root, &base)?;
+            }
+        }
+        if replaced_any {
+            patch["versionsHistory"] = Value::Array(history);
+        }
     }
     home::patch_settings(root, &patch)
 }
@@ -226,7 +405,19 @@ impl Change {
         // Windows, and the build files folder goes on to longshot-builder, whose clang can't
         // read a verbatim path (#297); the folders compared below are each canonicalized again)
         let selection = match selected {
-            Some(path) => json!(crate::fsx::plain(&tree::absolute(path)?)),
+            Some(path) => {
+                // Settings are JSON, so a chosen name must survive it. Linux encodes folder
+                // names as bytes, and the picker can return one that is not UTF-8; json!
+                // would panic on that path, so it is refused with a plain notice instead
+                // (#479 review). plain() can borrow, so the absolute path is a real binding.
+                let absolute = tree::absolute(path)?;
+                match crate::fsx::plain(&absolute).to_str() {
+                    Some(text) => json!(text),
+                    None => bail!(
+                        "That folder's name cannot be saved. Choose a folder with a plain-text name."
+                    ),
+                }
+            }
             None => Value::Null,
         };
         settings[key] = selection.clone();
@@ -251,7 +442,27 @@ impl Change {
         !self.entries.is_empty() && (self.from != self.to || self.kind == Kind::Data)
     }
 
+    /// The runtime spelling this change leaves in settings, before any resolution.
+    fn saved_target(&self, settings: &Value) -> PathBuf {
+        let mut merged = settings.clone();
+        merged[self.kind.key()] = self.selection.clone();
+        self.kind.path(&self.root, &merged)
+    }
+
     fn validate_location(&self, settings: &Value) -> Result<()> {
+        if self.kind == Kind::Versions {
+            // Judge the destination as settings will hold it, before anything resolves,
+            // and even when source and destination are the same place: resolve_path
+            // canonicalizes a link away, so a reset onto a default folder that became a
+            // link would pass as a no-op yet leave the runtime path a link, where
+            // discovery refuses to look and new builds refuse to write (#479 review).
+            if let Ok(meta) = fs::symlink_metadata(self.saved_target(settings)) {
+                ensure!(
+                    !storage::is_link(&meta),
+                    "That folder is a link to somewhere else. Choose a real folder."
+                );
+            }
+        }
         if self.from == self.to {
             return Ok(());
         }
@@ -273,6 +484,63 @@ impl Change {
         } else {
             self.to.clone()
         };
+        if self.kind == Kind::Versions {
+            // Only folders this launcher owns may become active. Its default libraries are
+            // its own by membership, but only when they are real directories: upstream
+            // already refuses a default library that is a link, so a link to somewhere
+            // else never earns the exemption. Any other folder must hold only installs
+            // this launcher can trace to its own records; a folder holding an install it
+            // cannot trace is refused, which is where another launcher's builds would
+            // otherwise enter our lists and removal paths. (#479 review)
+            let derived = home::data_folder(&self.root, settings).join("versions");
+            let default_target = [self.root.join("versions"), derived].iter().any(|base| {
+                fs::symlink_metadata(base)
+                    .is_ok_and(|meta| meta.is_dir() && !storage::is_link(&meta))
+                    && (*base == actual || fs::canonicalize(base).is_ok_and(|b| b == actual))
+            });
+            if !default_target {
+                // The ledger is read once for the whole folder: a library full of installs
+                // must not reread and reparse every record for every child (#479 review).
+                let ledger = game::read_ledger(&self.root);
+                match fs::read_dir(&actual) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error).with_context(|| {
+                            format!("Could not look at {}.", home::display(&actual))
+                        });
+                    }
+                    Ok(children) => {
+                        for child in children {
+                            let folder = child?.path();
+                            match fs::symlink_metadata(&folder) {
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                    continue;
+                                }
+                                Err(error) => {
+                                    return Err(error).with_context(|| {
+                                        format!("Could not inspect {}.", home::display(&folder))
+                                    });
+                                }
+                                Ok(meta) if storage::is_link(&meta) => continue,
+                                Ok(meta) if !meta.is_dir() => continue,
+                                Ok(_) => {}
+                            }
+                            if let Some(token) = game::marker_token(&folder)? {
+                                if !ledger.owns(&token, &folder) {
+                                    bail!(
+                                        "This folder holds versions another launcher owns. Choose another folder."
+                                    );
+                                }
+                            } else if game::holds_builder(&folder)? {
+                                bail!(
+                                    "This folder already holds game installs. Choose an empty folder, or one holding only this launcher's installs."
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
         ensure!(
             actual != home && !home.starts_with(&actual),
             "Choose a folder outside the launcher’s own files."
@@ -601,7 +869,14 @@ impl Change {
             history.push(path);
         }
         history.drain(..history.len().saturating_sub(64));
-        home::patch_settings(&self.root, &json!({"moveParents": history}))?;
+        // Only untyped parked-move parents are recorded here. The Versions-typed
+        // history reclaim reads is written by save_selection when the selection
+        // commits, which a cancelled copy never reaches: staging a history entry
+        // would spend a capped slot on a folder that never changed (#479 review
+        // round 25). A staged move's replaced roots still land there, because its
+        // completion and its receipt replay both run that hook.
+        let patch = json!({"moveParents": history});
+        home::patch_settings(&self.root, &patch)?;
         let stage = tempfile::Builder::new()
             .prefix(".longshot-move-")
             .tempdir_in(&self.to)?;

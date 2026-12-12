@@ -39,7 +39,7 @@ component Folder inherits HorizontalLayout {
         PathHint { path: root.path; }
     }
 
-    if (root.key == "work" && Preferences.custom-work-folder) || (root.key == "dataFolder" && Preferences.custom-data-folder): Action {
+    if (root.key == "work" && Preferences.custom-work-folder) || (root.key == "dataFolder" && Preferences.custom-data-folder) || (root.key == "buildsFolder" && Preferences.custom-versions-folder): Action {
         quiet: true;
         label: Locale.t("Default");
         enabled: Preferences.can-change-folders;
@@ -288,9 +288,16 @@ export component SettingsPage inherits HorizontalLayout {
                                 }
                                 Folder {
                                     label: Locale.t("Longshot data");
-                                    description: Locale.t("Your profiles, saves, mods and installed versions.");
+                                    description: Locale.t("Your profiles, saves and mods.");
                                     key: "dataFolder";
                                     path: Preferences.data-folder;
+                                }
+
+                                Folder {
+                                    label: Locale.t("Versions");
+                                    description: Locale.t("Installed games and the builders that made them. New installs go in the folder shown.");
+                                    key: "buildsFolder";
+                                    path: Preferences.versions-folder;
                                 }
 
                                 Folder {

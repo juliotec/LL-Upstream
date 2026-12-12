@@ -23,6 +23,12 @@ component FolderChoice inherits VerticalLayout {
             text: root.title;
             horizontal-stretch: 1;
         }
+        if root.key == "buildsFolder" && Preferences.custom-versions-folder: GameAction {
+            text: Locale.t("Default");
+            accessible-label: Locale.t("Default") + " " + root.title;
+            enabled: root.can-change;
+            clicked => { Preferences.folder(root.key, true); }
+        }
         change := GameAction {
             text: Locale.t("Change");
             accessible-label: Locale.t("Change") + " " + root.title;
@@ -64,9 +70,17 @@ export component BuildFolders inherits ModalLayer {
                     spacing: 12px;
                     first := FolderChoice {
                         title: Locale.t("Longshot data");
-                        description: Locale.t("Your profiles, saves, mods and installed versions.");
+                        description: Locale.t("Your profiles, saves and mods.");
                         key: "dataFolder";
                         path: Preferences.data-folder;
+                        can-change: root.can-change;
+                    }
+                    Rule { }
+                    FolderChoice {
+                        title: Locale.t("Versions");
+                        description: Locale.t("Installed games and the builders that made them. New installs go in the folder shown.");
+                        key: "buildsFolder";
+                        path: Preferences.versions-folder;
                         can-change: root.can-change;
                     }
                     Rule { }

@@ -645,7 +645,30 @@ pub(super) fn plan_for(root: &Path, scope: &Scope) -> Result<Plan> {
     if *scope == Scope::All {
         scan.old_tools(root, false)?;
     }
-    let libs = BTreeSet::from([root.join("versions"), game::install_root(root, &settings)]);
+    let mut libs = BTreeSet::from([
+        root.join("versions"),
+        game::install_root(root, &settings),
+        // A chosen Versions root must not hide the former derived library's leftovers.
+        home::data_folder(root, &settings).join("versions"),
+    ]);
+    // Installs left behind by a "leave files here" change and originals a failed move
+    // retained keep records naming the folder they were in, so every recorded parent is a
+    // Versions root for the missing-output check: an install deleted later in one of those
+    // folders must not strand its cache (#479 review, F8). A completed move retires its
+    // records, but every Versions root replaced by a folder change is remembered in the
+    // Versions-typed settings history, so the former root stays recognized for the
+    // outputs its deleted installs recorded. Only that typed history counts: the parents
+    // a data or cache move parked are not our Versions roots, and counting them would
+    // make another launcher's cache inside one of our former folders reclaimable here.
+    libs.extend(game::recorded_libraries(root));
+    libs.extend(
+        settings["versionsHistory"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(PathBuf::from),
+    );
     let mut previous_folders: BTreeSet<_> = scan.stable.iter().cloned().collect();
     if *scope != Scope::All {
         work = storage::stable_work_folders(root, &active_work)?.unwrap_or_default();

@@ -154,14 +154,24 @@ pub fn refresh(ui: &MainWindow, root: &Path) -> Result<()> {
         ],
     ));
     let data_folder = home::data_folder(root, &data);
-    p.set_custom_data_folder(
-        !same_folder(&data_folder, &home::data_folder(root, &Value::Null))
-            || !same_folder(
-                &crate::game::install_root(root, &data),
-                &crate::game::install_root(root, &Value::Null),
-            ),
-    );
+    p.set_custom_data_folder(!same_folder(
+        &data_folder,
+        &home::data_folder(root, &Value::Null),
+    ));
     p.set_data_folder(data_folder.to_string_lossy().as_ref().into());
+    // The Default control asks whether a Versions folder was chosen at all: reset only
+    // clears the override, it does not move the library to the platform default.
+    p.set_custom_versions_folder(
+        data["buildsFolder"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+    );
+    p.set_versions_folder(
+        crate::game::install_root(root, &data)
+            .to_string_lossy()
+            .as_ref()
+            .into(),
+    );
     let work = home::work(root, &data);
     p.set_custom_work_folder(!same_folder(&work, &home::work(root, &Value::Null)));
     p.set_work_folder(work.to_string_lossy().as_ref().into());

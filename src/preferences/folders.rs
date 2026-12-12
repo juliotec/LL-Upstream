@@ -68,6 +68,10 @@ pub(crate) fn bind(
         let (label, current) = match key.as_str() {
             "work" => ("Choose the cache folder", p.get_work_folder()),
             "dataFolder" => ("Choose the Longshot data folder", p.get_data_folder()),
+            "buildsFolder" => (
+                "Choose the installed versions folder",
+                p.get_versions_folder(),
+            ),
             _ => return,
         };
         let selected = if reset {

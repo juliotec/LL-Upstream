@@ -50,7 +50,10 @@ mod library;
 mod mod_review;
 pub(crate) mod packs;
 pub(crate) use library::FETCH_LOCK;
-pub(crate) use library::{check_move_record, forget_moved_version, record_moved_version};
+pub(crate) use library::{
+    check_move_record, forget_moved_version, holds_builder, marker_token, read_ledger,
+    record_moved_version, recorded_libraries,
+};
 pub use library::{install_root, managed_folders, owned_folder};
 
 /// The game folders where a Play may have placed MFG Unlocker ([`crate::mfg::take_away_from`]): each folder in the

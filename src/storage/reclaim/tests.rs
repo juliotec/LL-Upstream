@@ -8,6 +8,61 @@ fn file(path: &Path, value: &[u8]) -> Result<()> {
 }
 
 #[test]
+fn a_replaced_versions_root_still_qualifies_its_deleted_installs_cache() -> Result<()> {
+    // (#479 review, F8) A completed folder move retires the install's ledger record, so
+    // a former Versions root survives only in the Versions-typed settings history. Build
+    // outputs this launcher recorded under that root must still qualify for reclaim once
+    // its install is gone: otherwise a second library move strands the old build cache.
+    // The untyped move parents of data and cache moves must NOT qualify: a foreign
+    // launcher's cache recorded under one of those must stay untouched here.
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("home");
+    let work = tmp.path().join("work");
+    let old_card = tmp.path().join("old-card");
+    let new_card = tmp.path().join("new-card");
+    let old_cache = tmp.path().join("old-cache");
+    home::patch_settings(
+        &root,
+        &json!({
+            "work": work,
+            "buildsFolder": new_card,
+            "versionsHistory": [old_card],
+            "moveParents": [old_cache],
+        }),
+    )?;
+    crate::players::initialize(&root)?;
+    for (area, recorded) in [
+        ("ours", old_card.join("v3.0.0/builds/default")),
+        ("foreign", old_cache.join("v3.0.0/builds/default")),
+    ] {
+        let orphan = work.join("longshot-builder/work").join(area);
+        file(
+            &orphan.join("game_folder.txt"),
+            recorded.to_str().unwrap().as_bytes(),
+        )?;
+        file(&orphan.join("image/image.bin"), b"fixture")?;
+    }
+    let plan = scan::plan(&root)?;
+    assert!(
+        plan.files.contains_key(
+            &work
+                .join("longshot-builder/work/ours/image/image.bin")
+                .canonicalize()?
+        ),
+        "cache recorded under the replaced root must be reclaimable"
+    );
+    assert!(
+        !plan.files.contains_key(
+            &work
+                .join("longshot-builder/work/foreign/image/image.bin")
+                .canonicalize()?
+        ),
+        "a cache recorded under a former data or cache parent is not ours to reclaim"
+    );
+    Ok(())
+}
+
+#[test]
 fn reclaims_only_owned_obsolete_outputs_and_keeps_sources_backups_and_unknown_neighbors()
 -> Result<()> {
     let tmp = tempfile::tempdir()?;

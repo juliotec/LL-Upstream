@@ -120,6 +120,16 @@ portable there.
 | `versions/<instance>/builds/<build>/` | The generated game executable, renderer, resources, build metadata and game logs. A build can also have local `cache/` and `mods/` folders |
 | `versions/<instance>/launcher-instance.json` | Written by earlier launchers for `--profile-id`. The current launcher does not write it. Builders still read it for legacy shortcuts that use `--profile <id>` |
 
+### A Versions folder of your own
+
+**Settings → Game → Files and folders → Versions → Change** keeps installed versions outside the data root, on a second
+drive or card, while profiles and saves stay where they are. The chosen path is saved as `buildsFolder` in
+`launcher-settings.json` and takes precedence over the `versions/` row above. Existing versions either move to the new
+folder in a staged copy (each moved install gets a fresh owner marker and a `version-locations/` record naming the new
+place) or stay where they are, still traceable through their records, until a later change moves them. The launcher only accepts a custom folder whose installs it can trace to its
+own records. **Default** clears the setting: new installs go back under the data root, and existing versions follow the
+same move-or-leave choice as any other folder change.
+
 ## Updating a version
 
 An update changes a version where it is. The launcher puts the new release's builder tools into the same version folder (the builder's `fetch`, or the signed download, as for a new version), records the new tag in `version.json`, then runs the builder's `build` there. The generated game and its runtime files stay in `builds/<build>/`. Saves and settings stay in their profile. Steam shortcuts and profiles keep pointing at the same version folder and id. The update is refused while that version or its profile is in use. On Windows, a file another program holds open makes the update stop with a message saying which file and to choose **Update** again.
