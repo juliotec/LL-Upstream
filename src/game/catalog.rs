@@ -11,6 +11,7 @@ pub(super) struct Catalog {
     pub pulls: Value,
     main: Option<String>,
     notes: std::collections::BTreeMap<String, String>,
+    pub version_info: std::collections::BTreeMap<String, String>,
 }
 
 impl Catalog {
@@ -49,6 +50,17 @@ impl Catalog {
             nightly: by_channel("nightly"),
             pulls,
             main,
+            version_info: releases
+                .iter()
+                .filter_map(|release| {
+                    let asset = release.assets.iter().find(|a| {
+                        a.name == "longshot-version.json"
+                            && a.size <= 65536
+                            && a.browser_download_url.starts_with("https://")
+                    })?;
+                    Some((release.tag_name.clone(), asset.browser_download_url.clone()))
+                })
+                .collect(),
             notes: releases
                 .iter()
                 .map(|r| {

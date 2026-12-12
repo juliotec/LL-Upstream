@@ -60,10 +60,16 @@ fn mod_tree(files: &mut Files, dir: &Path, depth: usize) {
 }
 
 #[derive(Default, PartialEq)]
+struct Library {
+    records: Files,
+    builders: std::collections::BTreeSet<game::packs::BuilderStamp>,
+}
+
+#[derive(Default, PartialEq)]
 struct Snapshot {
     players: Files,
     mods: Files,
-    versions: Files,
+    versions: Library,
     tags: Files,
 }
 
@@ -79,14 +85,31 @@ impl Snapshot {
                     .is_some_and(players::valid_id)
         }) {
             result.players.record(&profile.join("profile.json"));
-            let slots = profile.join("saves/save").join(players::SAVE_UID);
-            for slot in children(&slots).filter(|p| players::is_dir(p)) {
-                result.players.record(&slot.join("progress.sav"));
-                result.players.record(&slot.join("caption.sav"));
+            let packs = profile.join("modpacks");
+            let packs = players::is_dir(&packs)
+                .then(|| players::dirs(&packs))
+                .transpose()?
+                .unwrap_or_default();
+            for scope in std::iter::once(&profile).chain(&packs) {
+                if scope != &profile {
+                    result.players.record(&scope.join("modpack.json"));
+                    result.players.record(&scope.join("profile.json"));
+                    result
+                        .players
+                        .record(&scope.join("saves/modstore/active-profile.txt"));
+                }
+                let Ok(slots) = players::account_dir(scope, false) else {
+                    continue;
+                };
+                for slot in children(&slots).filter(|p| players::is_dir(p)) {
+                    result.players.record(&slot.join("progress.sav"));
+                    result.players.record(&slot.join("caption.sav"));
+                }
             }
         }
         result.players.record(&root.join(home::SETTINGS_FILE));
-        if mods_visible && let Some(active) = players::active_dir(root)? {
+        if mods_visible && players::active_dir(root)?.is_some() {
+            let active = crate::modpacks::editing(root)?;
             result.mods.record(&active.join("mods.json"));
             result.mods.record(&active.join("profile.json"));
             mod_tree(&mut result.mods, &active.join("mods"), 0);
@@ -97,16 +120,30 @@ impl Snapshot {
                 result.tags.record(&tag);
             }
         }
-        result.versions.record(&root.join(game::registry::LIBRARY));
+        result
+            .versions
+            .records
+            .record(&root.join(game::registry::LIBRARY));
         let library = game::install_root(root, &settings);
-        result.versions.record(&library);
-        for folder in children(&library).filter(|p| players::is_dir(p)) {
-            result.versions.record(&folder.join(game::registry::RECORD));
+        result.versions.records.record(&library);
+        // Include previously installed folders outside today's default library.
+        let folders = game::registry::candidates(root)
+            .unwrap_or_else(|_| children(&library).filter(|p| players::is_dir(p)).collect());
+        for folder in folders {
+            if let Some(builder) = game::packs::BuilderStamp::in_folder(&folder) {
+                result.versions.builders.insert(builder);
+            }
             result
                 .versions
+                .records
+                .record(&folder.join(game::registry::RECORD));
+            result
+                .versions
+                .records
                 .record(&folder.join("longshot_release.json"));
             result
                 .versions
+                .records
                 .record(&folder.join("builds/default/longshot_build.json"));
         }
         Ok(result)
@@ -118,6 +155,22 @@ fn idle(ui: &MainWindow) -> bool {
         && !ui.get_modal_open()
         && !ui.get_editing_text()
         && ui.global::<Shell>().get_popup() == Popup::Closed
+}
+
+pub(crate) fn refresh_library(ui: &MainWindow, root: &Path) {
+    let page = ui.get_page();
+    game::forget_build_folders();
+    if page == Page::Versions
+        || (matches!(page, Page::Home | Page::ModPacks)
+            && ui.global::<crate::Packs>().get_mode().is_empty())
+    {
+        game::refresh_library(ui, root);
+    } else {
+        game::refresh(ui, root);
+    }
+    if page == Page::Versions {
+        ui.global::<Game>().invoke_inspect_library();
+    }
 }
 
 pub(crate) fn watch(ui: &MainWindow, root: &Path) -> Timer {
@@ -160,6 +213,7 @@ pub(crate) fn watch(ui: &MainWindow, root: &Path) -> Timer {
                 | Page::ChoosePlayer
                 | Page::Saves
                 | Page::Mods
+                | Page::ModPacks
                 | Page::Settings
         ) {
             return;
@@ -186,11 +240,7 @@ pub(crate) fn watch(ui: &MainWindow, root: &Path) -> Timer {
                 if steam_changed {
                     steam_dirty.store(true, Ordering::Release);
                 }
-                game::forget_build_folders();
-                game::refresh(&ui, &root);
-                if page == Page::Versions {
-                    ui.global::<Game>().invoke_inspect_library();
-                }
+                refresh_library(&ui, &root);
                 previous.versions = now.versions;
             }
             if scanned_tags
@@ -214,6 +264,27 @@ pub(crate) fn watch(ui: &MainWindow, root: &Path) -> Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn observes_updates_outside_the_current_install_folder() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        players::initialize(root)?;
+        let folder = root.join("previous-library/instance");
+        game::fake_listed_version(&folder, "v3.1.0")?;
+        let initial = Snapshot::read(root, false, false)?;
+        game::record_moved_version(root, &folder)?;
+        let installed = Snapshot::read(root, false, false)?;
+        assert!(initial.versions != installed.versions);
+        game::describe_fake_version(&folder, "v3.10.0")?;
+        let updated = Snapshot::read(root, false, false)?;
+        assert!(installed.versions != updated.versions);
+        game::replace_fake_builder(&folder)?;
+        let replaced = Snapshot::read(root, false, false)?;
+        assert!(updated.versions.records == replaced.versions.records);
+        assert!(updated.versions != replaced.versions);
+        Ok(())
+    }
+
     #[test]
     fn observes_external_edits_to_visible_lists() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;

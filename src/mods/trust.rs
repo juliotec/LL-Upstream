@@ -55,15 +55,16 @@ pub(super) struct BuilderGrant {
 }
 
 impl BuilderGrant {
-    pub(super) fn description(&self) -> String {
+    fn description(&self, tr: impl Fn(&str) -> String) -> String {
         let mut detail = format!("{} ({})\n\n{}", self.name, self.id, self.warning);
         if !self.permissions.is_empty() {
             detail.push_str(&format!(
-                "\n\nRequired permissions\n{}",
+                "\n\n{}\n{}",
+                tr("Required permissions"),
                 self.permissions.join(", ")
             ));
         }
-        detail.push_str(&format!("\n\nContent SHA-256\n{}", self.hash));
+        detail.push_str(&format!("\n\n{}\n{}", tr("Content SHA-256"), self.hash));
         detail
     }
 
@@ -145,7 +146,7 @@ impl Grant {
 
     pub(crate) fn description(&self) -> String {
         match &self.request {
-            Request::Builder(grant) => grant.description(),
+            Request::Builder(grant) => grant.description(crate::i18n::now),
             Request::Local(a) => a.description(),
         }
     }
@@ -218,14 +219,14 @@ pub(crate) fn approve_all(home: &Path, exe: &Path, profile: &Path, grants: &[Gra
     let current = pending(home, exe, profile)?;
     ensure!(
         current.len() == grants.len() && current.iter().all(|grant| grants.contains(grant)),
-        "The mod permissions changed. Review them again."
+        crate::i18n::now("The mod permissions changed. Review them again.")
     );
     for grant in grants {
         grant.approve(home, exe, profile)?;
     }
     ensure!(
         pending(home, exe, profile)?.is_empty(),
-        "Some mod permissions still need review."
+        crate::i18n::now("Some mod permissions still need review.")
     );
     Ok(())
 }
@@ -289,6 +290,21 @@ mod shown_tests {
             permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
             imported,
         }
+    }
+
+    #[test]
+    fn preparation_translates_headings_and_preserves_the_builders_warning_and_facts() {
+        let Request::Builder(grant) = grant("repo/code", HASH, &["exefs", "memory.read"]).request
+        else {
+            unreachable!()
+        };
+        let text = grant.description(|key| crate::i18n::lookup("fr", key));
+        assert_eq!(
+            text,
+            format!(
+                "repo/code (repo/code)\n\nCode.\n\nAutorisations requises\nexefs, memory.read\n\nSHA-256 du contenu\n{HASH}"
+            )
+        );
     }
 
     #[test]

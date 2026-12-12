@@ -6,6 +6,7 @@ import { MenuAction } from "menu.slint";
 import { Ink, Locale, Page } from "widgets.slint";
 import { Shell, Popup } from "shell-model.slint";
 import { TrackMenu } from "game-versions.slint";
+import { Packs } from "modpacks.slint";
 import { Players } from "players.slint";
 import { Game } from "game.slint";
 
@@ -13,6 +14,9 @@ component Choice inherits Rectangle {
     in property <string> title;
     in property <string> description;
     in property <bool> active;
+    in property <bool> enabled: true;
+    opacity: enabled ? 1 : 0.58;
+    accessible-enabled: root.enabled;
     in property <color> swatch;
     in property <string> initial;
     in property <bool> has-save;
@@ -28,7 +32,7 @@ component Choice inherits Rectangle {
     border-color: (Ink.focus-visible && key.has-focus) ? Ink.gold : Ink.line;
     accessible-role: button;
     accessible-label: title + ", " + description;
-    accessible-action-default => { chosen(); }
+    accessible-action-default => { if root.enabled { chosen(); } }
 
     HorizontalLayout {
         padding-left: 16px;
@@ -84,14 +88,14 @@ component Choice inherits Rectangle {
 
     key := Pressable {
         focus-changed-event => { if self.has-focus { root.focused(); } }
-        activate => { root.chosen(); }
+        activate => { if root.enabled { root.chosen(); } }
     }
 }
 
 export component Switcher inherits Rectangle {
     background: #0d0a0890;
     private property <int> cursor: -2;
-    private property <int> count: Shell.popup == Popup.save ? Players.slots.length : Shell.popup == Popup.version ? Game.version-rows.length : Players.profiles.length;
+    private property <int> count: Shell.popup == Popup.save ? Players.slots.length : Shell.popup == Popup.version ? Game.version-rows.length + Packs.releases.length : Shell.popup == Popup.pack ? Packs.installed.length + 1 : Players.profiles.length;
     private property <bool> tracks: Shell.popup == Popup.track || Shell.popup == Popup.channel;
     init => { if !root.tracks { keys.focus(); } if Shell.popup == Popup.save { Players.load-slot-pictures(); } }
 
@@ -100,7 +104,7 @@ export component Switcher inherits Rectangle {
         running: !root.tracks;
         triggered => {
             self.running = false;
-            let selected = Shell.popup == Popup.save ? Players.slot-index : Shell.popup == Popup.version ? Game.selected : Players.current-index;
+            let selected = Shell.popup == Popup.save ? Players.slot-index : Shell.popup == Popup.version ? Game.selected : Shell.popup == Popup.pack ? Packs.playing-index : Players.current-index;
             root.cursor = selected >= 0 ? selected : root.count;
         }
     }
@@ -159,7 +163,7 @@ export component Switcher inherits Rectangle {
                 cross-axis-alignment: center;
 
                 Text {
-                    text: Shell.popup == Popup.profile ? Locale.t("Profiles") : Shell.popup == Popup.version ? Locale.t("Versions") : Locale.t("Saves");
+                    text: Shell.popup == Popup.profile ? Locale.t("Profiles") : Shell.popup == Popup.version ? Locale.t("Versions") : Shell.popup == Popup.pack ? Locale.t("Mod packs") : Locale.t("Saves");
                     font-size: 16px;
                     font-weight: 750;
                     color: Ink.text;
@@ -174,11 +178,11 @@ export component Switcher inherits Rectangle {
                     center-label: true;
                     take-focus: root.cursor == -1;
                     focused => { root.cursor = -1; }
-                    accessible-label: Locale.t("Manage") + " " + (Shell.popup == Popup.profile ? Locale.t("Profiles") : Shell.popup == Popup.version ? Locale.t("Versions") : Locale.t("Saves"));
+                    accessible-label: Locale.t("Manage") + " " + (Shell.popup == Popup.profile ? Locale.t("Profiles") : Shell.popup == Popup.version ? Locale.t("Versions") : Shell.popup == Popup.pack ? Locale.t("Mod packs") : Locale.t("Saves"));
                     clicked => {
                         let menu = Shell.popup;
                         Shell.popup = Popup.closed;
-                        Shell.navigate(menu == Popup.profile ? Page.profiles : menu == Popup.version ? Page.versions : Page.saves);
+                        Shell.navigate(menu == Popup.profile ? Page.profiles : menu == Popup.version ? Page.versions : menu == Popup.pack ? Page.mod-packs : Page.saves);
                     }
                 }
             }
@@ -215,11 +219,42 @@ export component Switcher inherits Rectangle {
                     if Shell.popup == Popup.version: VerticalLayout {
                         for version[i] in Game.version-rows: Choice {
                             title: version.track + " · " + version.tag + version.copy-suffix;
-                            description: version.status;
+                            description: version.pack-reason == "" ? version.status : version.pack-reason;
+                            enabled: version.pack-reason == "";
                             active: Game.selected == i;
                             take-focus: root.cursor == i;
                             focused => { root.cursor = i; }
                             chosen => { Game.select-version(i); Shell.popup = Popup.closed; }
+                        }
+                        for release[i] in Packs.releases: Choice {
+                            title: release.tag;
+                            description: release.reason == "" ? Locale.t("Install") : release.reason;
+                            enabled: release.installable;
+                            take-focus: root.cursor == Game.version-rows.length + i;
+                            focused => { root.cursor = Game.version-rows.length + i; }
+                            chosen => {
+                                Shell.popup = Popup.closed;
+                                Game.release-choice = release.tag;
+                                Game.begin-track("Earlier release");
+                            }
+                        }
+                    }
+                    if Shell.popup == Popup.pack: VerticalLayout {
+                        Choice {
+                            title: Locale.t("None");
+                            active: Packs.playing == "";
+                            description: Players.profile-name;
+                            take-focus: root.cursor == 0;
+                            focused => { root.cursor = 0; }
+                            chosen => { Shell.popup = Popup.closed; Packs.action("select", ""); }
+                        }
+                        for pack[i] in Packs.installed: Choice {
+                            title: pack.name;
+                            description: pack.detail;
+                            active: Packs.playing-index == i+1;
+                            take-focus: root.cursor == i+1;
+                            focused => { root.cursor = i+1; }
+                            chosen => { Shell.popup = Popup.closed; Packs.action("select", pack.folder); }
                         }
                     }
                     if Shell.popup == Popup.save: VerticalLayout {
@@ -255,12 +290,13 @@ export component Switcher inherits Rectangle {
                 center-label: true;
                 take-focus: root.cursor == root.count;
                 focused => { root.cursor = root.count; }
-                label: (Shell.popup == Popup.save && Players.slot-index < 0 ? "✓ " : "+ ") + (Shell.popup == Popup.profile ? Locale.t("New profile") : Shell.popup == Popup.version ? Locale.t("Add version") : Locale.t("New save"));
+                label: (Shell.popup == Popup.save && Players.slot-index < 0 ? "✓ " : "+ ") + (Shell.popup == Popup.profile ? Locale.t("New profile") : Shell.popup == Popup.version ? Locale.t("Add version") : Shell.popup == Popup.pack ? Locale.t("Add mod packs") : Locale.t("New save"));
                 clicked => {
                     let menu = Shell.popup;
                     Shell.popup = Popup.closed;
                     if menu == Popup.profile { Shell.navigate(Page.profiles); Players.action("new",""); }
                     else if menu == Popup.version { Game.begin-build(); }
+                    else if menu == Popup.pack { Shell.navigate(Page.mod-packs); Packs.action("search", ""); }
                     else { Players.action("new-save",""); }
                 }
             }

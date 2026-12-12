@@ -189,9 +189,11 @@ pub(crate) fn bind(ui: &MainWindow, home: PathBuf) {
             show(&ui, s);
         });
         let (weak, home) = (ui.as_weak(), home.clone());
+        let profile = crate::modpacks::editing(&home);
         std::thread::spawn(move || {
             // (the save read, by its revision: one changed or replaced since is refused, and read again below)
-            let marked = super::mark(&home, slot, &id, &revision);
+            let marked =
+                profile.and_then(|profile| super::mark(&home, &profile, slot, &id, &revision));
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let language = ui.global::<Locale>().get_language();
                 let message = match marked {
@@ -273,6 +275,7 @@ pub(super) fn refusal(e: &anyhow::Error, language: &str) -> String {
 /// What a scan of the saves found for the page: the file to show, its date and size, and why there is none (no save at
 /// all, or a folder that cannot be read: said; else the file's own state is).
 pub(super) struct Found {
+    profile: Option<PathBuf>,
     file: Option<PathBuf>,
     stamp: Option<(SystemTime, u64)>,
     absent: Option<String>,
@@ -280,17 +283,29 @@ pub(super) struct Found {
 
 /// The saves scanned for `slot` (empty: the latest save): off the window's thread, a slow library stalls only this.
 fn scan(home: &Path, slot: &str, language: &str) -> Found {
-    let (file, absent) = if slot.is_empty() {
-        match crate::players::latest_progress(home) {
-            Ok(Some(f)) => (Some(f), None),
-            Ok(None) => (None, Some(i18n::lookup(language, "No save yet"))),
-            Err(e) => (None, Some(format!("{e:#}"))),
-        }
+    // Progress follows the playing pack. A slot's details follow its editor.
+    // Keep the exact scope for the builder even if navigation changes it.
+    let scope = if slot.is_empty() {
+        crate::modpacks::playing(home)
     } else {
-        (crate::players::slot_file(home, slot).ok().flatten(), None)
+        crate::modpacks::editing(home)
+    };
+    let profile = scope.as_ref().ok().cloned();
+    let result = scope.and_then(|dir| {
+        if slot.is_empty() {
+            crate::players::latest_progress(&dir)
+        } else {
+            crate::players::slot_file(&dir, slot).map(Some)
+        }
+    });
+    let (file, absent) = match result {
+        Ok(Some(f)) => (Some(f), None),
+        Ok(None) => (None, Some(i18n::lookup(language, "No save yet"))),
+        Err(e) => (None, Some(format!("{e:#}"))),
     };
     let stamp = file.as_deref().and_then(stamp);
     Found {
+        profile,
         file,
         stamp,
         absent,
@@ -316,6 +331,7 @@ fn reload(ui: &MainWindow, home: &Path) {
             scan(&home, &slot, &language)
         }))
         .unwrap_or(Found {
+            profile: None,
             file: None,
             stamp: None,
             absent: None,
@@ -344,7 +360,7 @@ fn scanned(ui: &MainWindow, home: &Path, found: Found) {
             show(ui, s);
         }
         let slot = s.file.as_deref().and_then(slot_number);
-        let Some((when, slot)) = found.stamp.zip(slot) else {
+        let Some(((when, slot), profile)) = found.stamp.zip(slot).zip(found.profile) else {
             let why = if found.stamp.is_some() {
                 Some(i18n::lookup(&language, SLOT_RANGE))
             } else {
@@ -363,7 +379,7 @@ fn scanned(ui: &MainWindow, home: &Path, found: Found) {
         let language = language.clone();
         std::thread::spawn(move || {
             // (the save the builder read, by the page's path when it is the same file by another)
-            let read = super::read(&home, slot, &language).map(|mut r| {
+            let read = super::read(&home, &profile, slot, &language).map(|mut r| {
                 if let Some(f) = file.filter(|f| same_file(&r.file, f)) {
                     r.file = f.display().to_string();
                 }

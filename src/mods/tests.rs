@@ -981,6 +981,29 @@ fn hung_mod_tools_release_the_worker() {
 
 #[cfg(unix)]
 #[test]
+fn mod_link_opens_only_the_matching_catalog_row_without_installing() {
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    let mut screen = Screen::default();
+    screen.act(home, "open-mod", "a/two", None).unwrap();
+    let request = fs::read_to_string(profile.join("search-args")).unwrap();
+    assert!(request.contains(&format!(
+        "--source\n{}\n--\na/two",
+        super::actions::LONGSHOT_MODS
+    )));
+    assert!(request.contains("--fits"));
+    assert!(screen.section == Section::Discover);
+    assert_eq!(screen.rows.len(), 1);
+    assert_eq!(screen.rows[0]["id"], "a/two");
+    assert!(screen.review.is_none() && !profile.join("installed-mod").exists());
+    screen.act(home, "open-mod", "a/absent", None).unwrap();
+    assert!(screen.rows.is_empty() && screen.catalog.is_empty());
+    assert!(!profile.join("installed-mod").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn discover_pages_on_and_a_dash_word_is_text_not_an_option() {
     let tmp = fixture();
     let home = tmp.path();

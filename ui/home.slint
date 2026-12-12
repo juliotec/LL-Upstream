@@ -12,6 +12,7 @@ import {
 } from "widgets.slint";
 import { PanelTitle, Rule } from "game-controls.slint";
 import { Game } from "game.slint";
+import { Packs } from "modpacks.slint";
 import { Players } from "players.slint";
 import { SavePicture } from "saves.slint";
 import { Updates } from "updates.slint";
@@ -277,13 +278,13 @@ export component HomePage inherits Rectangle {
     private property <int> previous-scroll;
     in property <Popup> shown-menu: Shell.popup;
     changed shown-menu => {
-        if shown-menu == Popup.version || shown-menu == Popup.save {
-            Shell.anchor-x = shown-menu == Popup.version ? version-picker.absolute-position.x : save-picker.absolute-position.x;
+        if shown-menu == Popup.version || shown-menu == Popup.save || shown-menu == Popup.pack {
+            Shell.anchor-x = shown-menu == Popup.version ? version-picker.absolute-position.x : shown-menu == Popup.pack ? pack-picker.absolute-position.x : save-picker.absolute-position.x;
             Shell.anchor-y = version-picker.absolute-position.y + version-picker.height;
         }
     }
     changed focus-request => { launch.focus(); }
-    private property <bool> updating: Game.update-tag != "";
+    private property <bool> updating: Game.update-tag != "" && Packs.playing == "";
     private property <bool> can-play-installed: root.updating && root.installed && !Game.playing && Shell.crash-message == "";
     private property <bool> installed: Game.playable;
     private property <bool> compact: self.width < 1120px;
@@ -374,6 +375,12 @@ export component HomePage inherits Rectangle {
                         clicked => { Shell.popup = Popup.version; }
                     }
 
+                    pack-picker := Selector {
+                        opens: Popup.pack;
+                        label: Locale.t("MOD PACK");
+                        value: Packs.playing == "" ? Locale.t("None") : Packs.playing;
+                        clicked => { Shell.popup = Popup.pack; }
+                    }
                     save-picker := Selector {
                         opens: Popup.save;
                         show-save-picture: Players.slot-index >= 0 && Players.slot-index < Players.slots.length;
@@ -384,6 +391,10 @@ export component HomePage inherits Rectangle {
                     }
                 }
 
+                if Packs.prepare != "" && Packs.playing != "" && !Packs.preparing: Action {
+                    label: Locale.t("Prepare now");
+                    clicked => { Packs.action("prepare",Packs.prepare); }
+                }
                 HorizontalLayout {
                     alignment: start;
                     spacing: 14px;
@@ -395,7 +406,7 @@ export component HomePage inherits Rectangle {
                         height: root.short-window ? 48px : 60px;
                         size: root.short-window ? 17px : 20px;
                         label: Shell.crash-message != "" ? Locale.t("Play again") : Game.playing ? Locale.t("Playing") : root.updating ? Locale.t("Update and play") : root.installed ? Locale.t("Play Longshot") : Locale.t("Build Longshot");
-                        enabled: !Game.busy && !Game.playing;
+                        enabled: !Game.busy && !Game.playing && !Packs.preparing && (Packs.playing == "" || (Game.selected >= 0 && Game.version-rows[Game.selected].pack-reason == ""));
                         clicked => { if Shell.crash-message != "" { Game.play(); } else if root.updating { Game.update-version(true); } else if root.installed { Game.play(); } else { Game.begin-build(); } }
                     }
 

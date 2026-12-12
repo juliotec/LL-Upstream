@@ -5,6 +5,7 @@ export struct BuildStageRow { marker: string, title: string, detail: string }
 // (an upscaler the build left out: its name, the vendor's ZIP that holds its files)
 export struct LeftOutModule { name: string, url: string }
 export struct VersionRow {
+    pack-reason: string,
     id: string,
     tag: string,
     copy-suffix: string,
@@ -107,6 +108,7 @@ export global Game {
     callback update-version(play-after: bool);
     callback update-version-at(index: int, play-after: bool);
     in-out property <bool> play-after-build;
+    in property <bool> build-for-pack;
     in property <bool> steam-shortcut-present;
     callback remove();
     callback remove-folder(string);

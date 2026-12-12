@@ -1,6 +1,6 @@
 //! GameBanana results and downloads in Add mods.
 mod gamebanana;
-mod preview;
+pub(crate) mod preview;
 
 pub(super) use gamebanana::{Query, Sort};
 

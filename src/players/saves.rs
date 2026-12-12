@@ -21,12 +21,67 @@ pub fn slots(root: &Path) -> Result<Vec<PathBuf>> {
         })
         .collect())
 }
+// Only the running game knows which mods loaded and requested separate saves.
+// An empty marker means the pack's default account. Reject malformed markers
+// rather than directing an edit to a different account.
+pub(crate) fn active_profile(profile: &Path) -> Result<String> {
+    if crate::modpacks::split(profile).is_none() {
+        return Ok(String::new());
+    }
+    let saves = profile.join("saves");
+    if !saves.try_exists()? {
+        return Ok(String::new());
+    }
+    disk::require_dir(&saves)?;
+    let store = saves.join("modstore");
+    if !store.try_exists()? {
+        return Ok(String::new());
+    }
+    disk::require_dir(&store)?;
+    let marker = store.join("active-profile.txt");
+    match fs::symlink_metadata(&marker) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        meta => ensure!(
+            meta?.len() <= 120 && disk::is_file(&marker),
+            "Invalid save profile marker."
+        ),
+    }
+    let name = fs::read_to_string(&marker)?;
+    ensure!(
+        !name.starts_with('.')
+            && !name.ends_with('.')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-~+@".contains(&b)),
+        "Invalid save profile name."
+    );
+    Ok(name)
+}
+
+pub(super) fn slot_key(active: &str, slot: &str) -> String {
+    if active.is_empty() {
+        slot.to_owned()
+    } else {
+        format!("{active}/{slot}")
+    }
+}
+
 pub fn slots_dir(profile: &Path) -> Result<PathBuf> {
+    account_dir(profile, true)
+}
+
+pub(crate) fn account_dir(profile: &Path, repair: bool) -> Result<PathBuf> {
     disk::require_dir(profile)?;
+    let active = active_profile(profile)?;
     let mut p = profile.to_owned();
-    for s in ["saves", "save", UID] {
+    let mut parts = vec!["saves", "save"];
+    if !active.is_empty() {
+        parts.extend([".profiles", &active, "save"]);
+    }
+    parts.push(UID);
+    for s in parts {
         p.push(s);
-        if s != "saves" {
+        if repair && (s == "save" || s == UID) {
             recover(&p)?;
         }
         if fs::symlink_metadata(&p).is_ok() {

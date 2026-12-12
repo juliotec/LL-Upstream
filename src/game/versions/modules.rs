@@ -183,7 +183,7 @@ fn same_set(value: &serde_json::Value, wanted: &[&str]) -> bool {
 /// version's licences, upscalers and, for a builder that `can_streamline`, its choice of Streamline. A builder
 /// without the capability is never told of it: the profile's key stays as another version left it. The version's
 /// modules are returned.
-pub(super) fn prepare_play_on(
+pub(in crate::game) fn prepare_play_on(
     ctx: &Builder,
     version: &Version,
     can_streamline: bool,

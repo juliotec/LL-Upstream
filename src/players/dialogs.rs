@@ -124,10 +124,11 @@ impl Dialogs<'_> {
             "new" | "duplicate" => self.name_profile(action, id)?,
             "colour" => self.next_colour(id)?,
             "delete-profile" => {
-                self.profile(id)?;
+                let dir = self.profile(id)?;
+                let (packs, saves) = crate::modpacks::counts(&dir)?;
                 self.ask(
                     "Delete profile",
-                    "Its saves and settings will be backed up before the profile is removed.",
+                    &format!("{packs} mod packs and {saves} saves will be removed. A backup will be kept."),
                     vec![],
                     Pending::DeleteProfile(id.into()),
                 );
@@ -135,11 +136,14 @@ impl Dialogs<'_> {
             "start" => start_slot(self.ui, self.home, id)?,
             "continue" => {
                 start_slot(self.ui, self.home, id)?;
+                let scope = crate::modpacks::editing(self.home)?;
+                let pack = crate::modpacks::split(&scope).map_or("", |(_, name)| name);
+                crate::modpacks::select(self.home, &current_dir(self.home)?, pack)?;
                 self.ui.invoke_navigate(crate::Page::Home);
                 self.ui.global::<crate::Game>().invoke_play();
             }
             "new-save" => {
-                let profile = current_dir(self.home)?;
+                let profile = crate::modpacks::saves(self.ui, self.home)?;
                 let dir = saves::slots_dir(&profile)?;
                 let slot = (0..100)
                     .map(|n| format!("slot_{n:02}"))
@@ -149,14 +153,17 @@ impl Dialogs<'_> {
                     })
                     .context("All save slots are occupied.")?;
                 // The game opens its file list when the requested slot has no progress yet.
-                patch_profile(&profile, |p| {
+                crate::modpacks::edit_record(&profile, |p| {
                     p.insert("start_slot".into(), json!(slot));
+                    Ok(())
                 })?;
+                let pack = crate::modpacks::split(&profile).map_or("", |(_, name)| name);
+                crate::modpacks::select(self.home, &current_dir(self.home)?, pack)?;
                 self.ui.invoke_navigate(crate::Page::Home);
             }
             "transfer-slot" => self.transfer_slot(id)?,
             "open-saves" => {
-                let slots = saves::slots_dir(&current_dir(self.home)?)?;
+                let slots = saves::slots_dir(&crate::modpacks::saves(self.ui, self.home)?)?;
                 folder(slots.parent().context("Invalid save folder.")?)?;
             }
             "import-menu" => self.browse_imports(imports::detected(self.home)?),
@@ -169,7 +176,7 @@ impl Dialogs<'_> {
                     .iter()
                     .find(|row| row.id == id)
                     .context("Choose a save slot.")?;
-                let profile = current_dir(self.home)?;
+                let profile = crate::modpacks::saves(self.ui, self.home)?;
                 let (slot, title) = (row.id.to_string(), row.name.to_string());
                 background(self.ui, self.home, move || {
                     let free = imports::duplicate(&profile, &slot, &title)?;
@@ -260,7 +267,11 @@ impl Dialogs<'_> {
 
     fn transfer_slot(&self, name: &str) -> Result<()> {
         ensure!(saves::slot_name(name), "Invalid slot.");
-        let from = current_dir(self.home)?;
+        let from = crate::modpacks::saves(self.ui, self.home)?;
+        ensure!(
+            crate::modpacks::split(&from).is_none(),
+            "Pack saves cannot be transferred to profiles."
+        );
         let mut options = vec![];
         let mut targets = vec![];
         for profile in profiles::list(self.home)? {
@@ -291,7 +302,7 @@ impl Dialogs<'_> {
     fn review_archive(&self, file: &Path) -> Result<()> {
         let zip = archive::open(file)?;
         let whole = archive::is_whole(&zip)?;
-        let slots = saves::slots_dir(&current_dir(self.home)?)?;
+        let slots = saves::slots_dir(&crate::modpacks::saves(self.ui, self.home)?)?;
         let dst = if whole {
             slots
                 .parent()

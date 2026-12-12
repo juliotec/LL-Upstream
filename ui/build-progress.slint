@@ -1,4 +1,5 @@
 import { Typography } from "widgets.slint";
+import { Packs } from "modpacks.slint";
 import { WizardSteps } from "build-files.slint";
 import { GaugeArc } from "widgets.slint";
 import { CheckBox } from "check-box.slint";
@@ -86,6 +87,7 @@ component BuildGauge inherits Rectangle {
 }
 
 export component BuildProgress inherits Rectangle {
+    private property <bool> can-play: Game.build-for-pack == (Packs.playing != "");
     private property <bool> done: Game.step == GameStep.ready;
     private property <bool> problem: Game.step == GameStep.problem;
     private property <string> notes:Game.notes-for(Game.pending-tag, Game.catalog-generation);
@@ -307,7 +309,7 @@ export component BuildProgress inherits Rectangle {
                     text: Locale.t("Save local diagnostics");
                     clicked => { BuildReport.save-diagnostic(); }
                 }
-                if Game.step == GameStep.building: VerticalLayout {
+                if Game.step == GameStep.building && root.can-play: VerticalLayout {
                     padding-bottom: 8px;
                     CheckBox {
                         text: Locale.t("Play after build");
@@ -320,7 +322,7 @@ export component BuildProgress inherits Rectangle {
                     danger: true;
                     clicked => { Game.confirm-stop(); }
                 }
-                if root.done: GameAction {
+                if root.done && root.can-play: GameAction {
                     text: Locale.t("Play Longshot");
                     primary: true;
                     sidebar-action: true;

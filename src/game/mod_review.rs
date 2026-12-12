@@ -36,9 +36,13 @@ impl Request {
         home: &Path,
         work: &SharedWork,
     ) -> Result<Self> {
-        let profile = players::current_dir(home)?;
+        let mut profile = if operation == Operation::Play {
+            crate::modpacks::playing(home)?
+        } else {
+            players::current_dir(home)?
+        };
         let builder = match operation {
-            Operation::Play => versions::selected(home, None)?
+            Operation::Play => versions::for_profile(home, &profile)?
                 .folder
                 .join(process::executable()),
             Operation::Review | Operation::Build => {
@@ -55,6 +59,7 @@ impl Request {
                     prepared.ctx.profile == profile,
                     "The active profile changed. Check the game files again."
                 );
+                profile = prepared.intent.scope(&prepared.ctx)?.to_owned();
                 prepared.exe.clone()
             }
         };

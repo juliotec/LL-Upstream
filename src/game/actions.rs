@@ -193,7 +193,18 @@ pub fn bind(ui: &MainWindow, home_dir: PathBuf) -> super::preload::Downloads {
                 home,
                 work,
                 wizard::Install::Channel(track.to_string()),
-            )
+            )?;
+            if matches!(track.as_str(), "Main" | "Pull request")
+                && !window.global::<crate::Packs>().get_playing().is_empty()
+            {
+                window.set_notice(
+                    crate::i18n::now(
+                        "Pack compatibility can't be checked until this version is built.",
+                    )
+                    .into(),
+                );
+            }
+            Ok(())
         }),
     );
     let work = session.work.clone();
@@ -732,8 +743,8 @@ fn version_at(window: &MainWindow, home: &Path, index: i32) -> Result<versions::
         .context("Choose a version.")?;
     versions::listed(home)?
         .into_iter()
-        .find(|v| v.id == row.id.as_str())
-        .context("This version is no longer in the library.")
+        .find(|v| v.id == row.id.as_str() && v.tag == row.tag.as_str())
+        .context("This version changed or is no longer in the library.")
 }
 
 pub(super) fn inspected_version(window: &MainWindow, home: &Path) -> Result<versions::Version> {
@@ -749,7 +760,13 @@ pub(super) fn inspected_version(window: &MainWindow, home: &Path) -> Result<vers
 
 fn activate_version(window: &MainWindow, home: &Path, index: i32) -> Result<()> {
     let v = version_at(window, home, index)?;
-    versions::remember(home, &v, false)?;
+    let scope = crate::modpacks::playing(home)?;
+    if crate::modpacks::split(&scope).is_some() {
+        crate::modpacks::remember_version(&scope, &v.id, &v.tag, &v.folder)?;
+        crate::modpacks::offer_prepare(window, &scope);
+    } else {
+        versions::remember(home, &v, false)?;
+    }
     window.global::<Game>().set_inspected_version(v.id.into());
     window.global::<Game>().set_status("".into());
     window.global::<Game>().set_status_error(false);
@@ -794,7 +811,22 @@ fn bind_library(game: &Game<'_>, session: &Rc<Bindings>) {
         work.guard().finished_build = None;
         super::mod_review::play(ui, home, work)
     }));
-    game.on_play_completed_build(session.action(super::mod_review::play));
+    game.on_play_completed_build(session.action(|ui, home, work| {
+        let prepared = work
+            .guard()
+            .prepared
+            .clone()
+            .context("Build a version first.")?;
+        if matches!(prepared.intent, wizard::BuildIntent::Pack(_))
+            || crate::modpacks::split(&crate::modpacks::playing(home)?).is_some()
+        {
+            ensure!(
+                prepared.is_selected(home),
+                "The selected game or profile changed. Try again."
+            );
+        }
+        super::mod_review::play(ui, home, work)
+    }));
     game.on_check_updates(session.action(|window, home, work| {
         check_updates(window, home, work, true);
         Ok(())

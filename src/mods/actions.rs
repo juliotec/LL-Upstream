@@ -17,7 +17,7 @@ use std::{
 /// Longshot's own repository, built in: the newest signed index MagicBeanAdmin/Release publishes (LongshotMods'
 /// `index-<N>` releases), at a fixed address on the release mirror. It is always in the list: the launcher adds it
 /// when it is missing and offers no way to remove it.
-pub(super) const LONGSHOT_MODS: &str =
+pub(crate) const LONGSHOT_MODS: &str =
     "https://releases.magicbean.dev/MagicBeanDev/LongshotMods/longshot-repo.json";
 /// Where it was before, same key: a stored source on one of these is Longshot's own too, and is moved to
 /// [`LONGSHOT_MODS`] (the builder does it itself from Longshot's FORMER list; an older builder leaves it to us).
@@ -99,7 +99,7 @@ fn changes_code(result: &Value) -> bool {
 }
 
 fn identity(root: &Path) -> Result<(PathBuf, PathBuf)> {
-    let profile = players::current_dir(root)?;
+    let profile = crate::modpacks::editing(root)?;
     let builder = game::mod_command(root)
         .ok()
         .map(|cmd| PathBuf::from(cmd.get_program()))
@@ -134,13 +134,13 @@ impl Screen {
             return self.fetch(root, fetch);
         }
         if !review.local.is_empty() {
-            let profile = players::current_dir(root)?;
+            let profile = crate::modpacks::editing(root)?;
             // (the zip's unpacked copy, when there is one, is removed with the review once the folders are in)
             return self.add_local_folders(root, &profile, review.local);
         }
         if let Some((path, picked)) = &review.picked {
             // (an import has no plan of the builder's: what the path holds is read again, and must be what was shown)
-            let profile = players::current_dir(root)?;
+            let profile = crate::modpacks::editing(root)?;
             let again = pick::read(path, &profile).map_err(|p| anyhow!(p.say(&self.words)))?;
             ensure!(
                 again == *picked,
@@ -485,7 +485,7 @@ impl Screen {
     fn add(&mut self, root: &Path, path: PathBuf) -> Result<()> {
         ensure!(path.is_absolute(), "Choose a local mod file or folder.");
         self.review = None;
-        let profile = players::current_dir(root)?;
+        let profile = crate::modpacks::editing(root)?;
         self.review_mod_path(root, &profile, &path, &[])
     }
 
@@ -890,7 +890,7 @@ impl Screen {
 
     /// A loose folder of the profile's own `mods`, imported in place by a launcher without the builder's mod tools.
     fn review_loose(&mut self, root: &Path, folder: &Path) -> Result<()> {
-        let profile = players::current_dir(root)?;
+        let profile = crate::modpacks::editing(root)?;
         let import = super::local::review(&profile, folder, None)?;
         let listed = [Listed {
             name: import.name().to_owned(),
@@ -1406,7 +1406,7 @@ impl Screen {
             self.failed = false;
         }
         if action == "folder" {
-            let dir = players::current_dir(root)?.join("mods");
+            let dir = crate::modpacks::editing(root)?.join("mods");
             std::fs::create_dir_all(&dir)?;
             open::that_detached(dir)?;
             return Ok(());
@@ -1420,7 +1420,7 @@ impl Screen {
             };
             if !matches!(
                 action,
-                "installed" | "disk-refresh" | "discover" | "add" | "sources"
+                "installed" | "disk-refresh" | "discover" | "open-mod" | "add" | "sources"
             ) {
                 self.load(root, Section::Installed)?;
                 bail!("The active profile or game version changed. Select the mod again.")
@@ -1449,6 +1449,26 @@ impl Screen {
                     self.catalog_source = CatalogSource::All;
                 }
                 return self.discover(root, false);
+            }
+            "open-mod" => {
+                ensure!(
+                    crate::modpacks::editing(root)? == players::current_dir(root)?,
+                    "Open the player's Mods page first."
+                );
+                self.query = entry.to_owned();
+                self.catalog_source = CatalogSource::Repository(LONGSHOT_MODS.to_owned());
+                self.discover(root, false)?;
+                // Search also matches descriptions. Never select a similarly
+                // named mod when the exact ID is missing or incompatible.
+                self.rows.retain(|row| field(row, "id") == entry);
+                self.catalog = self.rows.clone();
+                self.total = self.rows.len();
+                self.select(0);
+                if self.rows.is_empty() && self.message.is_empty() && !self.basic {
+                    self.message =
+                        format!("No compatible release of {entry} was found on Longshot Mods.");
+                }
+                return Ok(());
             }
             "discover" | "search" => {
                 self.query = if action == "search" {
@@ -1524,7 +1544,7 @@ impl Screen {
                         .as_str()
                         .context("This mod has no profile folder.")?;
                     super::local::set_switch(
-                        &players::current_dir(root)?,
+                        &crate::modpacks::editing(root)?,
                         Path::new(folder),
                         row["on"] == false,
                     )?;

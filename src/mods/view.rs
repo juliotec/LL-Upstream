@@ -524,7 +524,7 @@ impl Screen {
         }
         let profile = match &self.identity {
             Some((profile, _)) => Some(profile.clone()),
-            None => crate::players::current_dir(root).ok(),
+            None => crate::modpacks::editing(root).ok(),
         };
         self.origins = profile.map_or_else(Default::default, |p| super::origin::read(root, &p));
         for id in self.origins.values().map(|o| o.gamebanana) {
@@ -815,7 +815,7 @@ impl Screen {
                     self.section = Section::Installed;
                 }
                 if self.section == Section::Installed {
-                    self.rows = super::local::installed_rows(&crate::players::current_dir(root)?)?;
+                    self.rows = super::local::installed_rows(&crate::modpacks::editing(root)?)?;
                 }
                 return Ok(());
             }

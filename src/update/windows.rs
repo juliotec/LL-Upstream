@@ -33,6 +33,48 @@ impl Places {
         })
     }
 
+    // Advertise these handlers only for an installed launcher. Keep the
+    // player's choice if an existing handler belongs to another application.
+    fn content_handlers(&self, register: bool) -> Result<()> {
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        let root = r"Software\Classes";
+        let command = format!(r#""{}" --open-content "%1""#, self.exe.display());
+        let extension = format!(r"{root}\.lsmodpack\OpenWithProgids");
+        for name in ["Longshot.ModPack", "longshot"] {
+            let key = format!(r"{root}\{name}");
+            let open = format!(r"{key}\shell\open\command");
+            let ours = user
+                .open_subkey(&open)
+                .ok()
+                .and_then(|k| k.get_value::<String, _>("").ok())
+                .as_ref()
+                == Some(&command);
+            if user.open_subkey(&key).is_ok() && !ours {
+                continue;
+            }
+            if register {
+                let (class, _) = user.create_subkey(&key)?;
+                if name == "longshot" {
+                    class.set_value("", &"URL:Longshot")?;
+                    class.set_value("URL Protocol", &"")?;
+                } else {
+                    class.set_value("", &"Longshot Mod Pack")?;
+                    user.create_subkey(&extension)?.0.set_value(name, &"")?;
+                }
+                user.create_subkey(&open)?.0.set_value("", &command)?;
+            } else if ours {
+                if name != "longshot"
+                    && let Ok(ext) =
+                        user.open_subkey_with_flags(&extension, winreg::enums::KEY_WRITE)
+                {
+                    let _ = ext.delete_value(name);
+                }
+                user.delete_subkey_all(&key)?;
+            }
+        }
+        Ok(())
+    }
+
     fn register(&self, installing: bool) -> Result<()> {
         let tag = own_tag();
         let value = tag.trim_start_matches('v');
@@ -53,6 +95,9 @@ impl Places {
                 0,
             )?;
             shortcuts::refresh_game(&self.exe, true)?;
+            if let Err(error) = self.content_handlers(true) {
+                eprintln!("Could not register mod and pack links: {error:#}");
+            }
             shortcuts::refresh_icons(&self.exe, &self.link);
         }
         let (key, _) = hkcu.create_subkey(ENTRY)?;
@@ -117,6 +162,7 @@ impl Places {
             crate::fsx::remove_file_if_present(&self.link)?;
         }
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        self.content_handlers(false)?;
         match hkcu.delete_subkey_all(ENTRY) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}

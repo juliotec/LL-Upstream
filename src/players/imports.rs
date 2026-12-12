@@ -92,14 +92,15 @@ pub(super) fn duplicate(profile: &Path, id: &str, displayed: &str) -> Result<Str
     let source = root.join(id);
     disk::require_file(&source.join("progress.sav"))?;
     let free = free_slot(&root)?;
-    let data = profiles::read(profile)?;
+    let data = crate::modpacks::record(profile)?;
+    let active = saves::active_profile(profile)?;
     let mut names = Vec::new();
     for path in saves::slots(&root)? {
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
             .context("Invalid slot name.")?;
-        if let Some(alias) = profiles::save_name(&data, name) {
+        if let Some(alias) = profiles::save_name(&data, &saves::slot_key(&active, name)) {
             names.push(alias.to_lowercase());
         } else if let Some(caption) = caption::read(&path.join("caption.sav"), None) {
             names.push(caption.location.to_lowercase());

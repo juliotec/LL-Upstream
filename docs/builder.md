@@ -26,12 +26,24 @@ Each version folder holds a Longshot builder (`Longshot.exe` or `Longshot.x86_64
 | Extract RomFS | `extract-romfs --game <file> --out <folder>` | Settings' RomFS export |
 | Perf report | `perf-report <game folder> --send` | Sending the previous session's statistics before a play |
 | Mod | `mod --profile <dir> <command> ...` | The Mods tab. `LONGSHOT_CACHE` names the mod store's cache |
+| Mod packs | `modpack --profile <dir> <command> ...` | The [Mod packs page](mod-packs.md), search, reviews and edits |
+| Compatibility | `fits --profile <dir> --modpack <folder> [--versions <tags>] [--version-info <file> ...]` | The version picker for a pack |
 | Runtimes import | `runtimes import <zip>` | Versions' **Add files you downloaded**: an upscaler's vendor files into the builder cache (`LONGSHOT_CACHE`) |
 
 A pull request's or main's version gets its builder by `from-source`: the launcher compiles that commit's own builder
 first ([pull request builds](pull-requests.md#what-happens-step-by-step)), asks its `info` for protocol 2, and calls
 `from-source --self` on it, which makes the version folder of that builder (the one command `invoke` makes for a builder it
 built itself). A commit too old for that is refused, saying so. The finished version folder is called with the commands above like any other.
+
+## Pack scope
+
+The launcher keeps two choices separate. The playing pack comes from the current profile's entry in the launcher settings' `modpack` map. The editing pack exists only while the player visits Mods or Saves through a pack. Entering either tab directly selects the parent profile. A scoped `play`, `build`, `info`, `fits` or `mod` command carries the parent in `--profile` and one validated folder name in `--modpack`. The launcher's ordinary profile validation still applies to the parent. The builder resolves the pack, runs the resolver, verifies packages and manages code permissions.
+
+For an install or update the launcher first calls `modpack plan`. Confirmation passes the reviewed hash to the builder with `--sha256`. A second copy uses `--copy`, an update names the exact local folder with `--pack`, and a retained change uses `--keep`. Code approval happens only on a subsequent explicit review for the pack. **Prepare now** runs `build` in that scope. **Play** runs `play` directly so a shortcut cannot drop the pack selection.
+
+Installed versions answer `fits` themselves. When you select a version, the launcher reads the installation ID and tag before taking the pack's edit lock. Under the lock, it saves the selection only if the cached answer is positive for that pack, ID and tag and the builder file is still current. Replacing the builder or rewriting it in place invalidates the answer even if the file size and last-write time stay the same. The library watcher refreshes the choices on the open Versions page.
+
+For available releases the launcher passes the version reports published as `longshot-version.json` to an installed builder. A release without that asset can only be checked against the pack's declared range. Every launch checks the installed builder again.
 
 ## A builder picked from disk (Offline)
 

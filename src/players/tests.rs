@@ -357,7 +357,7 @@ fn the_latest_save_is_one_the_game_reads() -> anyhow::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert_eq!(
-        latest_progress(home.path())?,
+        latest_progress(&current_dir(home.path())?)?,
         Some(root.join("slot_00").join("progress.sav"))
     );
     Ok(())
@@ -721,5 +721,124 @@ fn an_old_builder_waits_while_the_launcher_edits_and_finds_the_lock_free_after()
     // nightly-1179 leaves it)
     assert_eq!(fs::read_to_string(&lock)?, "");
     drop(builder_edit_lock(profile)?);
+    Ok(())
+}
+
+#[test]
+fn pack_saves_follow_the_games_last_account_and_keep_aliases_separate() -> Result<()> {
+    let library = tempfile::tempdir()?;
+    let pack = library.path().join("modpacks/local.demo");
+    let root = pack.join("saves");
+    fs::create_dir_all(&root)?;
+    crate::home::write_json(&pack.join("modpack.json"), &json!({"v":1}))?;
+    fs::create_dir_all(root.join("modstore"))?;
+    let marker = root.join("modstore/active-profile.txt");
+    assert_eq!(saves::slots_dir(&pack)?, root.join("save").join(SAVE_UID));
+    profiles::set_save_name(&pack, "slot_00", "Ordinary")?;
+    let name = "author~race@seed-12+author~flags";
+    fs::write(&marker, name)?;
+    assert_eq!(
+        saves::slots_dir(&pack)?,
+        root.join("save/.profiles")
+            .join(name)
+            .join("save")
+            .join(SAVE_UID)
+    );
+    profiles::set_save_name(&pack, "slot_00", "With mods")?;
+    let record = crate::modpacks::record(&pack)?;
+    assert_eq!(profiles::save_name(&record, "slot_00"), Some("Ordinary"));
+    assert_eq!(
+        profiles::save_name(&record, &saves::slot_key(name, "slot_00")),
+        Some("With mods")
+    );
+    for bad in [
+        "..",
+        "demo/child",
+        "demo\\child",
+        "demo\n",
+        ".profiles",
+        "drive:",
+    ] {
+        fs::write(&marker, bad)?;
+        assert!(saves::slots_dir(&pack).is_err());
+    }
+    fs::write(&marker, "")?;
+    assert_eq!(saves::slots_dir(&pack)?, root.join("save").join(SAVE_UID));
+    Ok(())
+}
+
+#[test]
+fn pack_backups_include_all_committed_save_profiles_and_mod_stores() -> Result<()> {
+    let library = tempfile::tempdir()?;
+    let pack = library.path().join("modpacks/local.demo");
+    let out = library.path().join("backup.zip");
+    let ordinary = format!("saves/save/{SAVE_UID}/slot_01/progress.sav");
+    let custom = format!("saves/save/.profiles/race/save/{SAVE_UID}/slot_02/progress.sav");
+    let files = [
+        ordinary.as_str(),
+        custom.as_str(),
+        "saves/modstore/active-profile.txt",
+        "saves/modstore/save/demo/state",
+        "modstore/demo/local",
+    ];
+    for file in files {
+        let path = pack.join(file);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, if file.ends_with(".txt") { "race" } else { file })?;
+    }
+    let work = "saves/save/.profiles/race/save-work";
+    let pending = format!("{work}/{SAVE_UID}/slot_02/progress.sav");
+    fs::create_dir_all(pack.join(&pending).parent().unwrap())?;
+    fs::write(pack.join(&pending), "working copy")?;
+    fs::write(pack.join("trust.json"), "private")?;
+    assert_eq!(count_slots(&pack)?, 2);
+    archive::export_pack(&pack, &out)?;
+    let mut zip = archive::open(&out)?;
+    for file in files {
+        let entry = zip.by_name(file)?;
+        assert_eq!(
+            entry.size(),
+            if file.ends_with(".txt") {
+                4
+            } else {
+                file.len() as u64
+            }
+        );
+    }
+    assert!(zip.by_name("trust.json").is_err());
+    assert!(zip.by_name(&pending).is_err());
+    fs::remove_file(pack.join(ordinary))?;
+    assert_eq!(count_slots(&pack)?, 1);
+    archive::export_pack(&pack, &library.path().join("custom.zip"))?;
+    let journal = pack.join(work).join(format!("{SAVE_UID}.journal"));
+    fs::write(&journal, "pending")?;
+    assert!(archive::export_pack(&pack, &library.path().join("pending.zip")).is_err());
+    fs::remove_file(journal)?;
+    fs::create_dir_all(pack.join("saves/save-work"))?;
+    fs::write(pack.join("saves/save-work/game.journal"), "pending")?;
+    assert!(archive::export_pack(&pack, &library.path().join("pending.zip")).is_err());
+    Ok(())
+}
+
+#[test]
+fn backup_works_before_the_first_pack_save() -> Result<()> {
+    let library = tempfile::tempdir()?;
+    let pack = library.path().join("modpacks/local.demo");
+    fs::create_dir_all(&pack)?;
+    assert!(!has_pack_state(&pack)?);
+    for relative in [
+        "modstore/demo/state",
+        "saves/modstore/save/demo/local",
+        "saves/progress-backups/slot.sav",
+    ] {
+        let file = pack.join(relative);
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(&file, "state")?;
+        assert!(has_pack_state(&pack)?);
+        assert_eq!(count_slots(&pack)?, 0);
+        let out = library.path().join("backup.zip");
+        archive::export_pack(&pack, &out)?;
+        assert_eq!(archive::open(&out)?.by_name(relative)?.size(), 5);
+    }
     Ok(())
 }

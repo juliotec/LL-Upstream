@@ -225,6 +225,34 @@ def check_handoff(executable, directory):
         assert not (executable.parent / "Longshot").exists(), "The upgrade opened a new portable library."
 
 
+def exercise_links(executable, directory, env, root, installation, window):
+    """The registered handler and plain desktop argument both reach the existing window."""
+    builder = installation / "Longshot.x86_64"
+    calls = installation / "calls"
+    builder.write_text(r"""#!/bin/sh
+printf '%s\n' "$*" >> calls
+case "$1 $6" in
+  "info "*) echo '{"v":1,"type":"info","protocol":2,"capabilities":{"builder":["modpack"]}}' ;;
+  "mod installed"|"mod search") echo '{"ok":true,"result":{"mods":[{"id":"demo/tracker","name":"Tracker"}]}}' ;;
+  "mod source") echo '{"ok":true,"result":[{"name":"Longshot Mods","url":"https://releases.magicbean.dev/MagicBeanDev/LongshotMods/longshot-repo.json"}]}' ;;
+  "modpack list") echo '{"ok":true,"result":{"packs":[]}}' ;;
+  "modpack plan") echo '{"ok":true,"result":{"name":"Race","id":"demo/race","version":"1.0.0","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mods":[],"resulting_mods":[]}}' ;;
+  *) echo '{"ok":true,"result":{}}' ;;
+esac
+""")
+    builder.chmod(0o755)
+    profile = root / "profiles/default"
+    source = "https://releases.magicbean.dev/MagicBeanDev/LongshotMods/longshot-repo.json"
+    for args, command, match in [
+            (["longshot://mod/demo/tracker"], "mod", f"search --fits --per-page 100 --page 0 --source {source} -- demo/tracker"),
+            (["--open-content", "longshot://modpack/demo/race"], "modpack", f"plan demo/race --source {source}")]:
+        subprocess.run([executable, *args], env=env, cwd=directory, check=True, timeout=30)
+        expected = f"{command} --profile {profile} --output json {match}"
+        wait_until(lambda: calls.exists() and expected in calls.read_text().splitlines(), expected)
+        assert visible_windows(env) == [window]
+    assert all(" install " not in line and " allow " not in line for line in calls.read_text().splitlines())
+
+
 def exercise(executable, directory, *, upgrading=False):
     root = directory / "launcher"
     root.mkdir()
@@ -318,6 +346,9 @@ def exercise(executable, directory, *, upgrading=False):
                         raise RuntimeError(f"The existing window did not select {name}")
                     time.sleep(0.05)
                 assert visible_windows(env) == [window]
+
+            if not upgrading:
+                exercise_links(executable, directory, env, root, installation, window)
 
             width, height = window_size(env, window)
             assert width >= 960 and height >= 560, (width, height)

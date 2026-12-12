@@ -138,7 +138,7 @@ fn look(ui: &MainWindow, home_dir: &Path, version: &Path, profile: &Path, genera
     }
     let (weak, home_dir) = (ui.as_weak(), home_dir.to_owned());
     std::thread::spawn(move || {
-        let described = Context::for_profile(&home_dir, &key.1)
+        let described = Context::for_scope(&home_dir, &key.1)
             .and_then(|ctx| info::describe(&ctx, &key.0, LOOK_TIMEOUT, &Cancel::default()))
             .ok();
         {

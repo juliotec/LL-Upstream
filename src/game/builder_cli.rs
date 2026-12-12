@@ -47,13 +47,17 @@ pub(super) struct Build<'a> {
 /// One builder command of protocol 2.
 pub(super) enum Invoke<'a> {
     /// `check --game <file>`: whether the player's copy is the supported one.
-    Check { game: &'a Path },
+    Check {
+        game: &'a Path,
+    },
     /// `build --profile <dir>` with the settings it writes into the profile; it prepares the shaders itself.
     Build(Build<'a>),
     /// `play --profile <dir>`: built when it must be, then the game. `own_windows`: `--output user`, the builder's
     /// progress window and message boxes, for a shortcut that leaves the launcher out of sight; else `--output json`,
     /// its events for the launcher's Launch page.
-    Play { own_windows: bool },
+    Play {
+        own_windows: bool,
+    },
     /// `info --profile <dir>`: what the builder, the profile and its game folder are, the protocol among it.
     Info,
     /// `fetch <tag> --out <folder> [--from <folder> ...]`: another release's builder installed into `out`.
@@ -72,16 +76,30 @@ pub(super) enum Invoke<'a> {
         name: &'a str,
     },
     /// `verify --out <folder>`: a game folder's files checked against its record.
-    Verify { out: &'a Path },
+    Verify {
+        out: &'a Path,
+    },
     /// `extract-romfs --game <file> --out <folder>`.
-    ExtractRomfs { game: &'a Path, out: &'a Path },
+    ExtractRomfs {
+        game: &'a Path,
+        out: &'a Path,
+    },
     /// `perf-report <game folder> --send`.
-    PerfReport { folder: &'a Path },
-    /// `mod --profile <dir>`; the caller adds the mod command and its words. `cache` is the mod store's cache.
-    Mod { cache: &'a Path },
+    PerfReport {
+        folder: &'a Path,
+    },
+    Modpack,
+    Fits,
+    PreparePack,
+    /// The caller adds the mod command and its words. Cache is the mod store’s cache.
+    Mod {
+        cache: &'a Path,
+    },
     /// `runtimes import <zip>`: an upscaler's vendor files the player downloaded, checked against the builder's pins and
     /// put in the builder cache (`LONGSHOT_CACHE`, the one its builds use).
-    RuntimesImport { from: &'a Path },
+    RuntimesImport {
+        from: &'a Path,
+    },
 }
 
 impl Invoke<'_> {
@@ -97,6 +115,9 @@ impl Invoke<'_> {
             Self::ExtractRomfs { .. } => "extract-romfs",
             Self::PerfReport { .. } => "perf-report",
             Self::Mod { .. } => "mod",
+            Self::Modpack => "modpack",
+            Self::Fits => "fits",
+            Self::PreparePack => "build",
             Self::RuntimesImport { .. } => "runtimes",
         }
     }
@@ -132,19 +153,26 @@ pub(super) fn invoke_for(
 
 /// `kind`'s flags after its subcommand, `--output json` last (`--output user` for a play with its own windows).
 fn arguments(cmd: &mut Command, ctx: &Context, kind: &Invoke<'_>) {
+    let profile = |cmd: &mut Command| {
+        if let Some((parent, name)) = crate::modpacks::split(&ctx.profile) {
+            cmd.arg("--profile").arg(parent).arg("--modpack").arg(name);
+        } else {
+            cmd.arg("--profile").arg(ctx.profile.as_path());
+        }
+    };
     match kind {
         Invoke::Check { game } => {
             cmd.arg("--game").arg(game);
         }
         Invoke::Build(args) => {
-            cmd.arg("--profile").arg(&ctx.profile);
+            profile(cmd);
             build_settings(cmd, args);
             if ctx.statistics() {
                 cmd.arg("--send-build-statistics");
             }
         }
         Invoke::Play { own_windows } => {
-            cmd.arg("--profile").arg(&ctx.profile);
+            profile(cmd);
             if ctx.statistics() {
                 cmd.arg("--send-build-statistics");
             }
@@ -154,8 +182,8 @@ fn arguments(cmd: &mut Command, ctx: &Context, kind: &Invoke<'_>) {
                 return;
             }
         }
-        Invoke::Info => {
-            cmd.arg("--profile").arg(&ctx.profile);
+        Invoke::Info | Invoke::PreparePack | Invoke::Modpack | Invoke::Fits => {
+            profile(cmd);
         }
         Invoke::Fetch { tag, out, from } => {
             cmd.arg(tag).arg("--out").arg(out);
@@ -191,7 +219,7 @@ fn arguments(cmd: &mut Command, ctx: &Context, kind: &Invoke<'_>) {
         Invoke::Mod { cache } => {
             // The mod store may live apart from the build files (crate::mod_store).
             cmd.env("LONGSHOT_CACHE", cache);
-            cmd.arg("--profile").arg(&ctx.profile);
+            profile(cmd);
         }
         Invoke::RuntimesImport { from } => {
             cmd.arg("import").arg(from);
@@ -577,6 +605,37 @@ mod tests {
             .map(OsStr::to_string_lossy)
             .map(String::from)
             .collect()
+    }
+
+    #[test]
+    fn every_pack_invocation_names_its_parent_and_one_folder() {
+        let ctx = Context {
+            home: PathBuf::from("/home"),
+            cache: PathBuf::from("/cache"),
+            profile: PathBuf::from("/profiles/p1/modpacks/local.demo"),
+            settings: serde_json::json!({}),
+        };
+        for kind in [
+            Invoke::Mod { cache: &ctx.cache },
+            Invoke::Info,
+            Invoke::Play { own_windows: false },
+            Invoke::Fits,
+            Invoke::PreparePack,
+        ] {
+            let mut cmd = Command::new("builder");
+            arguments(&mut cmd, &ctx, &kind);
+            assert_eq!(
+                cmd.get_args().collect::<Vec<_>>(),
+                [
+                    "--profile",
+                    "/profiles/p1",
+                    "--modpack",
+                    "local.demo",
+                    "--output",
+                    "json"
+                ]
+            );
+        }
     }
 
     #[test]

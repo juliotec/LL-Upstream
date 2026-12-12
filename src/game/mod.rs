@@ -48,6 +48,7 @@ mod jobs;
 mod launch;
 mod library;
 mod mod_review;
+pub(crate) mod packs;
 pub(crate) use library::FETCH_LOCK;
 pub(crate) use library::{check_move_record, forget_moved_version, record_moved_version};
 pub use library::{install_root, managed_folders, owned_folder};
@@ -189,9 +190,10 @@ pub(crate) fn is_stable_build(home: &Path, folder: &Path) -> bool {
 
 /// Resolve only the selected builder's own output folder.
 pub fn selected_build(home: &Path) -> Result<std::path::PathBuf> {
-    let version = versions::selected(home, None)?;
+    let profile = crate::modpacks::playing(home)?;
+    let version = versions::for_profile(home, &profile)?;
     let builds = version.folder.join("builds");
-    let output = info::folder(&version.folder, &players::current_dir(home)?);
+    let output = info::folder(&version.folder, &profile);
     anyhow::ensure!(
         output.is_dir() && !versions::linked(&builds) && !versions::linked(&output),
         "The selected game has no local build folder."
@@ -212,14 +214,19 @@ pub(crate) fn diagnostics(build: &Path) -> std::path::PathBuf {
 
 /// The selected version's tag, for a log bundle's index: no folder name or path.
 pub(crate) fn selected_tag(home: &Path) -> Option<String> {
-    versions::selected(home, None)
+    crate::modpacks::playing(home)
+        .and_then(|p| versions::for_profile(home, &p))
         .ok()
         .map(|version| version.tag)
 }
 
 pub fn mod_command(home: &Path) -> Result<std::process::Command> {
-    let version = versions::selected(home, None)?;
-    let ctx = process::Context::load(home)?;
+    mod_command_in(home, &crate::modpacks::editing(home)?)
+}
+
+pub(crate) fn mod_command_in(home: &Path, profile: &Path) -> Result<std::process::Command> {
+    let version = versions::for_profile(home, profile)?;
+    let ctx = process::Context::for_scope(home, profile)?;
     ctx.mod_command(&version.folder.join(process::executable()))
 }
 
@@ -230,7 +237,7 @@ pub(crate) fn mod_command_for(
     exe: &Path,
     profile: &Path,
 ) -> Result<std::process::Command> {
-    process::Context::for_profile(home, profile)?.mod_command(exe)
+    process::Context::for_scope(home, profile)?.mod_command(exe)
 }
 
 pub fn first_run(ui: &MainWindow, root: &Path) -> Result<()> {
@@ -238,7 +245,10 @@ pub fn first_run(ui: &MainWindow, root: &Path) -> Result<()> {
     if !crate::cpu::this_pc().runs_prebuilt() && home::settings(root)?["oldCpuNoticeSeen"] != true {
         game.set_cpu_notice(true);
     }
-    if game.get_version_rows().row_count() == 0 && home::settings(root)?["setupVisited"] != true {
+    if game.get_version_rows().row_count() == 0
+        && home::settings(root)?["setupVisited"] != true
+        && ui.global::<crate::Packs>().get_playing().is_empty()
+    {
         let ctx = process::Context::load(root)?;
         wizard::location(ui, &ctx, &wizard::BuildIntent::New);
         game.set_first_run(true);
@@ -324,12 +334,38 @@ fn settings_form(folder: &Path) -> players::SettingsForm {
         })
 }
 
+/// A library or profile notification can mean the builder or enabled mods
+/// changed even when the installation IDs and release tags stayed the same.
+pub(crate) fn refresh_library(ui: &MainWindow, home_dir: &Path) {
+    refresh_rows(ui, home_dir);
+    crate::modpacks::refresh(ui, home_dir);
+}
+
 pub fn refresh(ui: &MainWindow, home_dir: &Path) {
+    // Inspection, size and download callbacks can also discover a changed
+    // installation before the next live scan. Ignore selection reordering.
+    let picker = matches!(ui.get_page(), crate::Page::Home | crate::Page::Versions)
+        && !ui.global::<crate::Packs>().get_playing().is_empty();
+    let installations = || {
+        ui.global::<Game>()
+            .get_version_rows()
+            .iter()
+            .map(|row| (row.id.to_string(), row.tag.to_string()))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = picker.then(installations);
+    refresh_rows(ui, home_dir);
+    if before.is_some_and(|old| old != installations() || crate::modpacks::builders_changed()) {
+        crate::modpacks::refresh(ui, home_dir);
+    }
+}
+
+fn refresh_rows(ui: &MainWindow, home_dir: &Path) {
     languages::refresh(ui, home_dir, false);
     let result = (|| -> Result<()> {
         let mut versions = versions::listed(home_dir)?;
-        let profile = players::current_dir(home_dir)?;
-        let record = home::read_json(&profile.join("profile.json"))?;
+        let profile = crate::modpacks::playing(home_dir)?;
+        let record = crate::modpacks::record(&profile)?;
         // The selected version is listed first.
         if let Some(at) = versions::current(&versions, &record)
             .and_then(|s| versions.iter().position(|v| std::ptr::eq(v, s)))
@@ -352,11 +388,13 @@ pub fn refresh(ui: &MainWindow, home_dir: &Path) {
         );
         global.set_selected(index.map_or(-1, |i| i as i32));
         global.set_playable(selected.is_some());
+        let owner = players::current_dir(home_dir)?;
+        let owner_record = players::read_profile(&owner)?;
         global.set_steam_shortcut_present(details.is_some_and(|v| {
             steam::installed(
                 home_dir,
-                &profile,
-                &record,
+                &owner,
+                &owner_record,
                 &v.folder.join(process::executable()),
             )
         }));
@@ -408,6 +446,13 @@ pub fn refresh(ui: &MainWindow, home_dir: &Path) {
                     pr_by: pull.map_or("", |n| n.by.as_str()).into(),
                     pr_approved: pull.is_some_and(|n| n.approved()),
                     id: version.id.as_str().into(),
+                    pack_reason: crate::modpacks::reason(
+                        &profile,
+                        &version.id,
+                        &version.tag,
+                        Some(&version.folder),
+                    )
+                    .into(),
                     dlss: inspected && inspected_modules.contains(&"dlss"),
                     fsr: inspected && inspected_modules.contains(&"fsr4"),
                     xess: inspected && inspected_modules.contains(&"xess"),
@@ -543,6 +588,7 @@ fn check_updates(ui: &MainWindow, home_dir: &Path, work: &jobs::SharedWork, manu
                     g.set_pulls(labels(catalog.trusted_pulls()));
                     *CATALOG.write().unwrap() = Some(catalog);
                     g.set_catalog_generation(g.get_catalog_generation().wrapping_add(1));
+                    crate::modpacks::releases(&ui, &dir);
                     g.set_last_version_check(chrono::Utc::now().timestamp().to_string().into());
                     refresh(&ui, &dir);
                 }
@@ -625,6 +671,16 @@ fn inspect_library(ui: &MainWindow, root: &Path) -> Result<()> {
 pub(crate) fn fake_version(folder: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(folder.join("builds/default"))?;
     std::fs::write(folder.join(process::executable()), [])
+}
+
+/// Replace a fake executable without changing its size or modification time.
+#[cfg(test)]
+pub(crate) fn replace_fake_builder(folder: &Path) -> std::io::Result<()> {
+    let exe = folder.join(process::executable());
+    let modified = exe.metadata()?.modified()?;
+    let tmp = folder.join("builder.tmp");
+    std::fs::File::create_new(&tmp)?.set_modified(modified)?;
+    std::fs::rename(tmp, exe)
 }
 
 /// The record a completed build writes last (see [`registry`]): without it a folder is no version.

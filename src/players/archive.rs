@@ -61,17 +61,78 @@ pub fn export(root: &Path, out: &Path) -> Result<()> {
             "The active game profile has no save slots."
         );
     }
+    write_archive(
+        root.parent().context("Invalid save folder.")?,
+        out,
+        vec![root.to_owned()],
+    )
+}
+
+fn pack_trees(pack: &Path) -> Result<Vec<PathBuf>> {
+    let root = pack.join("saves");
+    if root.try_exists()? {
+        disk::require_dir(&root)?;
+    }
+    let mut trees = vec![];
+    for folder in [
+        root.join("save"),
+        root.join("modstore"),
+        root.join("progress-backups"),
+        pack.join("modstore"),
+    ] {
+        if folder.try_exists()? {
+            disk::require_dir(&folder)?;
+            trees.push(folder);
+        }
+    }
+    Ok(trees)
+}
+
+pub(crate) fn has_pack_state(pack: &Path) -> Result<bool> {
+    Ok(!pack_trees(pack)?.is_empty())
+}
+
+/// Keep the complete layout for a local restore, including saves/save/.profiles,
+/// per-slot mod data, and the pack's own global and list stores. A single slot
+/// ZIP has no place to keep these, so a pack backup is rooted at the pack.
+pub(crate) fn export_pack(pack: &Path, out: &Path) -> Result<()> {
+    disk::require_dir(pack)?;
+    disk::disjoint(pack, out)?;
+    super::running::saves_idle(&[pack, out])?;
+    let root = pack.join("saves");
+    let _lock = saves::SaveLock::acquire(&root)?;
+    let trees = pack_trees(pack)?;
+    check_work(&root.join("save-work"))?;
+    // The marker is included once as part of the save mod store.
+    saves::active_profile(pack)?;
+    write_archive(pack, out, trees)
+}
+
+fn check_work(work: &Path) -> Result<()> {
+    if work.try_exists()? {
+        disk::require_dir(work)?;
+        for entry in fs::read_dir(work)? {
+            ensure!(
+                !entry?.path().extension().is_some_and(|e| e == "journal"),
+                "This pack has a pending save. Play it and quit before exporting."
+            );
+        }
+    }
+    Ok(())
+}
+
+fn write_archive(base: &Path, out: &Path, mut stack: Vec<PathBuf>) -> Result<()> {
+    let roots = stack.clone();
     let dest =
         tempfile::NamedTempFile::new_in(out.parent().context("Choose a destination folder.")?)?;
     let mut zip = ZipWriter::new(dest.reopen()?);
     zip.set_comment("Longshot Launcher save backup")?;
-    let mut stack = vec![root.to_owned()];
     let mut count = 0;
     let mut bytes = 0;
     while let Some(path) = stack.pop() {
         count += 1;
         ensure!(count <= ENTRIES, "The save folder contains too many files.");
-        let rel = path.strip_prefix(root.parent().context("Invalid save folder.")?)?;
+        let rel = path.strip_prefix(base)?;
         let name = rel
             .to_str()
             .context("A save file name cannot be stored in a portable zip.")?
@@ -84,6 +145,10 @@ pub fn export(root: &Path, out: &Path) -> Result<()> {
         let opt = SimpleFileOptions::default()
             .last_modified_time(zip_time(meta.modified()?))
             .compression_method(zip::CompressionMethod::Deflated);
+        if super::profile_work(&path) {
+            check_work(&path)?;
+            continue;
+        }
         if disk::is_dir(&path) {
             zip.add_directory(name, opt)?;
             let mut children = fs::read_dir(path)?
@@ -103,12 +168,16 @@ pub fn export(root: &Path, out: &Path) -> Result<()> {
                 "A save changed during export. Try again after closing the game."
             );
             bytes += n;
+        } else {
+            anyhow::bail!("A linked or unreadable save could not be backed up.");
         }
     }
     let f = zip.finish()?;
     f.sync_all()?;
     ensure!(f.metadata()?.len() <= TOTAL, "The zip exceeds 512 MB.");
-    super::running::saves_idle(&[root, out])?;
+    for root in roots {
+        super::running::saves_idle(&[&root, out])?;
+    }
     dest.persist(out)?;
     Ok(())
 }

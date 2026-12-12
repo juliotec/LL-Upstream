@@ -28,13 +28,14 @@ pub(super) enum Install {
 pub(super) enum BuildIntent {
     #[default]
     New,
+    Pack(PathBuf),
     Update(versions::Version),
 }
 
 impl BuildIntent {
     pub fn instance(&self) -> Option<&versions::Version> {
         match self {
-            Self::New => None,
+            Self::New | Self::Pack(_) => None,
             Self::Update(instance) => Some(instance),
         }
     }
@@ -48,6 +49,20 @@ impl BuildIntent {
                 .clone();
         }
         Ok(())
+    }
+
+    // The parent supplies the game and licence receipts. Permissions and
+    // the build itself must use the pack that opened the wizard.
+    pub(super) fn scope<'a>(&'a self, ctx: &'a Context) -> Result<&'a Path> {
+        if let Self::Pack(pack) = self {
+            ensure!(
+                crate::modpacks::split(pack).is_some_and(|(owner, _)| owner == ctx.profile)
+                    && crate::modpacks::playing(&ctx.home)? == *pack,
+                crate::i18n::now("The selected pack changed. Choose the version again.")
+            );
+            return Ok(pack);
+        }
+        Ok(&ctx.profile)
     }
 
     fn updating(&self) -> bool {
@@ -87,7 +102,7 @@ impl BuildIntent {
             Self::Update(instance) => {
                 ensure!(folder == instance.folder, "The build destination changed.")
             }
-            Self::New => ensure!(
+            Self::New | Self::Pack(_) => ensure!(
                 !listed.iter().any(|v| v.folder == folder)
                     && !super::library::build_output_exists(folder)?,
                 "This build destination is already occupied. Choose the version again."
@@ -126,6 +141,12 @@ pub(super) fn open(
     let mut number = SharedString::default();
     let tag = match &install {
         Install::Channel(channel) => {
+            if ui.get_page() == crate::Page::Home && channel == "Earlier release" {
+                let scope = crate::modpacks::playing(home_dir)?;
+                if crate::modpacks::split(&scope).is_some() {
+                    intent = BuildIntent::Pack(scope);
+                }
+            }
             ensure!(
                 channel != "Stable" || super::STABLE_BUILDS_AVAILABLE,
                 super::STABLE_UNAVAILABLE
@@ -141,6 +162,14 @@ pub(super) fn open(
         }
         Install::New => SharedString::default(),
         Install::Update { play_after, target } => {
+            // Both Home and Versions route here. A combined update can
+            // select a different installation on the ordinary profile.
+            if *play_after {
+                ensure!(
+                    crate::modpacks::playing(home_dir)? == ctx.profile,
+                    crate::i18n::now("Choose None under Mod pack before updating and playing.")
+                );
+            }
             let (selected, target) = if let Some((version, tag)) = target {
                 (version.clone(), tag.clone())
             } else {
@@ -267,6 +296,7 @@ pub(super) fn open(
     g.set_mod_review_needed(false);
     g.set_source_approved(false);
     g.set_warning("".into());
+    g.set_build_for_pack(matches!(intent, BuildIntent::Pack(_)));
     g.set_play_after_build(matches!(
         install,
         Install::Update {
@@ -327,7 +357,7 @@ pub(super) fn location(ui: &MainWindow, ctx: &Context, intent: &BuildIntent) {
     g.set_work_folder(ctx.cache.to_string_lossy().as_ref().into());
     let target = match intent {
         BuildIntent::Update(instance) => instance.folder.clone(),
-        BuildIntent::New => super::install_root(&ctx.home, &ctx.settings),
+        BuildIntent::New | BuildIntent::Pack(_) => super::install_root(&ctx.home, &ctx.settings),
     };
     let storage = super::requirements::BuildSpace::inspect(&ctx.cache, &target);
     g.set_build_space(storage.available().into());
@@ -446,14 +476,21 @@ pub(super) fn check(ui: &MainWindow, home_dir: &Path, work: &SharedWork) -> Resu
                     .unwrap_or("These game files are not supported.")
             );
             cancel.check()?;
-            let mod_review = crate::mods::trust::pending(&ctx.home, &exe, &ctx.profile)
+            let scope = intent.scope(&ctx)?;
+            // A successful pack build can itself record a version. Check
+            // the downloaded binary before approval or build, too.
+            if matches!(intent, BuildIntent::Pack(_)) {
+                super::packs::require_builder_fit(&ctx.home, scope, &exe)?;
+                cancel.check()?;
+            }
+            let mod_review = crate::mods::trust::pending(&ctx.home, &exe, scope)
                 .map(|grants| !grants.is_empty());
             cancel.check()?;
             Ok(mod_review)
         })();
         let mod_review = checked.inspect_err(|_| {
             if cancel.check().is_err()
-                && matches!(intent, BuildIntent::New)
+                && !intent.updating()
                 && let Some(folder) = exe.parent()
                 && let Err(error) = super::library::discard_build(&ctx.home, folder, Some(&source))
             {
@@ -647,7 +684,7 @@ fn execute_build(
         }
     };
     let operation = match &p.intent {
-        BuildIntent::New => "Install",
+        BuildIntent::New | BuildIntent::Pack(_) => "Install",
         BuildIntent::Update(_) => "Update",
     };
     record(
@@ -710,7 +747,7 @@ fn build_and_register(
     let destination = p.exe.parent().context("Invalid builder folder")?;
     let folder = build_output(p, options, settings, cancel, progress, monitor, record)
         .inspect_err(|_| {
-            if cancel.check().is_err() && matches!(p.intent, BuildIntent::New) {
+            if cancel.check().is_err() && !p.intent.updating() {
                 match super::library::discard_build(&p.ctx.home, destination, Some(&p.game)) {
                     Ok(()) => record("launcher", "[INFO] Removed the cancelled build folder"),
                     Err(error) => record(
@@ -730,7 +767,7 @@ fn build_and_register(
         super::upscaler::install_for_build(destination, &folder)?;
     }
     versions::register(&p.ctx.home, &p.tag, &p.game, &folder, &upscalers)?;
-    if matches!(p.intent, BuildIntent::New) {
+    if !p.intent.updating() {
         let _ = std::fs::remove_file(destination.join(versions::INSTALLING));
     }
     let mut selected = versions::selected(&p.ctx.home, Some(&folder))?;
@@ -764,6 +801,12 @@ fn remember_build_options(
     options: &Options,
     selected: &versions::Version,
 ) -> Result<()> {
+    if let BuildIntent::Pack(pack) = &p.intent {
+        p.intent.scope(&p.ctx)?;
+        return super::packs::require_fit(&p.ctx.home, pack, selected)
+            .context("The installed version could not be verified for the pack.")?
+            .remember(pack, selected);
+    }
     players::with_edit_lock(&p.ctx.profile, || {
         let mut profile = players::read_profile(&p.ctx.profile)?;
         if p.intent.updating() {
@@ -821,7 +864,7 @@ fn build_output(
         players::ensure_paths_idle(&[&instance.folder, &p.ctx.profile])?;
     }
     let marker = destination.join(versions::INSTALLING);
-    if matches!(p.intent, BuildIntent::New) && !marker.try_exists()? {
+    if !p.intent.updating() && !marker.try_exists()? {
         std::fs::File::create_new(&marker)?;
     }
     let _stay_awake = super::awake::BuildInhibitor::acquire();
@@ -910,8 +953,10 @@ fn run_builder(
 ) -> Result<PathBuf> {
     let available = thread::available_parallelism().map_or(1, usize::from) as u32;
     let streamline = streamline_flag(&p.ctx, &p.exe, options.streamline)?;
+    let mut context = p.ctx.clone();
+    context.profile = p.intent.scope(&p.ctx)?.to_owned();
     let cmd = super::builder_cli::invoke(
-        &p.ctx,
+        &context,
         &p.exe,
         super::builder_cli::Invoke::Build(super::builder_cli::Build {
             game: &p.game,
@@ -1054,6 +1099,71 @@ mod tests {
         let other = real_home.join("player/versions/nightly-846/builds/default");
         fs::create_dir_all(&other)?;
         assert_eq!(built_in(&other, &linked_version), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_pack_install_selects_the_new_version_only_after_an_affirmative_check() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path();
+        players::initialize(home)?;
+        let profile = players::current_dir(home)?;
+        let parent = players::read_profile(&profile)?;
+        let pack = profile.join("modpacks/local.demo");
+        fs::create_dir_all(&pack)?;
+        home::write_json(&pack.join("profile.json"), &json!({"v":1}))?;
+        home::write_json(&pack.join("modpack.json"), &json!({"v":1,"version":"old"}))?;
+        crate::modpacks::select(home, &profile, "local.demo")?;
+        let folder = home.join("versions/v3.2.0");
+        crate::game::fake_listed_version(&folder, "v3.2.0")?;
+        let selected = versions::selected(home, Some(&folder))?;
+        let exe = folder.join(super::super::process::executable());
+        fs::write(
+            &exe,
+            r#"#!/bin/sh
+if test "$1" = info; then echo '{"v":1,"type":"info","protocol":2,"capabilities":{}}'; exit; fi
+test "$1" = fits && test "$4" = --modpack && test "$5" = local.demo || exit 2
+cat answer
+"#,
+        )?;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755))?;
+        let p = Prepared {
+            ctx: Context::load(home)?,
+            game: home.join("synthetic"),
+            exe,
+            tag: selected.tag.clone(),
+            intent: BuildIntent::Pack(pack.clone()),
+        };
+        let options = Options {
+            dlss: false,
+            fsr: false,
+            xess: false,
+            language: "en-US".into(),
+            shaders: false,
+            nvidia_cache: None,
+            streamline: false,
+        };
+        assert_eq!(p.intent.scope(&p.ctx)?, pack);
+        for answer in [Value::Null, json!(false), json!(true)] {
+            fs::write(
+                folder.join("answer"),
+                json!({"ok":true,"result":{"versions":[{"fits":answer,"reason":"test"}]}})
+                    .to_string(),
+            )?;
+            assert_eq!(
+                super::super::packs::require_builder_fit(home, &pack, &p.exe).is_ok(),
+                answer == true
+            );
+            let result = remember_build_options(&p, &options, &selected);
+            assert_eq!(result.is_ok(), answer == true, "{result:?}");
+            assert_eq!(players::read_profile(&profile)?, parent);
+            assert_eq!(
+                crate::modpacks::record(&pack)?["version"],
+                if answer == true { "v3.2.0" } else { "old" }
+            );
+        }
+        crate::modpacks::select(home, &profile, "")?;
+        assert!(remember_build_options(&p, &options, &selected).is_err());
         Ok(())
     }
 

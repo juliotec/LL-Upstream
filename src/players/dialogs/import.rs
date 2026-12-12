@@ -1,9 +1,7 @@
 use super::{Dialogs, Pending};
 use crate::{
     ImportSource, Players, home,
-    players::{
-        archive, background, caption, current_dir, disk, imports, labels, model, saves, slot_number,
-    },
+    players::{archive, background, caption, disk, imports, labels, model, saves, slot_number},
 };
 use anyhow::{Context, Result, ensure};
 use slint::ComponentHandle;
@@ -113,7 +111,7 @@ impl Dialogs<'_> {
 
     fn review_slot(&self, source: PathBuf) -> Result<()> {
         saves::pending(&source)?;
-        let profile = current_dir(self.home)?;
+        let profile = crate::modpacks::saves(self.ui, self.home)?;
         let dst = saves::slots_dir(&profile)?;
         let name = if disk::is_file(&source) {
             saves::validate_file(&source)?;
@@ -147,7 +145,7 @@ impl Dialogs<'_> {
 
     pub(super) fn export_archive(&self, id: &str) -> Result<()> {
         ensure!(saves::slot_name(id), "Choose a save slot.");
-        let root = saves::slots_dir(&current_dir(self.home)?)?;
+        let root = saves::slots_dir(&crate::modpacks::saves(self.ui, self.home)?)?;
         let slot = root.join(id);
         saves::validate_slot(&slot)?;
         let Some(file) = rfd::FileDialog::new()

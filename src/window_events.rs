@@ -56,6 +56,12 @@ pub fn bind(ui: &MainWindow, home: PathBuf) {
             return EventResult::Propagate;
         };
         let page = ui.get_page();
+        if page != Page::ChoosePlayer && crate::modpacks::is_content(path) {
+            if let Err(e) = crate::modpacks::open(&ui, &home, path) {
+                ui.set_notice(format!("{e:#}").into());
+            }
+            return EventResult::PreventDefault;
+        }
         if !accepts_drop(&ui, page) {
             return EventResult::Propagate;
         }

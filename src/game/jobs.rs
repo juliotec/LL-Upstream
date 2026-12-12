@@ -30,9 +30,12 @@ impl Prepared {
             .or_else(|| self.exe.parent())
     }
 
-    fn is_selected(&self, home_dir: &Path) -> bool {
-        crate::players::current_dir(home_dir).is_ok_and(|profile| profile == self.ctx.profile)
-            && super::versions::selected(home_dir, None).is_ok_and(|version| {
+    pub(super) fn is_selected(&self, home_dir: &Path) -> bool {
+        let Ok(scope) = self.intent.scope(&self.ctx) else {
+            return false;
+        };
+        crate::modpacks::playing(home_dir).is_ok_and(|playing| playing == scope)
+            && super::versions::for_profile(home_dir, scope).is_ok_and(|version| {
                 version.tag == self.tag && self.installed_folder() == Some(version.folder.as_path())
             })
     }
@@ -315,7 +318,7 @@ fn finish(ui: &MainWindow, state: &SharedWork, home_dir: &Path, result: Result<P
             let mut work = state.guard();
             work.finished_build = work.prepared.as_ref().and_then(|p| {
                 Some((
-                    p.ctx.profile.clone(),
+                    p.intent.scope(&p.ctx).ok()?.to_owned(),
                     p.installed_folder()?.to_owned(),
                     duration,
                 ))
@@ -335,7 +338,7 @@ fn finish(ui: &MainWindow, state: &SharedWork, home_dir: &Path, result: Result<P
             g.set_step(crate::GameStep::Ready);
             g.set_status("".into());
             g.set_status_error(false);
-            refresh(ui, home_dir);
+            super::refresh_library(ui, home_dir);
             if play && ui.get_page() == crate::Page::Build && !g.get_playing() {
                 g.invoke_play_completed_build();
             }
@@ -498,6 +501,64 @@ mod tests {
         built();
         built();
         assert_eq!(calls.get(), 1);
+
+        // The ordinary profile, playing pack and inspected version are
+        // distinct. Only the pack's completed build can start it.
+        use crate::game::{
+            versions,
+            wizard::{self, BuildIntent, Install},
+        };
+        let pack_tag = "nightly-16-abcdef13";
+        let inspected_tag = "nightly-17-abcdef14";
+        let pack_folder = home.join("versions").join(pack_tag);
+        let inspected_folder = home.join("versions").join(inspected_tag);
+        crate::game::fake_listed_version(&pack_folder, pack_tag)?;
+        crate::game::fake_listed_version(&inspected_folder, inspected_tag)?;
+        let pack = profile.join("modpacks/local.demo");
+        fs::create_dir_all(&pack)?;
+        crate::home::write_json(&pack.join("profile.json"), &serde_json::json!({"v":1}))?;
+        crate::home::write_json(
+            &pack.join("modpack.json"),
+            &serde_json::json!({"v":1,"version":pack_tag}),
+        )?;
+        crate::modpacks::select(home, &profile, "local.demo")?;
+        let inspected = versions::selected(home, Some(&inspected_folder))?;
+        ui.global::<Game>()
+            .set_inspected_version(inspected.id.clone().into());
+        requested(&profile, tag);
+        built();
+        assert_eq!(calls.get(), 1);
+        let requested_pack = || {
+            requested(&profile, pack_tag);
+            let mut work = state.guard();
+            let p = work.prepared.as_mut().unwrap();
+            p.intent = BuildIntent::Pack(pack.clone());
+            p.exe = pack_folder.join(super::super::process::executable());
+        };
+        requested_pack();
+        built();
+        built();
+        assert_eq!(calls.get(), 2);
+        requested_pack();
+        crate::modpacks::select(home, &profile, "")?;
+        built();
+        assert_eq!(calls.get(), 2);
+
+        crate::modpacks::select(home, &profile, "local.demo")?;
+        for target in [Some((inspected, "nightly-18-abcdef15".into())), None] {
+            let result = wizard::open(
+                &ui,
+                home,
+                &state,
+                Install::Update {
+                    play_after: true,
+                    target,
+                },
+            );
+            assert!(result.unwrap_err().to_string().contains("Mod pack"));
+            assert_eq!(versions::for_profile(home, &profile)?.tag, tag);
+            assert_eq!(versions::for_profile(home, &pack)?.tag, pack_tag);
+        }
         Ok(())
     }
 

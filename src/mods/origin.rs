@@ -52,6 +52,9 @@ struct Store {
 static WRITING: Mutex<()> = Mutex::new(());
 
 fn profile_key(profile: &Path) -> Option<String> {
+    if let Some((owner, name)) = crate::modpacks::split(profile) {
+        return Some(format!("{}/modpacks/{name}", owner.file_name()?.to_str()?));
+    }
     profile.file_name()?.to_str().map(str::to_owned)
 }
 

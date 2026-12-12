@@ -105,6 +105,9 @@ portable there.
 | `profiles/<id>/saves/save-work/` | Game save transactions |
 | `profiles/<id>/saves/progress-backups/` | A save as it was before each line the Progress page marked done (the game's builder writes them, one file each, none removed) |
 | `profiles/<id>/mods/`, `mods.json`, `trust.json` | Profile mods, switches and content approvals |
+| `profiles/<id>/modpacks/<folder>/` | One [mod pack](mod-packs.md), including its `modpack.json`, mod list in `profile.json`, `trust.json`, `mods/`, `settings/`, `saves/` and `modstore/` |
+| `profiles/<id>/modpacks/<folder>/saves/modstore/active-profile.txt` | The game's last save profile for this pack. Empty means the default account. Other names select `save/.profiles/<name>/save/` under this pack's saves. |
+| `profiles/<id>/modpacks/<folder>/release/` | Original files and presets of a downloaded pack, used for reset and update |
 | `profiles/<id>/settings/settings.toml`, `profiles/<id>/settings.ini` | Game options: `settings/settings.toml` for a game whose build lists the `settings_folder` feature (the builder copies `settings.ini` into `settings/` once, before its first start), `settings.ini` for older games |
 | `recovered-settings/` | Build-local options preserved when removing a version if there are several settings files, no single profile claims them, or the owning profile already has different options. Recovery recognizes `config/settings.ini`, legacy `longshot_options.ini`, and `settings.ini` at the root of a known build |
 | `mods/` | Shared mod files |

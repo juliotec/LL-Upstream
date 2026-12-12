@@ -1,4 +1,4 @@
-mod modules;
+pub(super) mod modules;
 mod options;
 use crate::{home, players};
 use anyhow::{Context, Result, bail, ensure};
@@ -30,6 +30,12 @@ pub(super) struct Version {
 }
 
 impl Version {
+    // A builder can record a tag instead of the launcher's installation ID.
+    // On destructive paths protect every possible owner of an ambiguous tag.
+    pub(super) fn matches_hold(&self, key: &str) -> bool {
+        self.id == key || self.tag == key || self.previous_tags.iter().any(|old| old == key)
+    }
+
     fn is_listed(&self) -> bool {
         self.described
     }
@@ -235,20 +241,22 @@ pub(crate) fn storage_versions(home: &Path) -> Result<Vec<StorageVersion>> {
     Ok(rows)
 }
 
+pub(super) fn named<'a>(versions: &'a [Version], key: &str) -> Option<&'a Version> {
+    versions
+        .iter()
+        .find(|v| v.id == key)
+        .or_else(|| versions.iter().find(|v| v.tag == key))
+        .or_else(|| {
+            versions
+                .iter()
+                .find(|v| v.previous_tags.iter().any(|tag| tag == key))
+        })
+}
+
 pub(super) fn current<'a>(versions: &'a [Version], profile: &Value) -> Option<&'a Version> {
     profile["version"]
         .as_str()
-        .and_then(|key| {
-            versions
-                .iter()
-                .find(|v| v.id == key)
-                .or_else(|| versions.iter().find(|v| v.tag == key))
-                .or_else(|| {
-                    versions
-                        .iter()
-                        .find(|v| v.previous_tags.iter().any(|tag| tag == key))
-                })
-        })
+        .and_then(|key| named(versions, key))
         .or_else(|| versions.first())
 }
 
@@ -282,10 +290,10 @@ fn by_folder(home_dir: &Path, folder: &Path) -> Result<Version> {
 }
 
 pub(super) fn for_profile(home_dir: &Path, profile: &Path) -> Result<Version> {
-    let prefs = home::read_json(&profile.join("profile.json"))?;
+    let prefs = crate::modpacks::record(profile)?;
     let versions = listed(home_dir)?;
     if let Some(id) = prefs["version"].as_str()
-        && !versions.iter().any(|v| v.id == id || v.tag == id)
+        && named(&versions, id).is_none()
     {
         // A version on a removed SD card is missing from the scan.
         require_deck_card(&super::install_root(home_dir, &home::settings(home_dir)?))?;
@@ -439,10 +447,15 @@ pub(super) fn start_for(
     mode: LaunchMode,
     cancel: &Cancel,
 ) -> Result<Session> {
-    let builder = Builder::for_profile(home_dir, profile)?;
+    let builder = Builder::for_scope(home_dir, profile)?;
     let version = by_folder(home_dir, folder)?;
+    let pack = crate::modpacks::split(profile);
+    let parent = Builder::for_profile(home_dir, pack.map_or(profile, |(dir, _)| dir))?;
     builder.prepare_mod_store()?;
-    prepare_profile(&builder)?;
+    prepare_profile(&parent)?;
+    let checked = pack
+        .map(|_| super::packs::require_fit(home_dir, profile, &version))
+        .transpose()?;
     let exe = version.folder.join(executable());
     // Refuses a builder of another protocol before Steam or the builder is asked anything.
     // Shortcuts have no window probe: resolve the current profile again, since enabling a code mod can change its build.
@@ -450,12 +463,16 @@ pub(super) fn start_for(
         super::info::describe(&builder, &version.folder, super::info::PLAY_TIMEOUT, cancel)?;
     // A busy or unwritable profile must not turn a successful spawn into another Play request.
     let remember_play = || {
+        if pack.is_some() {
+            return;
+        }
         if let Err(e) = remember_for(profile, &version, true) {
             eprintln!("Could not remember the last played version: {e}");
         }
     };
     // A play that must build or prepare shaders first shows its progress in the window, not behind Steam's tile.
-    if mode != LaunchMode::PinnedShortcut
+    if pack.is_none()
+        && mode != LaunchMode::PinnedShortcut
         && found.up_to_date
         && let Some(opener) = super::steam::route(&builder, &exe)
     {
@@ -473,7 +490,7 @@ pub(super) fn start_for(
     }
     super::sharing::before_play(&builder, &exe, &found.folder)?;
     let enabled =
-        modules::prepare_play_on(&builder, &version, found.can("streamline"), cfg!(windows))?;
+        modules::prepare_play_on(&parent, &version, found.can("streamline"), cfg!(windows))?;
     // (MFG Unlocker beside the game's program for a version that takes Streamline, else the launcher's copy taken away)
     let streamline = found.can("streamline")
         && version
@@ -500,6 +517,10 @@ pub(super) fn start_for(
         super::launch::LaunchOutput::attach(&mut cmd, &builder.home.join("logs"))
             .context("Could not open game launch output")?,
     );
+    // Builder discovery and module preparation may take time after fits.
+    if let Some(checked) = checked {
+        checked.validate(None)?;
+    }
     #[cfg(windows)]
     let (job, child) = if mode == LaunchMode::Window {
         // Explicit cancellation can stop the tree. Closing the launcher releases only its handle.
@@ -799,6 +820,7 @@ pub(super) fn delete_when_idle(
     version: &Version,
     own: OwnProfile,
 ) -> Result<Option<String>> {
+    crate::modpacks::check_holds(home_dir, |key| version.matches_hold(key))?;
     let folder = &version.folder;
     let owned = super::owned_folder(home_dir, folder);
     ensure!(
@@ -1515,6 +1537,23 @@ mod tests {
         assert_eq!(after["id"], before["id"]);
         assert_eq!(after["created"], before["created"]);
         assert_eq!(after["previousTags"], json!(["nightly-1-aaaaaaaa"]));
+        let profile = home.join("profiles/default");
+        let pack = profile.join("modpacks/local.demo");
+        fs::create_dir_all(&pack)?;
+        home::write_json(
+            &profile.join("profile.json"),
+            &json!({"v":1,"name":"Default"}),
+        )?;
+        let meta =
+            json!({"v":1,"name":"Demo","build":{"version":"nightly-1-aaaaaaaa","stamp":"default"}});
+        home::write_json(&pack.join("modpack.json"), &meta)?;
+        let message = crate::modpacks::check_holds(home, |key| version.matches_hold(key))
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("Demo"), "{message}");
+        fs::write(build.join("synthetic"), "0123456789")?;
+        let shares = super::super::packs::build_sizes(home, &[meta.clone(), meta])?;
+        assert_eq!(shares, [Some(5), Some(5)]);
         assert_eq!(
             current(&listed(home)?, &json!({"version":"nightly-1-aaaaaaaa"}))
                 .unwrap()

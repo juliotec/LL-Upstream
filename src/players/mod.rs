@@ -5,7 +5,43 @@ mod dialogs;
 mod disk;
 mod imports;
 mod language;
-pub(crate) use disk::{copy_tree, is_dir, is_file, require_dir};
+pub(crate) use archive::{export_pack as export_saves, has_pack_state};
+// Mod-specific working copies sit inside saves/save/.profiles/<name>.
+fn profile_work(dir: &Path) -> bool {
+    dir.ends_with("save-work")
+        && dir
+            .ancestors()
+            .nth(2)
+            .is_some_and(|p| p.ends_with(".profiles"))
+}
+
+/// Count all committed accounts, including a mod's isolated save profile.
+/// The builder counts each progress.sav below saves/save in exactly this way.
+pub(crate) fn count_slots(profile: &Path) -> Result<usize> {
+    let root = profile.join("saves");
+    if !root.try_exists()? {
+        return Ok(0);
+    }
+    disk::require_dir(&root)?;
+    let committed = root.join("save");
+    if !committed.try_exists()? {
+        return Ok(0);
+    }
+    let mut stack = vec![committed];
+    let mut total = 0;
+    while let Some(dir) = stack.pop() {
+        disk::require_dir(&dir)?;
+        if profile_work(&dir) {
+            continue;
+        }
+        if disk::is_file(&dir.join("progress.sav")) {
+            total += 1;
+        }
+        stack.extend(disk::dirs(&dir)?);
+    }
+    Ok(total)
+}
+pub(crate) use disk::{copy_tree, dirs, is_dir, is_file, require_dir};
 mod nfc;
 pub(crate) use nfc::{candidate as tag_candidate, folder as nfc_folder};
 pub(crate) use profiles::{adopt_version_profile, backup_root, read as read_profile};
@@ -15,7 +51,9 @@ mod reader;
 mod rows;
 mod running;
 mod saves;
+#[cfg(test)]
 pub(crate) use saves::UID as SAVE_UID;
+pub(crate) use saves::{account_dir, active_profile};
 mod settings_file;
 pub(crate) use settings_file::Form as SettingsForm;
 mod stable;
@@ -34,24 +72,16 @@ pub(crate) use stable::{
     user_folder as stable_user,
 };
 
-/// The progress.sav of slot `slot` ("slot_NN") of the active profile, if there is a profile.
-pub(crate) fn slot_file(home: &Path, slot: &str) -> Result<Option<PathBuf>> {
+/// The progress.sav of the named slot in this save scope.
+pub(crate) fn slot_file(dir: &Path, slot: &str) -> Result<PathBuf> {
     anyhow::ensure!(saves::slot_name(slot), "not a save slot: {slot}");
-    let Some(dir) = active_dir(home)? else {
-        return Ok(None);
-    };
-    Ok(Some(
-        saves::slots_dir(&dir)?.join(slot).join("progress.sav"),
-    ))
+    Ok(saves::slots_dir(dir)?.join(slot).join("progress.sav"))
 }
 
 /// The latest save of the active profile that the game reads (`slot_00` to `slot_99`: an import can bring others): the
 /// slot whose caption the game dated last, the file's date breaking ties. Its progress.sav. (A running game commits each of its saves there; its working copy in "save-work" is not read.)
-pub(crate) fn latest_progress(home: &Path) -> Result<Option<PathBuf>> {
-    let Some(dir) = active_dir(home)? else {
-        return Ok(None);
-    };
-    let root = saves::slots_dir(&dir)?;
+pub(crate) fn latest_progress(dir: &Path) -> Result<Option<PathBuf>> {
+    let root = saves::slots_dir(dir)?;
     if !root.is_dir() {
         return Ok(None);
     }
@@ -169,7 +199,32 @@ fn refresh_models(ui: &MainWindow, home: &Path, with_thumbnails: bool) -> Result
         players.set_initial(current.avatar.clone());
     }
     players.set_profiles(model(rows));
-    let data = profiles::read(&dir).unwrap_or(Value::Null);
+    // Game exit asks for thumbnails on Home. Only Saves uses the editor.
+    if let Err(e) = refresh_slots(ui, home, with_thumbnails) {
+        players.set_slots(Default::default());
+        players.set_slot_index(-1);
+        // Only a pack selection error may defer loading the slots until the
+        // player can change the selection. Keep reporting ordinary store errors.
+        if ui.get_page() == crate::Page::Saves
+            || crate::modpacks::playing(home).is_ok_and(|p| p == dir)
+        {
+            return Err(e);
+        }
+        ui.set_notice(format!("{e:#}").into());
+    }
+    Ok(())
+}
+
+fn refresh_slots(ui: &MainWindow, home: &Path, with_thumbnails: bool) -> Result<()> {
+    let players = ui.global::<Players>();
+    let locale = ui.global::<crate::Locale>().get_language();
+    let dir = crate::modpacks::saves(ui, home)?;
+    let data = if crate::modpacks::split(&dir).is_some() {
+        crate::modpacks::record(&dir)?
+    } else {
+        profiles::read(&dir).unwrap_or(Value::Null)
+    };
+    let active = saves::active_profile(&dir)?;
     let prefer = selected_slot(&data["start_slot"]);
     let slots_dir = saves::slots_dir(&dir)?;
     let mut slots = vec![];
@@ -190,14 +245,21 @@ fn refresh_models(ui: &MainWindow, home: &Path, with_thumbnails: bool) -> Result
                 id: id.clone().into(),
                 starts: prefer.as_deref() == Some(id.as_str()),
                 number: slot_number(&id).to_string().into(),
-                name: profiles::save_name(&data, &id)
+                name: profiles::save_name(&data, &saves::slot_key(&active, &id))
                     .map(str::to_owned)
                     .or_else(|| (!caption.location.is_empty()).then(|| caption.location.clone()))
                     .unwrap_or_else(|| crate::i18n::lookup(&locale, "Saved game"))
                     .into(),
-                slot_label: crate::i18n::lookup(&locale, "Slot {0}")
-                    .replace("{0}", &slot_number(&id).to_string())
-                    .into(),
+                slot_label: {
+                    let label = crate::i18n::lookup(&locale, "Slot {0}")
+                        .replace("{0}", &slot_number(&id).to_string());
+                    if active.is_empty() {
+                        label
+                    } else {
+                        format!("{label} · {} · {active}", crate::i18n::now("Last run"))
+                    }
+                }
+                .into(),
                 location: caption.location.into(),
                 scene: caption.scene.into(),
                 health: caption
@@ -284,7 +346,7 @@ fn load_small_picture(dir: &Path, slot: &mut SlotRow) -> bool {
 }
 
 fn load_slot_pictures(ui: &MainWindow, home: &Path) -> Result<()> {
-    let dir = saves::slots_dir(&current_dir(home)?)?;
+    let dir = saves::slots_dir(&crate::modpacks::saves(ui, home)?)?;
     let slots = ui.global::<Players>().get_slots();
     for (index, mut slot) in slots.iter().enumerate() {
         if load_small_picture(&dir, &mut slot) {
@@ -379,13 +441,14 @@ fn background(
 }
 fn start_slot(ui: &MainWindow, home: &Path, name: &str) -> Result<()> {
     ensure!(saves::slot_name(name), "Choose a save slot.");
-    let dir = current_dir(home)?;
+    let dir = crate::modpacks::saves(ui, home)?;
     ensure!(
         disk::is_file(&saves::slots_dir(&dir)?.join(name).join("progress.sav")),
         "This save is gone."
     );
-    patch_profile(&dir, |o| {
+    crate::modpacks::edit_record(&dir, |o| {
         o.insert("start_slot".into(), json!(name));
+        Ok(())
     })?;
     // (the list is read again: the selected save is its first row)
     refresh(ui, home)
@@ -591,7 +654,7 @@ pub fn bind(ui: &MainWindow, home: PathBuf) -> Result<bool> {
             return false;
         };
         let result = (|| {
-            let profile = current_dir(&root)?;
+            let profile = crate::modpacks::saves(&ui, &root)?;
             ensure!(
                 saves::slot_name(id.as_str())
                     && disk::is_file(

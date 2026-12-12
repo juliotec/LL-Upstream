@@ -804,9 +804,12 @@ fn fake_game() -> tempfile::TempDir {
 if test "$1" = info; then
   echo '{"v":1,"type":"info","protocol":2,"capabilities":{}}'; exit 0
 fi
-test "$1" = mod && test "$2" = --profile && test "$4" = --output && test "$5" = json || exit 2
+test "$1" = mod && test "$2" = --profile || exit 2
 profile=$3
-shift 5
+shift 3
+if test "$1" = --modpack; then profile="$profile/modpacks/$2"; shift 2; fi
+test "$1" = --output && test "$2" = json || exit 2
+shift 2
 printf '%s\n' "$@" > "$profile/asked"
 if test -f "$profile/no-tools"; then
   echo '{"v":1,"type":"error","code":"mod_tooling_missing","text":"mod tooling not built in to this builder"}'; exit 125
@@ -840,7 +843,7 @@ fn the_page_reads_and_marks_through_the_game_and_an_older_game_says_so() {
     let home = tmp.path();
     let profile = home.join("profiles/default");
     let asked = || std::fs::read_to_string(profile.join("asked")).unwrap();
-    let r = read(home, 3, "fr").unwrap();
+    let r = read(home, &profile, 3, "fr").unwrap();
     assert_eq!(asked(), "save-progress\n3\nfr\n");
     assert_eq!(
         (r.lines[0].id.as_str(), r.lines[0].name.as_str()),
@@ -849,9 +852,12 @@ fn the_page_reads_and_marks_through_the_game_and_an_older_game_says_so() {
     assert_eq!(r.kind_name(&r.lines[0]), "Histoire");
     // a game from before its kinds and rewards: too old, no list of the launcher's own
     std::fs::write(profile.join("no-lists"), "").unwrap();
-    assert_eq!(read(home, 3, "fr").unwrap_err().to_string(), OLD_GAME);
+    assert_eq!(
+        read(home, &profile, 3, "fr").unwrap_err().to_string(),
+        OLD_GAME
+    );
     std::fs::remove_file(profile.join("no-lists")).unwrap();
-    let backup = mark(home, 2, "story.kokiri_forest.intro", &r.revision)
+    let backup = mark(home, &profile, 2, "story.kokiri_forest.intro", &r.revision)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -864,24 +870,51 @@ fn the_page_reads_and_marks_through_the_game_and_an_older_game_says_so() {
         Path::new("/p/saves/progress-backups/1-slot_02-progress.sav")
     );
     std::fs::write(profile.join("playing"), "").unwrap();
-    let e = mark(home, 2, "story.kokiri_forest.intro", &r.revision).unwrap_err();
+    let e = mark(home, &profile, 2, "story.kokiri_forest.intro", &r.revision).unwrap_err();
     assert_eq!(refusal(&e, "en"), "Close the game first.");
     // a game without the Progress ops, or without mod tools: said, no list of the launcher's own
     for file in ["old", "no-tools"] {
         std::fs::write(profile.join(file), "").unwrap();
         assert_eq!(
-            read(home, 3, "fr").unwrap_err().to_string(),
+            read(home, &profile, 3, "fr").unwrap_err().to_string(),
             OLD_GAME,
             "{file}"
         );
         assert_eq!(
-            mark(home, 2, "story.kokiri_forest.intro", &r.revision)
+            mark(home, &profile, 2, "story.kokiri_forest.intro", &r.revision)
                 .unwrap_err()
                 .to_string(),
             OLD_GAME
         );
         std::fs::remove_file(profile.join(file)).unwrap();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pack_read_and_mark_stay_with_the_scanned_pack() -> anyhow::Result<()> {
+    let tmp = fake_game();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    let pack = profile.join("modpacks/local.demo");
+    std::fs::create_dir_all(&pack)?;
+    crate::home::write_json(&pack.join("profile.json"), &serde_json::json!({"v":1}))?;
+    crate::home::write_json(&pack.join("modpack.json"), &serde_json::json!({"v":1}))?;
+    let report = read(home, &pack, 3, "fr")?;
+    assert_eq!(
+        std::fs::read_to_string(pack.join("asked"))?,
+        "save-progress\n3\nfr\n"
+    );
+    mark(
+        home,
+        &pack,
+        3,
+        "story.kokiri_forest.intro",
+        &report.revision,
+    )?;
+    assert!(std::fs::read_to_string(pack.join("asked"))?.starts_with("save-progress-mark\n3\n"));
+    assert!(!profile.join("asked").exists());
+    Ok(())
 }
 
 #[test]

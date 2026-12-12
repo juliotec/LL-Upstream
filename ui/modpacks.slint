@@ -1,0 +1,302 @@
+import { Ink, Typography, Pressable, PageTitle, Action, Kicker, Locale, Page } from "widgets.slint";
+import { Shell } from "shell-model.slint";
+import { ScrollView } from "scroll-view.slint";
+import { TextField } from "text-field.slint";
+import { CheckBox } from "check-box.slint";
+
+export struct PackRelease { tag: string, reason: string, installable: bool }
+export struct PackItem { id: string, detail: string, link: string }
+export struct PackChoice { id: string, label: string, checked: bool }
+export struct PackRow {
+    folder: string, name: string, id: string, version: string, source: string,
+    detail: string, summary: string, description: string, longshot: string, icon: image,
+    update: string, customised: bool, warning: string, saves: int, size: string,
+    mods: [PackItem], manual: string, pictures: [image],
+}
+
+export global Packs {
+    in property <[PackRow]> installed;
+    in property <[PackRow]> results;
+    in property <[PackRelease]> releases;
+    in property <int> generation;
+    in property <bool> preparing;
+    in property <string> playing;
+    in property <int> playing-index;
+    in property <string> editing;
+    in property <string> open-editor;
+    in property <bool> busy;
+    in property <bool> loading;
+    in property <string> message;
+    in property <bool> failed;
+    in property <bool> discover;
+    in property <string> mode;
+    in property <string> title;
+    in property <string> details;
+    in property <string> review;
+    in property <[PackChoice]> choices;
+    in property <string> icon-file;
+    in property <string> readme-file;
+    in property <string> prepare;
+    in property <int> request;
+    in property <int> picture-count;
+    in property <string> selected-folder;
+    in property <int> index;
+    in-out property <string> name;
+    in-out property <string> pack-id;
+    in-out property <string> version;
+    in-out property <string> range;
+    in-out property <string> summary;
+    in-out property <string> description;
+    in-out property <string> query;
+    in-out property <string> tag;
+    in-out property <bool> option;
+    in-out property <bool> backup;
+    in property <bool> offer-backup;
+    in property <bool> existing;
+    callback action(string, string);
+}
+
+export component PackHeader inherits Rectangle {
+    height: 46px;
+    background: Ink.selected;
+    HorizontalLayout {
+        padding-left: Ink.page-inset(root.width);
+        padding-right: Ink.page-inset(root.width);
+        spacing: 16px;
+        cross-axis-alignment: center;
+        Text {
+            text: Packs.editing == "" ? Locale.fill("Playing {0} · Its mods and saves are under Mod packs", Packs.playing, "") : Locale.fill("Editing {0}", Packs.editing, "");
+            horizontal-stretch: 1;
+            color: Ink.sand;
+            overflow: elide;
+        }
+        Action { quiet: true; label: Locale.t("← Mod packs"); clicked => { Shell.navigate(Page.mod-packs); } }
+    }
+}
+
+component Copy inherits Text {
+    wrap: word-wrap;
+    color: Ink.muted;
+    font-size: 16px;
+    vertical-stretch: 0;
+}
+
+component PackButton inherits Action {
+    in property <string> op;
+    in property <string> arg;
+    enabled: !Packs.busy && !Packs.preparing;
+    clicked => { Packs.action(root.op, root.arg); }
+}
+
+component PackField inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in-out property <string> value;
+    spacing: 10px;
+    cross-axis-alignment: center;
+    Copy { text: root.label; width: 112px; font-size: 15px; color: Ink.sand; }
+    TextField {
+        text <=> root.value;
+        accessible-label: root.label;
+        placeholder-text: root.hint;
+    }
+}
+
+component PackForm inherits VerticalLayout {
+    in property <PackRow> pack;
+    spacing: 12px;
+    Copy { text: Packs.title; font-size: 25px; font-weight: 800; color: Ink.text; }
+    if Packs.details != "": Copy { text: Packs.details; }
+    if Packs.mode == "new" || Packs.mode == "duplicate" || Packs.mode == "export": PackField { value <=> Packs.name; label: Locale.t("Pack name"); }
+    if Packs.mode == "new": VerticalLayout {
+        spacing: 12px;
+        PackButton { label: Packs.icon-file == "" ? Locale.t("Choose icon…") : Packs.icon-file; op: "icon"; constrain-width: true; }
+        CheckBox { checked <=> Packs.option; text: Locale.t("Copy profile mods and settings"); }
+    }
+    if Packs.mode == "duplicate": CheckBox { checked <=> Packs.option; text: Locale.t("Include saves"); }
+    if Packs.mode == "export": VerticalLayout {
+        spacing: 10px;
+        PackField { value <=> Packs.pack-id; label: Locale.t("Pack ID"); hint: "owner/name"; }
+        PackField { value <=> Packs.version; label: Locale.t("Pack version"); hint: "1.0.0"; }
+        PackField { value <=> Packs.range; label: Locale.t("Longshot version range"); hint: ">= 3.2.0"; }
+        PackField { value <=> Packs.summary; label: Locale.t("Summary"); }
+        PackField { value <=> Packs.description; label: Locale.t("Description"); }
+        PackButton { label: Packs.readme-file == "" ? Locale.t("Long description…") + " (Markdown)" : Packs.readme-file; op: "readme"; constrain-width: true; }
+        PackButton { label: Packs.icon-file == "" ? Locale.t("Choose icon…") : Packs.icon-file; op: "icon"; constrain-width: true; }
+        PackButton { label: Locale.t("Screenshots") + " · " + Packs.picture-count + "/8"; op: "pictures"; }
+        if Packs.readme-file != "" || Packs.icon-file != "" || Packs.picture-count != 0: PackButton {
+            label: Locale.t("Clear selected files"); op: "clear-media";
+        }
+        CheckBox { checked <=> Packs.option; text: Locale.t("Include mod settings as presets"); }
+        if root.pack.manual != "": Copy { text: Locale.t("Cannot publish on Longshot Mods. Bundled mods") + "\n" + root.pack.manual; color: Ink.gold; }
+        for item in root.pack.mods: Copy { text: item.id + " · " + item.detail; }
+    }
+    if Packs.review != "": Copy { text: Packs.review; color: Ink.text; }
+    for choice[i] in Packs.choices: CheckBox {
+        text: choice.label;
+        checked: choice.checked;
+        toggled => { Packs.action("toggle", i); }
+    }
+    if Packs.offer-backup: CheckBox { checked <=> Packs.backup; text: Locale.t("Export saves first"); }
+    HorizontalLayout {
+        spacing: 10px;
+        PackButton { label: Locale.t("Cancel"); op: "cancel"; }
+        PackButton {
+            op: "confirm";
+            primary: Packs.mode != "remove";
+            danger: Packs.mode == "remove";
+            label: Packs.mode == "remove" ? Locale.t("Delete") : Packs.mode == "plan" ? Locale.t("Install")
+                : Packs.mode == "update" ? Locale.t("Update") : Packs.mode == "export" ? Locale.t("Export…")
+                : Packs.mode == "trust" ? Locale.t("Accept and prepare") : Packs.mode == "reset" ? Locale.t("Reset to pack") : Locale.t("Create");
+        }
+    }
+    if Packs.existing: PackButton {
+        label: Packs.mode == "update" ? Locale.t("Install another copy") : Locale.t("Review update");
+        op: "alternate";
+    }
+}
+
+component PackDetails inherits VerticalLayout {
+    in property <PackRow> pack;
+    spacing: 10px;
+    Copy { text: root.pack.name; font-size: 26px; font-family: Typography.display-family; font-weight: 850; color: Ink.text; }
+    Copy { text: root.pack.detail; }
+    if root.pack.warning != "": Copy { text: root.pack.warning; color: Ink.gold; }
+    if !Packs.discover: VerticalLayout {
+        spacing: 10px;
+        if root.pack.size != "": Copy { text: root.pack.size; }
+        PackButton { label: Locale.t("Play"); primary: true; op: "play"; arg: root.pack.folder; }
+        HorizontalLayout {
+            spacing: 10px;
+            PackButton { label: Locale.t("Mods"); op: "mods"; arg: root.pack.folder; }
+            PackButton { label: Locale.t("Saves") + " · " + root.pack.saves; op: "saves"; arg: root.pack.folder; }
+        }
+        if root.pack.update != "": PackButton { label: Locale.t("Update") + " · " + root.pack.update; op: "update"; }
+        if root.pack.customised && root.pack.id != "": PackButton { label: Locale.t("Reset to pack"); op: "reset"; }
+        PackButton { label: Locale.t("Prepare now"); op: "prepare"; arg: root.pack.folder; }
+        HorizontalLayout {
+            spacing: 10px;
+            PackButton { label: Locale.t("Export"); op: "export"; }
+            PackButton { label: Locale.t("Duplicate"); op: "duplicate"; }
+        }
+        PackButton { label: Locale.t("Open folder"); op: "folder"; arg: root.pack.folder; }
+        PackButton { label: Locale.t("Delete"); danger: true; op: "remove"; }
+    }
+    if Packs.discover: VerticalLayout {
+        spacing: 10px;
+        if root.pack.summary != "": Copy { text: root.pack.summary; }
+        if root.pack.description != "": Copy { text: root.pack.description; }
+        for pic in root.pack.pictures: Image { source: pic; height: 152px; image-fit: contain; }
+        PackButton { label: Locale.t("Review install"); primary: true; op: "plan"; arg: root.pack.id; }
+    }
+    Kicker { text: Locale.t("MODS"); }
+    for item in root.pack.mods: VerticalLayout {
+        PackButton { label: item.id; align-left: true; quiet: true; op: "link"; arg: item.link; enabled: item.link != "" && !Packs.busy && !Packs.preparing; }
+        Copy { text: item.detail; }
+    }
+}
+
+export component PackPage inherits Rectangle {
+    private property <[PackRow]> rows: Packs.discover ? Packs.results : Packs.installed;
+    private property <PackRow> pack: root.rows[Packs.index];
+    VerticalLayout {
+        padding-left: Ink.page-inset(root.width);
+        padding-right: Ink.page-inset(root.width);
+        padding-top: Ink.page-top(root.width);
+        padding-bottom: 18px;
+        spacing: 14px;
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 10px;
+            PageTitle { page-width: root.width; text: Locale.t("Mod packs"); horizontal-stretch: 1; }
+            PackButton { label: Locale.t("From file…"); op: "file"; }
+            PackButton { label: Locale.t("New mod pack"); primary: true; op: "new"; }
+        }
+        if Packs.message != "" || Packs.loading || Packs.busy || Packs.preparing: Copy {
+            color: Packs.failed ? Ink.gold : Ink.sand;
+            text: Packs.busy || Packs.preparing ? Locale.t("Working…") : Packs.loading ? Locale.t("Checking packs…") : Packs.message;
+        }
+        HorizontalLayout {
+            spacing: 22px;
+            VerticalLayout {
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    PackButton { label: Locale.t("Installed") + " · " + Packs.installed.length; selected: !Packs.discover; op: "list"; }
+                    PackButton { label: Locale.t("Add mod packs"); selected: Packs.discover; op: "search"; }
+                    Rectangle { horizontal-stretch: 1; }
+                    PackButton { label: Locale.t("Refresh"); op: "refresh"; quiet: true; }
+                }
+                if Packs.discover: HorizontalLayout {
+                    spacing: 8px;
+                    TextField { text <=> Packs.query; placeholder-text: Locale.t("Search packs"); accepted => { Packs.action("search", ""); } }
+                    TextField { text <=> Packs.tag; width: 120px; placeholder-text: Locale.t("Tag"); accepted => { Packs.action("search", ""); } }
+                    PackButton { label: Locale.t("Search"); op: "search"; }
+                }
+                if root.rows.length == 0 && !Packs.loading: VerticalLayout {
+                    spacing: 8px;
+                    alignment: center;
+                    Copy { text: Packs.discover ? Locale.t("No matching packs") : Locale.t("No packs installed"); color: Ink.text; font-size: 25px; font-weight: 800; }
+                    Copy { text: Packs.discover ? Locale.t("Try another search or refresh your sources.") : Locale.t("Create a pack or open a .lsmodpack file. Each pack has its own mods, settings and saves."); }
+                }
+                if root.rows.length > 0: ScrollView {
+                    horizontal-scrollbar-policy: always-off;
+                    VerticalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for row[i] in root.rows: Rectangle {
+                            height: 84px;
+                            border-radius: 10px;
+                            background: Packs.index == i ? Ink.selected : key.hovered ? Ink.raised : Ink.page;
+                            border-color: Ink.mustard;
+                            border-width: key.has-focus && Ink.focus-visible ? 2px : 0px;
+                            accessible-role: button;
+                            accessible-label: row.name;
+                            accessible-action-default => { Packs.action("details",i); }
+                            HorizontalLayout {
+                                padding: 12px;
+                                spacing: 12px;
+                                cross-axis-alignment: center;
+                                Rectangle {
+                                    background: Ink.well;
+                                    border-radius: 8px;
+                                    width: 54px;
+                                    height: 54px;
+                                    if row.icon.width > 0: Image { source: row.icon; image-fit: contain; }
+                                    if row.icon.width == 0: Text { text: "◆"; color: Ink.gold; horizontal-alignment: center; font-size: 24px; }
+                                }
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    alignment: center;
+                                    Text { text: row.name; font-weight: 800; color: Ink.text; font-size: 20px; overflow: elide; }
+                                    Text { text: row.detail; color: Ink.sand; overflow: elide; font-size: 14px; }
+                                }
+                                if row.warning != "" || row.update != "": Text { text: row.warning != "" ? "!" : "↑"; color: Ink.gold; font-size: 21px; }
+                            }
+                            key := Pressable { enabled: !Packs.busy && !Packs.preparing; activate => { Packs.action("details",i); } }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                background: Ink.raised;
+                border-radius: 14px;
+                width: max(340px, Ink.detail-width(root.width));
+                ScrollView {
+                    x: 18px;
+                    y: 16px;
+                    width: parent.width - 26px;
+                    height: parent.height - 32px;
+                    fade-color: Ink.raised;
+                    horizontal-scrollbar-policy: always-off;
+                    VerticalLayout {
+                        alignment: start;
+                        if Packs.mode != "": PackForm { pack: root.pack; }
+                        if Packs.mode == "" && Packs.index >= 0 && Packs.index < root.rows.length: PackDetails { pack: root.pack; }
+                        if Packs.mode == "" && root.rows.length == 0: Copy { text: Locale.t("Select a pack to see its contents and permissions."); }
+                    }
+                }
+            }
+        }
+    }
+}

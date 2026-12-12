@@ -32,7 +32,9 @@ pub fn refresh(ui: &MainWindow, home_dir: &Path, profile: &Path, version: &Versi
             && p.profile == profile
             && p.started.elapsed() < RECENT_PROBE
         {
-            g.set_playable(p.built.unwrap_or(likely_built));
+            g.set_playable(
+                crate::modpacks::split(profile).is_some() || p.built.unwrap_or(likely_built),
+            );
             return false;
         }
         *last = Some(Probe {
@@ -47,14 +49,14 @@ pub fn refresh(ui: &MainWindow, home_dir: &Path, profile: &Path, version: &Versi
     if !should_probe {
         return;
     }
-    g.set_playable(likely_built);
+    g.set_playable(crate::modpacks::split(profile).is_some() || likely_built);
     let weak = ui.as_weak();
     let dir = home_dir.to_owned();
     let version = version.clone();
     let profile = profile.to_owned();
     thread::spawn(move || {
-        let result = Context::for_profile(&dir, &profile)
-            .and_then(|context| probe(&context, &version.folder));
+        let result =
+            Context::for_scope(&dir, &profile).and_then(|context| probe(&context, &version.folder));
         let Ok((present, output)) = result else {
             return;
         };
@@ -68,7 +70,7 @@ pub fn refresh(ui: &MainWindow, home_dir: &Path, profile: &Path, version: &Versi
                     p.game_folder = output.is_dir().then_some(output);
                     let g = ui.global::<Game>();
                     if g.get_current_tag() == version.tag {
-                        g.set_playable(present);
+                        g.set_playable(crate::modpacks::split(&profile).is_some() || present);
                     }
                 }
             });

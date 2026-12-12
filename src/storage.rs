@@ -596,13 +596,13 @@ fn dirs(parent: &Path) -> io::Result<Vec<PathBuf>> {
 pub(crate) use crate::fsx::{is_link, linked_location};
 
 #[cfg(unix)]
-fn file_identity(_: &Path, metadata: &fs::Metadata) -> Option<(u64, u64, u64)> {
+pub(crate) fn file_identity(_: &Path, metadata: &fs::Metadata) -> Option<(u64, u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     Some((metadata.dev(), metadata.ino(), metadata.nlink()))
 }
 
 #[cfg(windows)]
-fn file_identity(path: &Path, _: &fs::Metadata) -> Option<(u64, u64, u64)> {
+pub(crate) fn file_identity(path: &Path, _: &fs::Metadata) -> Option<(u64, u64, u64)> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
     // Only the attributes: opening each file for its data would have the antivirus scan it.
@@ -615,7 +615,7 @@ fn file_identity(path: &Path, _: &fs::Metadata) -> Option<(u64, u64, u64)> {
 
 /// (volume, file index, link count) of an open file
 #[cfg(windows)]
-fn handle_identity(file: &fs::File) -> Option<(u64, u64, u64)> {
+pub(crate) fn handle_identity(file: &fs::File) -> Option<(u64, u64, u64)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,

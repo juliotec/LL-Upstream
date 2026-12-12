@@ -3,10 +3,12 @@
 //! `permissions`, `source list`, `search`, `tags`...), each `--output json`'s format 1 document.
 use crate::UiMutexExt as _;
 mod actions;
+pub(crate) use actions::LONGSHOT_MODS;
 mod builder;
 pub(crate) mod local;
 mod old_format;
 mod online;
+pub(crate) use online::preview::decode as decode_picture;
 mod origin;
 mod pick;
 mod reorder;
@@ -583,7 +585,7 @@ pub fn bind(ui: &MainWindow, root: &Path) {
         // (the header's buttons stay usable while a switch flips: the folder opens at once, Add mods waits for the
         // job and then turns the page)
         if action == "folder" {
-            if let Ok(dir) = crate::players::current_dir(&root).map(|p| p.join("mods")) {
+            if let Ok(dir) = crate::modpacks::editing(&root).map(|p| p.join("mods")) {
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = open::that_detached(dir);
             }
@@ -666,7 +668,7 @@ static JOBS: AtomicU64 = AtomicU64::new(0);
 /// leaves anything but the plain list alone.
 fn read_in_background(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>, action: &str) {
     let lang = ui.global::<Locale>().get_language().to_string();
-    let profile = crate::players::current_dir(root).ok();
+    let profile = crate::modpacks::editing(root).ok();
     let discover = action == "discover";
     let mut read = {
         let mut state = screen.guard();
@@ -729,7 +731,7 @@ fn read_in_background(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>,
             if !discover {
                 crate::game::languages::refresh(&ui, &root, false);
             }
-            let current = crate::players::current_dir(&root).ok();
+            let current = crate::modpacks::editing(&root).ok();
             if read
                 .identity
                 .as_ref()

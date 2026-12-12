@@ -115,8 +115,8 @@ pub(crate) const NOT_UNDERSTOOD: &str =
     crate::i18n::key("The game's answer about this save was not understood.");
 
 /// The builder's answer to `words`, with a version too old for them told as [`OLD_GAME`].
-fn ask(home: &Path, words: &[&str]) -> Result<serde_json::Value> {
-    let command = crate::game::mod_command(home)?;
+fn ask(home: &Path, profile: &Path, words: &[&str]) -> Result<serde_json::Value> {
+    let command = crate::game::mod_command_in(home, profile)?;
     crate::mods::query(command, words)
         .map(|(result, _)| result)
         .map_err(|e| match crate::mods::refusal(&e) {
@@ -127,8 +127,12 @@ fn ask(home: &Path, words: &[&str]) -> Result<serde_json::Value> {
 }
 
 /// Slot `slot` (0 to 99) of the active profile, its texts in `language`.
-pub(crate) fn read(home: &Path, slot: u8, language: &str) -> Result<Report> {
-    let result = ask(home, &["save-progress", &slot.to_string(), language])?;
+pub(crate) fn read(home: &Path, profile: &Path, slot: u8, language: &str) -> Result<Report> {
+    let result = ask(
+        home,
+        profile,
+        &["save-progress", &slot.to_string(), language],
+    )?;
     report(result)
 }
 
@@ -150,9 +154,16 @@ fn report(result: serde_json::Value) -> Result<Report> {
 /// Line `id` marked done in slot `slot`, as the game would, if its save is still the one read (`revision`, the
 /// read's): the save copied to the profile's `saves/progress-backups/` first. Returns that copy, `None` when the
 /// builder marked it without naming one (the save changed all the same: never told as a mark refused).
-pub(crate) fn mark(home: &Path, slot: u8, id: &str, revision: &str) -> Result<Option<PathBuf>> {
+pub(crate) fn mark(
+    home: &Path,
+    profile: &Path,
+    slot: u8,
+    id: &str,
+    revision: &str,
+) -> Result<Option<PathBuf>> {
     let result = ask(
         home,
+        profile,
         &["save-progress-mark", &slot.to_string(), id, revision],
     )?;
     Ok(marked(&result))

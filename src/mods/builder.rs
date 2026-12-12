@@ -110,12 +110,9 @@ pub(super) fn run(
 ) -> Result<(Value, String)> {
     let command = game::mod_command(home)?;
     if let Some((profile, program)) = expected {
-        let mut common = command.get_args();
-        let active = common
-            .find(|v| *v == "--profile")
-            .and_then(|_| common.next());
+        let active = crate::modpacks::editing(home)?;
         ensure!(
-            command.get_program() == program.as_os_str() && active == Some(profile.as_os_str()),
+            command.get_program() == program.as_os_str() && &active == profile,
             "The active game or profile changed. Reopen Mods before continuing."
         );
     }

@@ -44,6 +44,15 @@ impl Context {
         Self::for_profile(root, &players::current_dir(root)?)
     }
 
+    pub fn for_scope(root: &Path, dir: &Path) -> Result<Self> {
+        let Some((parent, name)) = crate::modpacks::split(dir) else {
+            return Self::for_profile(root, dir);
+        };
+        let mut ctx = Self::for_profile(root, parent)?;
+        ctx.profile = crate::modpacks::folder(&ctx.profile, name)?;
+        Ok(ctx)
+    }
+
     pub fn for_profile(root: &Path, profile: &Path) -> Result<Self> {
         let settings = home::settings(root)?;
         let profiles = home::data_folder(root, &settings).join("profiles");
@@ -157,6 +166,7 @@ impl Context {
                         | "LONGSHOT_TOOLS"
                         | "LONGSHOT_SYSROOT"
                         | "LONGSHOT_PROFILE"
+                        | "LONGSHOT_MODPACK"
                         | "LONGSHOT_STARTED_BY"
                         | "LONGSHOT_PORTABLE_DATA"
                 )

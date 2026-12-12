@@ -243,6 +243,8 @@ pub(super) fn startup(current: &Path, args: &[OsString]) -> Result<bool> {
             let mut prior = vec![places.previous.as_path()];
             prior.extend(moved_from.as_deref());
             places.menu.register_install(destination, &prior)?;
+        } else if let Err(error) = places.menu.upgrade_handlers(destination) {
+            eprintln!("Could not upgrade mod and pack handlers: {error:#}");
         }
         if !fs::read_to_string(&receipt).is_ok_and(|version| version.trim() == own_tag()) {
             crate::desktop::write(&receipt, format!("{}\n", own_tag()).as_bytes(), false)?;
@@ -252,6 +254,9 @@ pub(super) fn startup(current: &Path, args: &[OsString]) -> Result<bool> {
     // The .NET updater can replace an AppImage at any filename. That is an
     // existing installation even when it has never been added to the menu.
     if !explicit && (updated_appimage(current) || places.registered(current)) {
+        if let Err(error) = places.menu.upgrade_handlers(current) {
+            eprintln!("Could not upgrade mod and pack handlers: {error:#}");
+        }
         return Ok(false);
     }
     let previous = places.registered(&places.previous);

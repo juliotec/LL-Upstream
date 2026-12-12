@@ -1,5 +1,5 @@
 //! Basic profile folder mods for builders which do not ship the mod CLI.
-use crate::{home, players};
+use crate::{home, i18n::now as tr, players};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -239,7 +239,12 @@ impl Approval {
     pub(super) fn description(&self) -> String {
         let Self { name, id, hash, .. } = self;
         format!(
-            "{name} ({id})\n\nThis mod changes executable game code. Approve its ExeFS patches only if you trust the author. Changing the code requires approval again.\n\nRequired permission\nexefs\n\nCode SHA-256\n{hash}"
+            "{name} ({id})\n\n{}\n\n{}\nexefs\n\n{}\n{hash}",
+            tr(
+                "This mod changes executable game code. Approve its ExeFS patches only if you trust the author. Changing the code requires approval again."
+            ),
+            tr("Required permissions"),
+            tr("Code SHA-256"),
         )
     }
 

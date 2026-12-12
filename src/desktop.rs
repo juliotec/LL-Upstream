@@ -134,6 +134,102 @@ impl Menu {
         self.install(program)
     }
 
+    /// An in-place AppImage update leaves the previous launcher's menu
+    /// entry in place. Upgrade only an existing entry owned by this copy.
+    #[cfg(not(windows))]
+    pub(crate) fn upgrade_handlers(&self, program: &Path) -> Result<()> {
+        let Some(text) = read_bounded(&self.entry, false) else {
+            return Ok(());
+        };
+        if !owned_entry_target_text(&text).is_some_and(|path| same_program(&path, program)) {
+            return Ok(());
+        }
+        if !text.contains("MimeType=x-scheme-handler/longshot;application/x-lsmodpack;")
+            || !parse_entry(&text)
+                .exec
+                .is_some_and(|exec| exec.ends_with(" %u"))
+        {
+            self.register_install(program, &[])?;
+        } else if !self.handlers_registered() {
+            // An interruption after writing the entry can leave the XML
+            // or either database unfinished. Retry only that part.
+            self.pack_mime(true)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn handlers_registered(&self) -> bool {
+        let Some(apps) = self.entry.parent() else {
+            return false;
+        };
+        let Some(data) = apps.parent() else {
+            return false;
+        };
+        let mime = data.join("mime");
+        if !mime.join("packages/longshot-modpack.xml").is_file() {
+            return false;
+        }
+        let read = |path: &Path| crate::fsx::read_text(path, false, 2 << 20);
+        let Some(globs) = read(&mime.join("globs2")) else {
+            return false;
+        };
+        let Some(cache) = read(&apps.join("mimeinfo.cache")) else {
+            return false;
+        };
+        globs.lines().any(|line| {
+            line.split_once(':')
+                .is_some_and(|(_, glob)| glob == "application/x-lsmodpack:*.lsmodpack")
+        }) && ["application/x-lsmodpack", "x-scheme-handler/longshot"]
+            .iter()
+            .all(|kind| {
+                cache.lines().any(|line| {
+                    line.split_once('=').is_some_and(|(key, handlers)| {
+                        key == *kind
+                            && handlers
+                                .split(';')
+                                .any(|app| app == "longshot-launcher.desktop")
+                    })
+                })
+            })
+    }
+
+    // Desktop entries advertise the handler. The MIME database associates
+    // .lsmodpack files with it for file managers on this account.
+    fn pack_mime(&self, install: bool) -> Result<()> {
+        let data = self
+            .entry
+            .parent()
+            .and_then(Path::parent)
+            .context("No applications directory")?;
+        let mime = data.join("mime");
+        let path = mime.join("packages/longshot-modpack.xml");
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-lsmodpack">
+    <comment>Longshot Mod Pack</comment>
+    <glob pattern="*.lsmodpack"/>
+  </mime-type>
+</mime-info>
+"#;
+        if install {
+            if !path.try_exists()? {
+                write(&path, xml, false)?;
+            }
+        } else if fs::read(&path).is_ok_and(|data| data == xml) {
+            crate::fsx::remove_file_if_present(&path)?;
+        } else {
+            return Ok(());
+        }
+        for (tool, path) in [
+            ("update-mime-database", mime),
+            ("update-desktop-database", data.join("applications")),
+        ] {
+            let _ = std::process::Command::new(tool).arg(path).output();
+        }
+        Ok(())
+    }
+
     pub(crate) fn install(&self, appimage: &Path) -> Result<()> {
         let entry = entry_text(appimage, &self.icon)?;
         ensure!(
@@ -145,7 +241,11 @@ impl Menu {
             include_bytes!("../assets/longshot-hero.png"),
             false,
         )?;
-        write(&self.entry, entry.as_bytes(), true)
+        write(&self.entry, entry.as_bytes(), true)?;
+        if let Err(error) = self.pack_mime(true) {
+            eprintln!("Could not register mod pack files: {error:#}");
+        }
+        Ok(())
     }
 
     pub(crate) fn belongs_to(&self, program: &Path) -> bool {
@@ -159,6 +259,9 @@ impl Menu {
             "This copy does not own the applications-menu entry."
         );
         crate::fsx::remove_file_if_present(&self.entry)?;
+        if let Err(error) = self.pack_mime(false) {
+            eprintln!("Could not unregister mod pack files: {error:#}");
+        }
         // The icon is shared: the desktop shortcut, another account's copy or an
         // entry created later may be showing it, and a 72 KB PNG is not worth
         // guessing about. Only the entry is this program's to remove.
@@ -215,7 +318,7 @@ fn entry_text(appimage: &Path, icon: &Path) -> Result<String> {
     let image = desktop_string(image);
     let icon = desktop_string(icon);
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Longshot Launcher\nComment=Install Longshot's builder, build the game from your own copy, and play\nExec={command}\nTryExec={image}\nIcon={icon}\nTerminal=false\nCategories=Game;\nStartupWMClass=longshot-launcher\n"
+        "[Desktop Entry]\nType=Application\nName=Longshot Launcher\nComment=Install Longshot's builder, build the game from your own copy, and play\nExec={command} %u\nMimeType=x-scheme-handler/longshot;application/x-lsmodpack;\nTryExec={image}\nIcon={icon}\nTerminal=false\nCategories=Game;\nStartupWMClass=longshot-launcher\n"
     ))
 }
 
@@ -847,6 +950,51 @@ fn quote_desktop(path: &Path) -> Result<String> {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
+    #[test]
+    fn update_adds_content_handlers_only_to_owned_menu_entries() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let menu = Menu::in_directory(tmp.path());
+        let app = tmp.path().join("Launcher.AppImage");
+        let other = tmp.path().join("Other.AppImage");
+        menu.upgrade_handlers(&app)?;
+        assert!(!menu.entry.exists());
+        let old = format!(
+            "[Desktop Entry]\nType=Application\nExec={}\n",
+            quote_desktop(&app)?
+        );
+        write(&menu.entry, old.as_bytes(), true)?;
+        menu.upgrade_handlers(&other)?;
+        assert_eq!(fs::read_to_string(&menu.entry)?, old);
+        menu.upgrade_handlers(&app)?;
+        let text = fs::read_to_string(&menu.entry)?;
+        assert!(text.contains(" %u\nMimeType=x-scheme-handler/longshot;application/x-lsmodpack;"));
+        let xml = tmp.path().join("mime/packages/longshot-modpack.xml");
+        assert!(xml.is_file());
+        // The entry alone cannot prove the earlier installation finished.
+        fs::remove_file(&xml)?;
+        menu.upgrade_handlers(&other)?;
+        assert!(!xml.exists());
+        menu.upgrade_handlers(&app)?;
+        assert!(xml.is_file());
+        assert_eq!(fs::read_to_string(&menu.entry)?, text);
+
+        // Synthetic caches make this independent of the desktop tools on CI.
+        let cache = tmp.path().join("applications/mimeinfo.cache");
+        let globs = tmp.path().join("mime/globs2");
+        fs::write(&globs, "50:application/x-lsmodpack:*.lsmodpack\n")?;
+        fs::write(&cache, "application/x-lsmodpack=other.desktop;\n")?;
+        assert!(!menu.handlers_registered());
+        fs::write(
+            &cache,
+            "[MIME Cache]\napplication/x-lsmodpack=other.desktop;longshot-launcher.desktop;\nx-scheme-handler/longshot=longshot-launcher.desktop;\n",
+        )?;
+        assert!(menu.handlers_registered());
+        fs::remove_file(globs)?;
+        assert!(!menu.handlers_registered());
+        Ok(())
+    }
+
     #[test]
     fn stable_launcher_entry_can_move_without_touching_the_game_shortcut() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -864,7 +1012,10 @@ mod tests {
             include_bytes!("../assets/longshot-hero.png")
         );
         assert_eq!(menu.installed_target().as_ref(), Some(&moved));
-        assert!(fs::read_to_string(&menu.entry)?.contains("100%%.AppImage"));
+        let desktop = fs::read_to_string(&menu.entry)?;
+        assert!(desktop.contains("100%%.AppImage"));
+        assert!(desktop.contains(" %u\n"));
+        assert!(desktop.contains("MimeType=x-scheme-handler/longshot;application/x-lsmodpack;"));
         assert!(menu.remove_for(&old).is_err());
         assert!(menu.register_install(&old, &[]).is_err());
         assert!(menu.belongs_to(&moved));

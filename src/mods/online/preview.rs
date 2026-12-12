@@ -93,7 +93,7 @@ pub(super) fn picture(url: &Url) -> Option<Pixels> {
     fetch(&agent(Duration::from_secs(8)), url)
 }
 
-pub(super) fn decode(bytes: &[u8], (width, height): (u32, u32)) -> Option<Pixels> {
+pub(crate) fn decode(bytes: &[u8], (width, height): (u32, u32)) -> Option<Pixels> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;

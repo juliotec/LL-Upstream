@@ -4,6 +4,12 @@ Open **Saves** to see the files in the active profile. Select a file to see its 
 
 **Progress and details** reads the slot's local caption. When the caption provides them, the launcher shows the thumbnail, area, hearts, medallions and spiritual stones. A save with a missing or unrecognized caption still appears by slot number and file modification time. The launcher never uploads a save, its thumbnail, or information read from the save.
 
+## Saves in a mod pack
+
+The **Saves** tab always opens your profile's own saves. To manage a pack's saves, open **Mod packs → Installed**, select its name and choose **Saves**. Check the name in the header before importing or deleting a slot. On Home the save picker follows your selected pack. A pack and the surrounding profile can both have a slot 01 without sharing any progress.
+
+Use **Duplicate → Include saves** for a second copy of the pack with its saves. Copying a slot between a profile and a pack is unavailable. The [mod packs guide](mod-packs.md) explains backups, settings, updates and removal.
+
 ## Progress
 
 The **Progress** page follows the latest save (or the slot opened from **Saves**) and refreshes each time the game saves. It lists the story, side quests, chests, Gold Skulltulas, Pieces of Heart and the other rewards area by area: the next story lines first, then the area where Link is, then the areas with something feasible, then the rest in story order. Each line shows its name and one line of text (what is missing when it is not feasible yet, what it gives, how to do it) that a click opens in full. **Possible** lists what the save allows now, **Remaining** what is not done up to the current chapter, **All** the whole game. The side panel picks one area, or **Follow** keeps the list on the area Link is in.
@@ -40,6 +46,8 @@ The Rust launcher reads current profile directories in place. A fresh launcher c
 | `profiles/<id>/settings/settings.toml` (`settings.ini` for older games) | Per-profile game options |
 | `profiles/<id>/saves/save/<user-id>/` | Slot directories, `account.sav` and `option.sav` |
 | `profiles/<id>/mods/` | Manual mods for this profile |
+| `profiles/<id>/modpacks/<folder>/saves/` | Saves and per-save mod data owned by this pack |
+| `profiles/<id>/modpacks/<folder>/modpack.json` | Pack name, release, version, prepared build, save selection and slot labels |
 
 The default profile ID is `default`. Additional IDs use `p-` followed by eight hexadecimal digits. The game user ID is `5a3c9e1f0b7d24680000000000000001`. Each `slot_NN` contains `progress.sav` and can contain `caption.sav`. The edit button beside a save title gives the slot a display name in the profile’s `save_names` map. Clearing the name restores its recorded location, or “Saved game” if the caption has no location. These labels stay in the launcher profile and follow explicit copies and moves between profiles. **Open save folder** opens the current profile's save directory. Profile edits preserve unrelated JSON fields. A profile with a newer file format or unreadable metadata can be inspected as damaged.
 

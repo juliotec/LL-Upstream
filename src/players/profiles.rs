@@ -216,13 +216,16 @@ pub(super) fn save_name<'a>(profile: &'a Value, slot: &str) -> Option<&'a str> {
 }
 
 pub(super) fn select_duplicate(dir: &Path, slot: &str, name: &str) -> Result<()> {
-    edit_profile(dir, |profile| {
+    crate::modpacks::edit_record(dir, |profile| {
         let names = profile
             .entry("save_names")
             .or_insert_with(|| json!({}))
             .as_object_mut()
             .context("The save names in this profile cannot be read.")?;
-        names.insert(slot.into(), json!(name));
+        names.insert(
+            saves::slot_key(&saves::active_profile(dir)?, slot),
+            json!(name),
+        );
         profile.insert("start_slot".into(), json!(slot));
         Ok(())
     })
@@ -235,7 +238,7 @@ pub(super) fn set_save_name(dir: &Path, slot: &str, name: &str) -> Result<()> {
         name.chars().count() <= 64 && !name.chars().any(char::is_control),
         "Enter a save name of up to 64 characters."
     );
-    edit_profile(dir, |profile| {
+    crate::modpacks::edit_record(dir, |profile| {
         if name.is_empty() && !profile.contains_key("save_names") {
             return Ok(());
         }
@@ -244,10 +247,11 @@ pub(super) fn set_save_name(dir: &Path, slot: &str, name: &str) -> Result<()> {
             .or_insert_with(|| json!({}))
             .as_object_mut()
             .context("The save names in this profile cannot be read.")?;
+        let key = saves::slot_key(&saves::active_profile(dir)?, slot);
         if name.is_empty() {
-            names.remove(slot);
+            names.remove(&key);
         } else {
-            names.insert(slot.into(), json!(name));
+            names.insert(key, json!(name));
         }
         Ok(())
     })

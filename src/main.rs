@@ -28,6 +28,7 @@ mod i18n;
 mod live;
 mod logbook;
 mod mfg;
+mod modpacks;
 mod mods;
 mod players;
 mod preferences;
@@ -60,6 +61,17 @@ enum Start {
     },
 }
 
+fn registered_content(args: &[OsString]) -> Result<Option<PathBuf>> {
+    if args.first().is_none_or(|a| a != "--open-content") {
+        return Ok(None);
+    }
+    ensure!(
+        args.len() == 2 && modpacks::is_content(Path::new(&args[1])),
+        "Choose one mod link or pack."
+    );
+    Ok(Some(PathBuf::from(&args[1])))
+}
+
 fn arguments(args: &[OsString]) -> Result<Start> {
     let mut play = false;
     let mut folder = None;
@@ -87,6 +99,12 @@ fn arguments(args: &[OsString]) -> Result<Start> {
         } else if arg == "--profile" {
             ensure!(profile.is_none(), "Specify only one profile.");
             profile = Some(path().context("--profile needs a profile folder.")?);
+        } else if !play && folder.is_none() && modpacks::is_content(Path::new(arg)) {
+            folder = Some(if arg.to_string_lossy().contains("://") {
+                PathBuf::from(arg)
+            } else {
+                std::path::absolute(arg)?
+            });
         } else if arg == "--launcher-home" {
             ensure!(launcher_home.is_none(), "Specify only one launcher home.");
             launcher_home = Some(std::path::absolute(
@@ -133,7 +151,13 @@ fn navigate(ui: &MainWindow, root: &Path, page: Page) {
         ui.global::<Game>().set_show_log(false);
         ui.global::<Updates>().set_show_notes(false);
     }
+    if let Err(error) = modpacks::enter(ui, root, page) {
+        ui.set_notice(error.to_string().into());
+        return;
+    }
+    ui.set_page(page);
     let result = match page {
+        Page::ModPacks => Ok(()),
         Page::Saves => players::refresh_saves(ui, root),
         Page::Home | Page::Profiles | Page::ChoosePlayer => players::refresh(ui, root),
         Page::Settings => preferences::refresh(ui, root),
@@ -146,11 +170,13 @@ fn navigate(ui: &MainWindow, root: &Path, page: Page) {
     };
     if matches!(page, Page::Home | Page::Versions) {
         game::forget_build_folders();
-        game::refresh(ui, root);
+        game::refresh_library(ui, root);
     }
     ui.global::<Shell>().set_popup(Popup::Closed);
     shell::refresh(ui);
-    ui.set_page(page);
+    if matches!(page, Page::ModPacks | Page::Mods | Page::Saves) {
+        modpacks::refresh(ui, root);
+    }
     if let Err(e) = result {
         ui.set_notice(format!("{e:#}").into());
     }
@@ -176,7 +202,11 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
         let signal = root.join("launcher.show");
         if let Some(folder) = folder {
             // Resolve a relative argument in the caller's working directory.
-            let folder = std::path::absolute(folder)?;
+            let folder = if modpacks::is_content(&folder) {
+                folder
+            } else {
+                std::path::absolute(folder)?
+            };
             home::write_json(&signal, &serde_json::to_value(folder)?)?;
         } else if let Err(error) = fs::File::create_new(&signal)
             && error.kind() != std::io::ErrorKind::AlreadyExists
@@ -225,7 +255,8 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
     let pending_folder = std::rc::Rc::new(std::cell::RefCell::new(folder));
     if choose_profile {
         ui.set_page(Page::ChoosePlayer);
-    } else if let Some(folder) = pending_folder.take()
+    } else if !modpacks::queued(&pending_folder)
+        && let Some(folder) = pending_folder.take()
         // The stable launcher's shortcuts name its own build folders, which this launcher does not use.
         && !game::is_stable_build(&root, &folder)
         && let Err(e) = game::select_folder(&root, &folder)
@@ -236,6 +267,7 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
     update::bind(&ui, root.clone());
     window_events::bind(&ui, root.clone());
     mods::bind(&ui, &root);
+    modpacks::bind(&ui, &root);
     logbook::bind(&ui, &root);
     progress::bind(&ui, root.clone());
     shell::bind(&ui);
@@ -248,6 +280,7 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
         if let Some(ui) = weak.upgrade() {
             let leaving_chooser = ui.get_page() == Page::ChoosePlayer && page == Page::Home;
             if leaving_chooser
+                && !modpacks::queued(&chooser_folder)
                 && let Some(folder) = chooser_folder.take()
                 && !game::is_stable_build(&nav_root, &folder)
                 && let Err(error) = game::select_folder(&nav_root, &folder)
@@ -289,6 +322,10 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
             Page::ChoosePlayer => {}
             Page::Mods if mods::back(&ui) => (),
             Page::Saves if players.get_save_details_open() => players.set_save_details_open(false),
+            Page::Mods | Page::Saves if !ui.global::<Packs>().get_editing().is_empty() => {
+                ui.invoke_navigate(Page::ModPacks)
+            }
+            Page::ModPacks if modpacks::back(&ui) => (),
             Page::Build if game.get_folders_open() => game.set_folders_open(false),
             Page::Build | Page::Launch if game.get_show_log() => game.set_show_log(false),
             Page::Build | Page::Versions if game.get_show_notes() => game.set_show_notes(false),
@@ -382,6 +419,10 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
                 && let Some(folder) = pending_folder.take()
                 && !game::is_stable_build(&signal_root, &folder)
             {
+                if modpacks::is_content(&folder) {
+                    notice(&ui, modpacks::open(&ui, &signal_root, &folder));
+                    return;
+                }
                 match game::select_folder(&signal_root, &folder) {
                     Ok(()) => ui.invoke_navigate(Page::Home),
                     Err(error) => ui.set_notice(format!("{error:#}").into()),
@@ -669,6 +710,11 @@ fn choose_install(dest: &Path) -> Result<Option<InstallAnswer>> {
 
 fn run(show_error_dialog: &mut bool) -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // Windows shell handlers can request one review, never a launcher command.
+    if let Some(content) = registered_content(&args)? {
+        *show_error_dialog = true;
+        return window(home::resolve()?, Some(content));
+    }
     // (the uninstaller is opened from Settings or Apps & features: its errors have no console to go to)
     *show_error_dialog = args.is_empty() || args.iter().any(|arg| arg == "--uninstall");
     if game::handle_nvidia_cache_argument(&args)? || update::startup(&args)? {
@@ -912,6 +958,32 @@ mod cli_tests {
     use super::*;
     fn parse(args: &[&str]) -> Result<Start> {
         arguments(&args.iter().map(OsString::from).collect::<Vec<_>>())
+    }
+    #[test]
+    fn opens_pack_files_and_links_in_the_window() -> Result<()> {
+        let file = "Demo Pack.lsmodpack";
+        assert_eq!(
+            parse(&[file])?,
+            Start::Window(Some(std::path::absolute(file)?))
+        );
+        for url in [
+            "longshot://modpack/author/name",
+            "longshot://mod/author/name",
+        ] {
+            assert_eq!(parse(&[url])?, Start::Window(Some(url.into())));
+            assert!(parse(&[url, "--play"]).is_err());
+            assert_eq!(
+                registered_content(&["--open-content".into(), url.into()])?,
+                Some(url.into())
+            );
+            assert!(
+                registered_content(&["--open-content".into(), url.into(), "--play".into()])
+                    .is_err()
+            );
+            assert!(modpacks::queued(&std::cell::RefCell::new(Some(url.into()))));
+        }
+        assert!(registered_content(&["--open-content".into(), "--play".into()]).is_err());
+        Ok(())
     }
     #[test]
     fn handles_shortcuts_and_unknown_options() {
