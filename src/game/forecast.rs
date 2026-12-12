@@ -353,13 +353,9 @@ pub(super) fn workers(setting: Option<u64>, available: u32) -> u32 {
         Some(0) => threads,
         Some(n) => n.clamp(1, threads as u64) as u32,
         None => {
-            threads
-                - match threads {
-                    1 => 0,
-                    2..=4 => 1,
-                    5..=8 => 2,
-                    _ => threads / 4,
-                }
+            // Round 90% to the nearest worker, leaving a thread free when possible.
+            let jobs = ((u64::from(threads) * 9 + 5) / 10) as u32;
+            jobs.min(threads - 1).max(1)
         }
     }
 }
@@ -473,6 +469,31 @@ impl Monitor {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn default_workers_leave_room_for_other_programs() {
+        for (threads, expected) in [
+            (0, 1),
+            (1, 1),
+            (2, 1),
+            (4, 3),
+            (8, 7),
+            (12, 11),
+            (16, 14),
+            (24, 22),
+            (64, 58),
+        ] {
+            assert_eq!(workers(None, threads), expected, "{threads} threads");
+        }
+    }
+
+    #[test]
+    fn explicit_worker_counts_override_the_default() {
+        assert_eq!(workers(Some(0), 12), 12);
+        assert_eq!(workers(Some(3), 12), 3);
+        assert_eq!(workers(Some(20), 12), 12);
+    }
+
     #[test]
     fn builder_estimate_counts_down_and_expires_until_the_builder_updates_it() {
         let now = Instant::now();
