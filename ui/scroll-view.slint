@@ -7,6 +7,9 @@ export component ScrollView inherits Rectangle {
     // Keep a fixed gutter clear of the content so the persistent vertical
     // scrollbar never overlaps text or interactive controls.
     in property <length> end-padding: 8px;
+    // The strip kept clear on the right for the scrollbar (a view that reaches into its parent's padding by as much
+    // keeps its content in line with what is outside it, as PageList does).
+    in property <length> gutter: ScrollMetrics.gutter;
     in property <length> horizontal-inset: 0px;
     in property <color> fade-color: Ink.page;
     in property <ScrollBarPolicy> horizontal-scrollbar-policy: ScrollBarPolicy.as-needed;
@@ -46,7 +49,7 @@ export component ScrollView inherits Rectangle {
 
         VerticalLayout {
             padding-left: root.horizontal-inset;
-            padding-right: max(root.horizontal-inset, ScrollMetrics.gutter);
+            padding-right: max(root.horizontal-inset, root.gutter);
             padding-bottom: root.end-padding;
             @children
         }
@@ -55,7 +58,7 @@ export component ScrollView inherits Rectangle {
     if root.has-more-below: Rectangle {
         x: 0px;
         y: root.height - self.height;
-        width: max(0px, root.width - ScrollMetrics.gutter);
+        width: max(0px, root.width - root.gutter);
         height: 32px;
         background: @linear-gradient(
             180deg,

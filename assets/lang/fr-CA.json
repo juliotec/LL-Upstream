@@ -12,5 +12,13 @@
   "Pick your dump of the game. Longshot reads it on this PC; nothing is uploaded.": "Choisissez votre dump du jeu. Longshot le lit sur ce PC ; rien n'est téléversé.",
   "It, or its driver, has no mesh shaders, which the game needs. An NVIDIA RTX 20 series or newer, an AMD Radeon RX 6000 or newer, or an Intel Arc card can. If your card is one of those, update its driver.": "Elle, ou son pilote, n'a pas de nuanceurs de maillage, dont le jeu a besoin. Une NVIDIA RTX série 20 ou plus récente, une AMD Radeon RX 6000 ou plus récente, ou une carte Intel Arc en ont. Si votre carte en fait partie, mettez à jour son pilote.",
   "More options": "Plus d’options",
-  "Not installed": "Non installée"
+  "Not installed": "Non installée",
+  "Get beta versions": "Recevoir les versions bêta",
+  "Held back": "Retenue",
+  "Held back: {0}": "Retenue : {0}",
+  "Beta: offered only when Get beta versions is on for this mod.": "Bêta : proposée seulement si « Recevoir les versions bêta » est activé pour ce mod.",
+  "beta": "bêta",
+  "VERSIONS": "VERSIONS",
+  "installed": "installée",
+  "recommended": "recommandée"
 }

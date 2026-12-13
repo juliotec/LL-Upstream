@@ -2682,5 +2682,13 @@
   "Add anyway": "Aggiungi comunque",
   "MFG Unlocker's releases on GitHub could not be checked just now, so this file is not confirmed as an official release. It passed the other checks. Windows loads it into the game at each Play. Add it anyway?": "Non è stato possibile verificare ora le versioni di MFG Unlocker su GitHub, quindi questo file non è confermato come versione ufficiale. Ha superato gli altri controlli. Windows lo carica nel gioco a ogni Gioca. Aggiungerlo comunque?",
   "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "Non aggiunto: non è stato possibile verificarlo con GitHub. La copia del launcher resta com'era.",
-  "GameBanana does not list this download's size. Confirm only if you have the space and the time for it.": "GameBanana non indica la dimensione di questo download. Conferma solo se hai lo spazio e il tempo necessari."
+  "GameBanana does not list this download's size. Confirm only if you have the space and the time for it.": "GameBanana non indica la dimensione di questo download. Conferma solo se hai lo spazio e il tempo necessari.",
+  "Get beta versions": "Ricevi le versioni beta",
+  "Held back": "Trattenuta",
+  "Held back: {0}": "Trattenuta: {0}",
+  "Beta: offered only when Get beta versions is on for this mod.": "Beta: offerta solo se «Ricevi le versioni beta» è attivo per questa mod.",
+  "beta": "beta",
+  "VERSIONS": "VERSIONI",
+  "installed": "installata",
+  "recommended": "consigliata"
 }

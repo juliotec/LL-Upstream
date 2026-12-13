@@ -161,5 +161,13 @@
   "Not installed": "Sin instalar",
   "Loads last": "Se carga al final",
   "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "Tus mods se cargan de arriba abajo, después de los integrados. Si dos mods tienen un archivo, gana el de más abajo.",
-  "Mods marked Loads last stay at the bottom.": "Los mods marcados \"Se carga al final\" se quedan abajo."
+  "Mods marked Loads last stay at the bottom.": "Los mods marcados \"Se carga al final\" se quedan abajo.",
+  "Get beta versions": "Recibir versiones beta",
+  "Held back": "Retenida",
+  "Held back: {0}": "Retenida: {0}",
+  "Beta: offered only when Get beta versions is on for this mod.": "Beta: solo se ofrece si «Recibir versiones beta» está activado para este mod.",
+  "beta": "beta",
+  "VERSIONS": "VERSIONES",
+  "installed": "instalada",
+  "recommended": "recomendada"
 }

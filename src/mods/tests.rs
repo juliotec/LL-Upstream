@@ -100,6 +100,120 @@ fn says_parts(parts: &[super::Part]) -> String {
 }
 
 #[test]
+fn a_mods_versions_are_listed_newest_first_betas_only_when_asked() {
+    let row = json!({"id":"a/hud","source":"https://example.test/repo","version":"1.2.0","sha256":"a",
+        "update":{"version":"1.3.0","prerelease":true},"beta":false});
+    let mut s = Screen {
+        section: Section::Installed,
+        rows: vec![row],
+        ..Default::default()
+    };
+    s.versions = vec![
+        json!({"version":"1.10.0","loads":false,"why":"1.10.0 needs Longshot >= 9.0.0; this is 4.1.0"}),
+        json!({"version":"1.2.0","loads":true}),
+        json!({"version":"1.3.0","loads":true,"prerelease":true}),
+        json!({"version":"1.1.0","loads":true,"withdrawn":true}),
+        json!({"version":"1.9.0","loads":true}),
+        json!({"version":"1.9.1-beta.1","loads":true,"prerelease":true}),
+        json!({"version":"1.9.1-beta.10","loads":true,"prerelease":true}),
+        json!({"version":"1.9.1-beta.2","loads":false,"prerelease":true}),
+    ];
+    let shown = |s: &Screen| -> Vec<(String, String, bool)> {
+        s.version_rows()
+            .iter()
+            .map(|r| (r.version.to_string(), r.tags.to_string(), r.enabled))
+            .collect()
+    };
+    let no_betas = shown(&s);
+    assert_eq!(
+        no_betas.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+        ["1.10.0", "1.9.0", "1.2.0", "1.1.0"],
+        "by number, newest first; the beta left out"
+    );
+    assert!(!no_betas[0].2, "one that does not load can't be chosen");
+    assert_eq!(
+        (no_betas[2].1.as_str(), no_betas[2].2),
+        ("installed", false)
+    );
+    assert!(!no_betas[3].2, "a withdrawn one can't be chosen");
+    s.rows[0]["beta"] = json!(true);
+    let betas = shown(&s);
+    assert_eq!(
+        betas.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+        [
+            "1.10.0",
+            "1.9.1-beta.10",
+            "1.9.1-beta.2",
+            "1.9.1-beta.1",
+            "1.9.0",
+            "1.3.0",
+            "1.2.0",
+            "1.1.0"
+        ],
+        "a prerelease below its release, its parts by value"
+    );
+    assert_eq!(
+        betas[5],
+        ("1.3.0".into(), "beta · recommended".into(), true)
+    );
+    assert!(
+        !betas[2].2,
+        "loads: false without a reason still can't be chosen"
+    );
+    assert_eq!(
+        s.version_rows()[2].note.as_str(),
+        "Does not run on this version of the game."
+    );
+    // (a stable above its betas at the same numbers; a beta above the release before it)
+    let order = super::view::version_order;
+    assert!(order("1.9.1") > order("1.9.1-beta.10"));
+    assert!(order("1.9.1-beta.10") > order("1.9.1-beta.2"));
+    assert!(order("1.9.1-beta.1") > order("1.9.0"));
+    assert!(
+        order("1.9.1-rc.1") > order("1.9.1-beta.1"),
+        "words by their letters"
+    );
+}
+
+#[test]
+fn a_beta_is_marked_and_a_release_that_does_not_load_says_why() {
+    let s = Screen {
+        section: Section::Discover,
+        ..Default::default()
+    };
+    // (a beta's review says what it is)
+    let parts =
+        s.release_parts(&json!({"version":"1.3.0","prerelease":true,"loads":true,"fits":true}));
+    let note = parts.iter().find(|p| p.label == "NOTE").expect("a note");
+    assert_eq!(
+        note.lines,
+        ["Beta: offered only when Get beta versions is on for this mod."]
+    );
+    let old = s.release_parts(&json!({"version":"0.1.0","fits":false}));
+    assert_eq!(
+        old.iter().find(|p| p.label == "NOTE").unwrap().lines,
+        ["Does not run on this version of the game."],
+        "an older builder's details: no loads, the fit alone"
+    );
+    // (Discover's row: the release an install takes, marked a beta)
+    let row = json!({"id":"a/hud","source":"https://example.test/repo",
+        "latest":{"version":"1.1.0","prerelease":true},"held":{"version":"1.3.0","why":"1.3.0 needs Longshot >= 4.2.0; this is 4.1.0"}});
+    assert!(
+        s.row(&row).meta.ends_with("v1.1.0 (beta)"),
+        "{}",
+        s.row(&row).meta
+    );
+    let parts = s.discover_parts(&row);
+    assert!(
+        parts.iter().any(|p| p
+            .lines
+            .iter()
+            .any(|l| l.contains("Held back: 1.3.0 needs Longshot >= 4.2.0"))),
+        "the held one said on its card"
+    );
+}
+
+#[test]
 fn a_mod_says_what_it_does_and_links_to_its_source_above_its_licence() {
     use super::view::{about, link_ok, source_code};
     let row = json!({"id":"a/hud","summary":"Hearts.","description":"Draws Link's hearts.",

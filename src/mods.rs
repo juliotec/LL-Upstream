@@ -129,6 +129,9 @@ struct Screen {
     /// `mod settings <id>`: the selected mod's declared settings with their values.
     settings: Vec<Value>,
     showing_settings: bool,
+    /// The selected mod's releases (`mod details`' `versions`), shown on its card in place of its details.
+    versions: Vec<Value>,
+    showing_versions: bool,
     /// Discover's pages read so far (`search --page`, from 0) and the builder's count of every match.
     page: usize,
     total: usize,
@@ -182,6 +185,8 @@ impl Default for Screen {
             switch_on: Vec::new(),
             settings: Vec::new(),
             showing_settings: false,
+            versions: Vec::new(),
+            showing_versions: false,
             page: 0,
             total: 0,
             source_names: Vec::new(),
@@ -295,6 +300,7 @@ impl Screen {
             && self.review.is_none()
             && self.pending_permissions.is_empty()
             && !self.showing_settings
+            && !self.showing_versions
     }
 
     /// An empty Installed page, keeping what holds for the same profile and game version (and what the page says).
@@ -1007,6 +1013,9 @@ pub fn back(ui: &MainWindow) -> bool {
         "installed"
     } else if mods.get_showing_settings() {
         "back-to-list"
+    } else if mods.get_showing_versions() {
+        // (the list of versions closes: the card's details again, the section as it was)
+        "versions"
     } else if mods.get_section().as_str() != "installed" {
         "installed"
     } else {

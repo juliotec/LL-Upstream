@@ -23,6 +23,19 @@ import { Game } from "game-model.slint";
 import { Shell } from "shell-model.slint";
 import { MoreButton } from "more-button.slint";
 
+// One release of the selected mod, as its card's version list shows it.
+export struct ModVersionRow {
+    version: string,
+    // Its marks, joined: beta, installed, the one Install takes.
+    tags: string,
+    // Why it can't be chosen here (it does not load on this Longshot, it was withdrawn), or "".
+    note: string,
+    // The one installed now.
+    current: bool,
+    // It can be chosen: it loads here, is not withdrawn and is not the one installed.
+    enabled: bool,
+}
+
 export struct ModRow {
     name: string,
     preview: image,
@@ -155,6 +168,20 @@ export global Mods {
     in property <string> selected-needs;
     in property <string> dependency-action;
     in property <string> update-version;
+    // The selected mod comes from a source (installed from one, or offered by one): it can get betas.
+    in property <bool> selected-sourced;
+    // Its betas are on: an install or an update takes the newest release that loads, beta or not.
+    in property <bool> selected-beta;
+    // Why its source's newer release is held back (it needs a newer Longshot, a feature this one lacks...), or "".
+    in property <string> selected-held;
+    // Its version, a link that opens the list of its versions on its card ("" for a mod that has no list: one of the
+    // profile's own, a built-in one, a GameBanana download). Then selected-byline is only who made it, and
+    // selected-byline-after where it is from.
+    in property <string> selected-version-link;
+    in property <string> selected-byline-after;
+    // The card shows the selected mod's versions in place of its details.
+    in property <bool> showing-versions;
+    in property <[ModVersionRow]> version-rows;
     // The selected mod is on, but its code waits for its warning again: its button says Allow.
     in property <bool> asks-again;
     // The selected mod is off and asks to be allowed: its button shows the warning, whose answer turns it on.
@@ -443,7 +470,7 @@ component ModListRow inherits ListCard {
             spacing: 4px;
             horizontal-stretch: 1;
 
-            if root.entry.meta != "" || root.entry.last || (root.entry.safety != "" && !root.entry.system): HorizontalLayout {
+            if root.entry.meta != "" || root.entry.update != "" || root.entry.last || (root.entry.safety != "" && !root.entry.system): HorizontalLayout {
                 alignment: start;
                 spacing: 8px;
                 cross-axis-alignment: center;
@@ -453,6 +480,12 @@ component ModListRow inherits ListCard {
                     font-size: 13px;
                     max-lines: 1;
                     overflow: elide;
+                    vertical-alignment: center;
+                }
+                // (its update after its version, on this line, not over the switch)
+                if root.entry.update != "": Kicker {
+                    text: "↑ " + root.entry.update;
+                    color: Ink.gold;
                     vertical-alignment: center;
                 }
                 // (on this line, so the switch and the ⋮ stay centred in the row; no taller than its text, so the names
@@ -487,10 +520,6 @@ component ModListRow inherits ListCard {
 
                 if root.keyed: ModTag {
                     text: Locale.t("Grabbed");
-                }
-                if root.entry.update != "": Kicker {
-                    text: "↑ " + root.entry.update;
-                    color: Ink.gold;
                 }
             }
 
@@ -1297,6 +1326,106 @@ export component RepositorySheet inherits ModalLayer {
     init => { done.focus(); }
 }
 
+/// The selected mod's version under its name: a link to the list of its versions (and back).
+component VersionLink inherits Pressable {
+    accessible-role: button;
+    accessible-label: Locale.t("Versions") + " · " + Mods.selected-version-link;
+    accessible-action-default => { Mods.action("versions"); }
+    activate => { Mods.action("versions"); }
+    enabled: Mods.free;
+    width: row.preferred-width;
+    height: row.preferred-height;
+
+    row := HorizontalLayout {
+        spacing: 4px;
+        link := Text {
+            text: Mods.selected-version-link;
+            color: root.hovered || root.has-focus ? Ink.text : Ink.gold;
+            font-size: 14px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        // (down: the list opens; up: it closes)
+        Image {
+            source: @image-url("icons/chevron.svg");
+            width: 12px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+            colorize: link.color;
+            transform-rotation: Mods.showing-versions ? 180deg : 0deg;
+        }
+    }
+}
+
+/// The selected mod's versions, in place of its details: betas offered or not, and any version that loads here to
+/// install (or move to).
+component VersionList inherits VerticalLayout {
+    spacing: 8px;
+
+    // (the box shows what the builder saved: a click asks for the other value and puts the box back until the
+    // builder's answer repaints it, so a refused change leaves it as it was)
+    private property <bool> saved: Mods.selected-beta;
+    changed saved => { betas.checked = root.saved; }
+
+    Kicker { text: Locale.t("VERSIONS"); }
+    betas := CheckBox {
+        text: Locale.t("Get beta versions");
+        checked: root.saved;
+        enabled: Mods.free;
+        toggled => {
+            Mods.action(self.checked ? "beta-on" : "beta-off");
+            self.checked = root.saved;
+        }
+    }
+    for v in Mods.version-rows: Pressable {
+        enabled: v.enabled && Mods.free;
+        cursor: v.enabled ? MouseCursor.pointer : MouseCursor.default;
+        accessible-role: button;
+        accessible-label: v.version + " " + v.tags + " " + v.note;
+        accessible-enabled: v.enabled && Mods.free;
+        accessible-action-default => {
+            Mods.entry = v.version;
+            Mods.action("pick-version");
+        }
+        activate => {
+            Mods.entry = v.version;
+            Mods.action("pick-version");
+        }
+        height: line.preferred-height;
+
+        Rectangle {
+            border-radius: 8px;
+            background: v.current ? Ink.well : parent.hovered && v.enabled ? Ink.well.with-alpha(0.6) : transparent;
+            border-width: 1px;
+            border-color: v.current ? Ink.gold.with-alpha(0.5) : Ink.line;
+        }
+        line := VerticalLayout {
+            padding: 10px;
+            spacing: 2px;
+
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Text {
+                    text: "v" + v.version;
+                    color: v.enabled || v.current ? Ink.text : Ink.muted;
+                    font-size: 15px;
+                    font-weight: 700;
+                }
+                if v.tags != "": Kicker {
+                    text: v.tags;
+                    color: Ink.gold;
+                    vertical-alignment: center;
+                }
+            }
+            if v.note != "": Note {
+                text: v.note;
+                font-size: 13px;
+            }
+        }
+    }
+}
+
 /// One mod's actions, the same on Installed and Discover's panel: an installed mod's switch, then Settings · Uninstall,
 /// its fixes and its place; a mod not installed, Install.
 component ModActions inherits VerticalLayout {
@@ -2007,10 +2136,28 @@ export component ModsPage inherits Rectangle {
                         wrap: word-wrap;
                     }
 
-                    if Mods.selected-byline != "": CopyText {
+                    if Mods.selected-byline != "" && Mods.selected-version-link == "": CopyText {
                         text: Mods.selected-byline;
                         color: Ink.sand;
                         font-size: 14px;
+                    }
+                    // (its version opens the list of its versions: pick one to install, or get betas)
+                    if Mods.selected-version-link != "": HorizontalLayout {
+                        alignment: start;
+                        spacing: 6px;
+
+                        if Mods.selected-byline != "": Text {
+                            text: Mods.selected-byline + "  ·";
+                            color: Ink.sand;
+                            font-size: 14px;
+                        }
+                        VersionLink { }
+                        if Mods.selected-byline-after != "": Text {
+                            text: "·  " + Mods.selected-byline-after;
+                            color: Ink.sand;
+                            font-size: 14px;
+                            overflow: elide;
+                        }
                     }
                 }
                 // (its page on the web: GameBanana's, or a repository's mod page)
@@ -2040,29 +2187,49 @@ export component ModsPage inherits Rectangle {
 
             Rule { }
 
-            side-content := ScrollView {
+            // (the scroll view is drawn wider than its place: a box of its own)
+            Rectangle {
                 vertical-stretch: 1;
-                fade-color: Ink.black;
 
-                VerticalLayout {
-                    alignment: start;
-                    spacing: 10px;
+                side-content := ScrollView {
+                    // (into the card's padding by its scrollbar's strip: its lines end where the card's others do)
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width + self.gutter;
+                    height: parent.height;
+                    gutter: 14px;
+                    fade-color: Ink.black;
 
-                    if Mods.selected-parts.length == 0: CopyText {
-                        text: Mods.selected-detail;
-                        font-size: 15px;
-                    }
-                    if Mods.selected-parts.length > 0: PartsView {
-                        parts: Mods.selected-parts;
-                    }
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 10px;
 
-                    if Mods.index >= 0 && Mods.section == "installed" && Mods.selected-needs != "": Fact {
-                        label: Locale.t("Needs");
-                        value: Mods.selected-needs;
-                    }
-                    if !Mods.basic && Mods.index >= 0 && Mods.section == "installed" && !Mods.selected-system: Fact {
-                        label: Locale.t("Load order");
-                        value: Mods.own-place + " / " + Mods.own-count;
+                        if Mods.showing-versions: VersionList { }
+                        if !Mods.showing-versions && Mods.selected-parts.length == 0: CopyText {
+                            text: Mods.selected-detail;
+                            font-size: 15px;
+                        }
+                        if !Mods.showing-versions && Mods.selected-parts.length > 0: PartsView {
+                            parts: Mods.selected-parts;
+                        }
+
+                        if Mods.index >= 0 && !Mods.showing-versions && Mods.section == "installed" && Mods.selected-needs != "": Fact {
+                            label: Locale.t("Needs");
+                            value: Mods.selected-needs;
+                        }
+                        // (a sentence, not a short value: under its label, wrapped, with a Fact's line)
+                        if Mods.index >= 0 && !Mods.showing-versions && Mods.section == "installed" && Mods.selected-held != "": VerticalLayout {
+                            spacing: 4px;
+                            padding-top: 8px;
+                            Label { text: Locale.t("Held back"); }
+                            Note { text: Mods.selected-held; color: Ink.sand; }
+                            Rectangle { height: 8px; }
+                            Rectangle { height: 1px; background: Ink.line; }
+                        }
+                        if !Mods.basic && Mods.index >= 0 && !Mods.showing-versions && Mods.section == "installed" && !Mods.selected-system: Fact {
+                            label: Locale.t("Load order");
+                            value: Mods.own-place + " / " + Mods.own-count;
+                        }
                     }
                 }
             }
@@ -2078,7 +2245,7 @@ export component ModsPage inherits Rectangle {
                 max-list-height: min(root.height * 0.22, 185px);
             }
 
-            if !Mods.review-open && !root.online-selection && Mods.index >= 0 && (Mods.section == "installed" || Mods.section == "discover"): SideFooter {
+            if !Mods.review-open && !Mods.showing-versions && !root.online-selection && Mods.index >= 0 && (Mods.section == "installed" || Mods.section == "discover"): SideFooter {
                 ModActions { }
             }
         }

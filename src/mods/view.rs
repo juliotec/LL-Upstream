@@ -336,6 +336,9 @@ impl Screen {
                 if let Some(v) = row["installed"].as_str() {
                     add(w.f("Installed: {0}", &[v]));
                 }
+                if let Some(why) = row["held"]["why"].as_str() {
+                    add(w.f("Held back: {0}", &[why]));
+                }
                 add(row["licence"]
                     .as_str()
                     .map_or_else(|| w.t("no licence stated"), str::to_owned));
@@ -387,6 +390,10 @@ impl Screen {
             ));
         }
         let mut notes = Vec::new();
+        if release["prerelease"] == true {
+            notes.push(w.t("Beta: offered only when Get beta versions is on for this mod."));
+        }
+        // (a release that does not load here is never reviewed: the card's list of versions says why instead)
         if release["fits"] == false {
             notes.push(w.t("Does not run on this version of the game."));
         }
@@ -403,6 +410,66 @@ impl Screen {
             parts.push(Part::new(w.t("LICENCE"), "chips", vec![licence.to_owned()]));
         }
         parts
+    }
+
+    /// The selected mod's versions as its card lists them, newest first: betas only with its betas on (or the one
+    /// installed), each with its marks and why it can't be chosen.
+    pub(super) fn version_rows(&self) -> Vec<crate::ModVersionRow> {
+        let w = &self.words;
+        let row = self.selected();
+        let installed = if self.section == Section::Installed {
+            row["version"].as_str()
+        } else {
+            row["installed"].as_str()
+        };
+        // (what Install or Update takes: the builder's pick)
+        let pick = match installed {
+            Some(v) => row["update"]["version"].as_str().unwrap_or(v),
+            None => field(&row["latest"], "version"),
+        };
+        let beta = row["beta"] == true;
+        let key = |r: &Value| version_order(field(r, "version"));
+        let mut shown: Vec<&Value> = self
+            .versions
+            .iter()
+            .filter(|r| beta || r["prerelease"] != true || installed == r["version"].as_str())
+            .collect();
+        shown.sort_by_key(|r| std::cmp::Reverse(key(r)));
+        shown
+            .into_iter()
+            .map(|r| {
+                let version = field(r, "version");
+                let current = installed == Some(version);
+                let tags: Vec<String> = [
+                    (r["prerelease"] == true).then(|| w.t("beta")),
+                    current.then(|| w.t("installed")),
+                    (version == pick && !current).then(|| w.t("recommended")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let (withdrawn, loads) = (r["withdrawn"] == true, r["loads"] != false);
+                let note = if withdrawn {
+                    w.t("Withdrawn")
+                } else if !loads {
+                    Some(field(r, "why"))
+                        .filter(|why| !why.is_empty())
+                        .map_or_else(
+                            || w.t("Does not run on this version of the game."),
+                            str::to_owned,
+                        )
+                } else {
+                    String::new()
+                };
+                crate::ModVersionRow {
+                    version: version.into(),
+                    tags: tags.join(" · ").into(),
+                    note: note.clone().into(),
+                    current,
+                    enabled: !current && loads && !withdrawn,
+                }
+            })
+            .collect()
     }
 
     /// A Discover row's sections for the side panel.
@@ -435,6 +502,10 @@ impl Screen {
         }
         if let Some(v) = row["installed"].as_str() {
             notes.push(w.f("Installed: {0}", &[v]));
+        }
+        // (a newer release that would not load on this Longshot: why, so the player knows what to wait for)
+        if let Some(why) = row["held"]["why"].as_str() {
+            notes.push(w.f("Held back: {0}", &[why]));
         }
         if !notes.is_empty() {
             parts.push(Part::new(w.t("NOTE"), "text", notes));
@@ -606,6 +677,8 @@ impl Screen {
         self.pending_permissions.clear();
         self.showing_settings = false;
         self.settings.clear();
+        self.showing_versions = false;
+        self.versions.clear();
         let id = field(self.selected(), "id").to_owned();
         self.dependency = self
             .switch_on
@@ -1049,27 +1122,43 @@ impl Screen {
             .into(),
         );
         let origin = self.origin_of(row);
-        m.set_selected_byline(
-            byline(
-                w,
-                Some(field(&row["manifest"], "author"))
-                    .filter(|a| !a.is_empty())
-                    .or(origin.map(|o| o.author.as_str()))
-                    .unwrap_or(""),
-                origin
-                    .map(|o| o.version.as_str())
-                    .filter(|v| !v.is_empty())
-                    .or(row["version"].as_str())
-                    .or(row["latest"]["version"].as_str())
-                    .unwrap_or(""),
-                &if self.section == Section::Installed && !row.is_null() {
-                    self.source_name(row)
+        let author = Some(field(&row["manifest"], "author"))
+            .filter(|a| !a.is_empty())
+            .or(origin.map(|o| o.author.as_str()))
+            .unwrap_or("");
+        let version = origin
+            .map(|o| o.version.as_str())
+            .filter(|v| !v.is_empty())
+            .or(row["version"].as_str())
+            .or(row["latest"]["version"].as_str())
+            .unwrap_or("");
+        let source = if self.section == Section::Installed && !row.is_null() {
+            self.source_name(row)
+        } else {
+            String::new()
+        };
+        // (a mod a source offers: its version is a link to its list of versions)
+        let sourced = origin.is_none()
+            && !builtin(row)
+            && !field(row, "source").is_empty()
+            && (self.section == Section::Discover || row["sha256"].is_string());
+        // (with no version to show, the link says what it opens: a beta-only listing's betas are reached there)
+        if sourced {
+            m.set_selected_byline(byline(w, author, "", "").into());
+            m.set_selected_version_link(
+                if version.is_empty() {
+                    w.t("Versions")
                 } else {
-                    String::new()
-                },
-            )
-            .into(),
-        );
+                    shown_version(version)
+                }
+                .into(),
+            );
+            m.set_selected_byline_after(source.into());
+        } else {
+            m.set_selected_byline(byline(w, author, version, &source).into());
+            m.set_selected_version_link("".into());
+            m.set_selected_byline_after("".into());
+        }
         m.set_selected_system(row["system"] == true);
         m.set_selected_tags(ModelRc::from(
             match self.section {
@@ -1121,6 +1210,10 @@ impl Screen {
         m.set_can_earlier(self.can_move(self.selection.checked_sub(1)));
         m.set_can_later(self.can_move(self.selection.checked_add(1)));
         m.set_selected_pinned(row["pinned"].is_string());
+        // (betas and what is held back: a mod a source offers, installed from it or not)
+        m.set_selected_sourced(sourced);
+        m.set_selected_beta(row["beta"] == true);
+        m.set_selected_held(field(&row["held"], "why").into());
         // (only what it needs: a mod that needs nothing else says nothing)
         let needs: Vec<&str> = row["manifest"]["dependencies"]
             .as_array()
@@ -1131,7 +1224,9 @@ impl Screen {
             .collect();
         m.set_selected_needs(needs.join(", ").into());
         m.set_needs_import(row["loose"] == true);
-        m.set_update_version(shown_version(&self.update_of(row)).into());
+        m.set_update_version(
+            beta_marked(w, &shown_version(&self.update_of(row)), &row["update"]).into(),
+        );
         // (an off mod that asks: its button says the warning comes first)
         m.set_asks_first(mine.is_some_and(|r| r["on"] != true && r["trust"]["asks"] == true));
         // (a mod that is on but whose code waits for its warning again: its side card's button says Allow)
@@ -1163,6 +1258,8 @@ impl Screen {
             .into(),
         );
         m.set_showing_settings(self.showing_settings);
+        m.set_showing_versions(self.showing_versions);
+        m.set_version_rows(ModelRc::from(self.version_rows().as_slice()));
         m.set_settings(ModelRc::from(self.setting_rows().as_slice()));
         let text = if row.is_null() {
             match self.section {
@@ -1370,7 +1467,7 @@ impl Screen {
                 .or_else(|| field(r, "id").split_once('/').map(|(owner, _)| owner))
                 .unwrap_or("")
                 .to_owned(),
-                version(field(&r["latest"], "version")),
+                beta_marked(w, &version(field(&r["latest"], "version")), &r["latest"]),
                 r["latest"]["size"]
                     .as_u64()
                     .map_or_else(String::new, mod_size),
@@ -1499,7 +1596,7 @@ impl Screen {
                 })
                 .rem_euclid(5) as i32,
             update: if installed {
-                shown_version(&self.update_of(r))
+                beta_marked(w, &shown_version(&self.update_of(r)), &r["update"])
             } else {
                 field(&r["update"], "version").to_owned()
             }
@@ -1547,6 +1644,34 @@ impl Screen {
                 self.catalog_icons.insert(path.to_owned(), pixels);
             }
         }
+    }
+}
+
+/// A version's place in the order, newest last: by its numbers, a prerelease (`1.3.2-beta.1`) before the release of
+/// the same numbers, prereleases by their parts (numbers by value, below words), as the builder orders versions.
+pub(super) fn version_order(version: &str) -> (Vec<u64>, bool, Vec<(bool, u64, String)>) {
+    let version = version.split('+').next().unwrap_or(version);
+    let (core, pre) = version
+        .split_once('-')
+        .map_or((version, None), |(c, p)| (c, Some(p)));
+    let numbers = core.split('.').map(|n| n.parse().unwrap_or(0)).collect();
+    let parts = pre
+        .into_iter()
+        .flat_map(|p| p.split('.'))
+        .map(|p| {
+            p.parse::<u64>()
+                .map_or((true, 0, p.to_owned()), |n| (false, n, String::new()))
+        })
+        .collect();
+    (numbers, pre.is_none(), parts)
+}
+
+/// `version` marked a beta when `release` (the builder's `latest` or `update`) is one.
+fn beta_marked(w: &super::words::Words, version: &str, release: &Value) -> String {
+    if release["prerelease"] == true && !version.is_empty() {
+        format!("{version} ({})", w.t("beta"))
+    } else {
+        version.to_owned()
     }
 }
 

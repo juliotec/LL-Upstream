@@ -2580,5 +2580,13 @@
   "Add anyway": "그래도 추가",
   "MFG Unlocker's releases on GitHub could not be checked just now, so this file is not confirmed as an official release. It passed the other checks. Windows loads it into the game at each Play. Add it anyway?": "지금 GitHub의 MFG Unlocker 릴리스를 확인할 수 없어서 이 파일은 공식 릴리스로 확인되지 않았습니다. 다른 확인은 통과했습니다. 플레이할 때마다 Windows가 이 파일을 게임에 불러옵니다. 그래도 추가할까요?",
   "Not added: it could not be checked with GitHub. The launcher's copy stays as it was.": "추가하지 않았습니다. GitHub에서 확인할 수 없었습니다. 런처의 복사본은 그대로입니다.",
-  "GameBanana does not list this download's size. Confirm only if you have the space and the time for it.": "GameBanana에 이 다운로드의 크기가 나와 있지 않습니다. 공간과 시간이 충분할 때만 확인하세요."
+  "GameBanana does not list this download's size. Confirm only if you have the space and the time for it.": "GameBanana에 이 다운로드의 크기가 나와 있지 않습니다. 공간과 시간이 충분할 때만 확인하세요.",
+  "Get beta versions": "베타 버전 받기",
+  "Held back": "보류됨",
+  "Held back: {0}": "보류됨: {0}",
+  "Beta: offered only when Get beta versions is on for this mod.": "베타: 이 모드에서 '베타 버전 받기'가 켜져 있을 때만 제공됩니다.",
+  "beta": "베타",
+  "VERSIONS": "버전",
+  "installed": "설치됨",
+  "recommended": "권장"
 }

@@ -312,8 +312,9 @@ impl Screen {
                 .as_ref()
                 .context("Choose a profile and game first.")?;
             players::ensure_paths_idle(&[profile])?;
-        } else if !matches!(action, Some("enable" | "disable" | "source")) {
-            // (switches change while the game runs, #318; the sources' list is the builder's cache, not the game's)
+        } else if !matches!(action, Some("enable" | "disable" | "source" | "beta")) {
+            // (switches change while the game runs, #318; the sources' list and the betas wanted are the builder's
+            // cache, not the game's)
             players::ensure_idle()?;
         }
         if matches!(action, Some("install" | "update" | "source")) {
@@ -394,6 +395,48 @@ impl Screen {
                 self.failed = false;
             }
         }
+        Ok(())
+    }
+
+    /// After a mod's betas were turned on or off: what it offers read again, its card's list of versions left open.
+    /// On Add mods only its own row changes (`mod details`' latest, held and beta), so the category, the pages read
+    /// and the selection stay; on Installed the list is read again (an update may come or go).
+    fn after_beta(&mut self, root: &Path, row: &Value) -> Result<()> {
+        let listing = self.showing_versions;
+        let (detail, _) = self.run(root, &sourced("details", row)?)?;
+        if self.section == Section::Discover {
+            let same = |r: &Value| r["id"] == row["id"] && r["source"] == row["source"];
+            for r in self
+                .rows
+                .iter_mut()
+                .chain(self.catalog.iter_mut())
+                .filter(|r| same(r))
+            {
+                for key in ["latest", "held", "beta"] {
+                    match detail.get(key) {
+                        Some(v) => r[key] = v.clone(),
+                        None => {
+                            if let Some(o) = r.as_object_mut() {
+                                o.remove(key);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            self.reload_keeping_selection(root, Section::Installed)?;
+        }
+        self.versions = detail["versions"].as_array().cloned().unwrap_or_default();
+        self.showing_versions = listing;
+        Ok(())
+    }
+
+    /// The selected mod's releases, as its source lists them (`mod details`), shown on its card.
+    fn load_versions(&mut self, root: &Path) -> Result<()> {
+        let row = self.selected().clone();
+        let (detail, _) = self.run(root, &sourced("details", &row)?)?;
+        self.versions = detail["versions"].as_array().cloned().unwrap_or_default();
+        self.showing_versions = true;
         Ok(())
     }
 
@@ -903,7 +946,15 @@ impl Screen {
         self.review = Some(review);
         Ok(())
     }
-    fn install(&mut self, root: &Path, row: &Value, updating: bool) -> Result<()> {
+    /// The selected mod's release `chosen` (its card's list of versions), else the builder's pick (`latest`, or
+    /// `update`), reviewed before it is installed or moved to.
+    fn install(
+        &mut self,
+        root: &Path,
+        row: &Value,
+        updating: bool,
+        chosen: Option<&str>,
+    ) -> Result<()> {
         let w = self.words.clone();
         let version = if updating {
             &row["update"]["version"]
@@ -911,8 +962,8 @@ impl Screen {
             &row["latest"]["version"]
         };
         let version = word(
-            version
-                .as_str()
+            chosen
+                .or(version.as_str())
                 .context("This mod has no release to install.")?,
         )?;
         let (detail, _) = self.run(root, &sourced("details", row)?)?;
@@ -1613,8 +1664,26 @@ impl Screen {
             "update" if !row["update"]["version"].is_string() && self.origins.contains_key(id) => {
                 return self.update_from_gamebanana(root, id);
             }
-            "install" | "update" => return self.install(root, &row, action == "update"),
+            "install" | "update" => return self.install(root, &row, action == "update", None),
+            "versions" => {
+                if self.showing_versions {
+                    self.showing_versions = false;
+                    return Ok(());
+                }
+                return self.load_versions(root);
+            }
+            "pick-version" => {
+                ensure!(!entry.is_empty(), "Choose a version.");
+                // (an installed mod moves to it; one not installed is installed at it)
+                let updating = self.section == Section::Installed || row["installed"].is_string();
+                return self.install(root, &row, updating, Some(entry));
+            }
             "unpin" => return self.change(root, &args(&["unpin", id])),
+            "beta-on" | "beta-off" => {
+                let on = if action == "beta-on" { "on" } else { "off" };
+                self.run(root, &args(&["beta", id, on]))?;
+                return self.after_beta(root, &row);
+            }
             "settings" => {
                 if self.showing_settings {
                     self.showing_settings = false;
