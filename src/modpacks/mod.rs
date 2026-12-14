@@ -709,7 +709,6 @@ fn submit(ui: &MainWindow, root: &Path) -> Result<()> {
                     if let Some(old) = removed {
                         game::packs::release_build(root, &old);
                     }
-                    mods::forget_profile_origins(root, &profile.join("modpacks").join(&target))?;
                     crate::i18n::now("Pack removed.")
                 }
                 "export" => {

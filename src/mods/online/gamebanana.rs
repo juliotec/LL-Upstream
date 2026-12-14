@@ -1,21 +1,20 @@
-use super::{
-    Details, Download, Entry, Listing, OnlineInstall, agent, install_choice, is_https, preview,
-    words,
+//! GameBanana as the builder reads it (`mod gamebanana`, Longshot's docs/dev/reference/mod-ops.md, "GameBanana"): the
+//! builder searches the site, reads a mod's page, downloads its files and installs them, and keeps where each mod came
+//! from. The launcher only asks, and fetches the pictures at the addresses the builder gives
+//! ([`super::preview`]).
+use super::{Details, Download, Entry, Listing, OnlineInstall, words};
+use crate::mods::builder::{self, args, field};
+use anyhow::{Context, Result};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
 };
-use anyhow::{Context, Result, ensure};
-use html5gum::{Token, Tokenizer};
-use serde::Deserialize;
-use std::{collections::HashMap, time::Duration};
 use url::Url;
 
-const HOST: &str = "gamebanana.com";
-const GAME_ID: u64 = 26242;
-const PAGE_SIZE: usize = 15;
-const ITEM_API: &str = "https://api.gamebanana.com/Core/Item/Data";
-
-pub(super) fn page_url(id: u64) -> String {
-    format!("https://{HOST}/mods/{id}")
-}
+/// The builder's capability (`info`'s `capabilities.builder`) that says it has GameBanana.
+pub(crate) const CAPABILITY: &str = "gamebanana";
 
 /// The orders GameBanana can list the game's mods in, as the sort picker shows them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,24 +56,15 @@ impl Sort {
         }
     }
 
-    /// The `Mod/Index` order the browse list asks for (none: the game's own feed).
-    fn browse_sort(self) -> Option<&'static str> {
-        match self.fitted(false) {
-            Sort::Default => None,
-            Sort::MostDownloaded | Sort::Popular => Some("Generic_MostDownloaded"),
-            Sort::MostLiked => Some("Generic_MostLiked"),
-            Sort::Newest => Some("Generic_Newest"),
-            Sort::Updated => Some("Generic_LatestUpdated"),
-        }
-    }
-
-    /// The search's order.
-    fn search_order(self) -> &'static str {
-        match self.fitted(true) {
-            Sort::Default => "best_match",
-            Sort::MostDownloaded | Sort::MostLiked | Sort::Popular => "popularity",
-            Sort::Newest => "date",
-            Sort::Updated => "udate",
+    /// The builder's name of this order (`mod gamebanana search --sort`).
+    fn word(self) -> &'static str {
+        match self {
+            Sort::Default => "default",
+            Sort::MostDownloaded => "most_downloaded",
+            Sort::MostLiked => "most_liked",
+            Sort::Popular => "popular",
+            Sort::Newest => "newest",
+            Sort::Updated => "updated",
         }
     }
 }
@@ -95,460 +85,232 @@ impl From<&str> for Query {
     }
 }
 
-fn browse_url(query: &Query, page: u32) -> Url {
-    let path = match (query.text.is_empty(), query.sort.browse_sort()) {
-        (false, _) => "Util/Search/Results".to_owned(),
-        (true, None) => format!("Game/{GAME_ID}/Subfeed"),
-        (true, Some(_)) => "Mod/Index".to_owned(),
-    };
-    let mut url = api_url(&path);
-    {
-        let mut pairs = url.query_pairs_mut();
-        pairs
-            .append_pair("_sModelName", "Mod")
-            .append_pair("_nPerpage", &PAGE_SIZE.to_string())
-            .append_pair("_nPage", &page.to_string());
-        if !query.text.is_empty() {
-            pairs
-                .append_pair("_idGameRow", &GAME_ID.to_string())
-                .append_pair("_sSearchString", &query.text)
-                .append_pair("_sOrder", query.sort.search_order());
-        } else if let Some(sort) = query.sort.browse_sort() {
-            pairs
-                .append_pair("_aFilters[Generic_Game]", &GAME_ID.to_string())
-                .append_pair("_sSort", sort);
-        }
-    }
-    url
+/// Who asks: the launcher home, and the profile and builder the page shows (none: whichever the home has now).
+#[derive(Clone, Copy)]
+pub(crate) struct Asker<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) identity: Option<&'a (PathBuf, PathBuf)>,
 }
 
-pub(super) fn browse(query: &Query, page: u32) -> Result<Listing> {
-    let url = browse_url(query, page);
-    let searching = !query.text.is_empty();
-    let Some(listing) = json::<Feed>(&url, Duration::from_secs(20))? else {
-        return Ok(Listing::default());
+impl Asker<'_> {
+    fn run(&self, words: &[OsString]) -> Result<Value> {
+        builder::run(self.root, words, self.identity, None).map(|(doc, _)| doc)
+    }
+}
+
+/// `mod gamebanana search`'s words for a page of `query`'s results (its words after `--`: never read as a flag).
+pub(super) fn search_words(query: &Query, page: u32) -> Vec<OsString> {
+    let mut words = args(&["gamebanana", "search", "--sort", query.sort.word()]);
+    words.extend([OsString::from("--page"), page.to_string().into()]);
+    if !query.text.is_empty() {
+        words.push("--".into());
+        words.push(query.text.as_str().into());
+    }
+    words
+}
+
+/// A page of the browse list or of a search.
+pub(super) fn browse(asker: Asker<'_>, query: &Query, page: u32) -> Result<Listing> {
+    Ok(listing(&asker.run(&search_words(query, page))?))
+}
+
+/// A mod's page.
+pub(super) fn details(asker: Asker<'_>, id: u64) -> Result<Details> {
+    let doc = asker.run(&args(&["gamebanana", "details", &id.to_string()]))?;
+    details_of(&doc)
+}
+
+/// Whether GameBanana is on for this PC (`mod gamebanana status`), turned on or off first when `on` says.
+pub(crate) fn switch(asker: Asker<'_>, on: Option<bool>) -> Result<bool> {
+    let word = match on {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "status",
     };
-    let mods = listing
-        .mods
-        .into_iter()
-        .filter(|entry| {
-            entry.kind == "Mod"
-                && (searching || !mature(entry.rated, entry.visibility.as_deref()))
-                && entry
-                    .game
-                    .as_ref()
-                    .map_or(!searching, |game| game.id == GAME_ID)
-        })
-        .take(PAGE_SIZE)
-        .collect::<Vec<_>>();
-    let mut files = file_choices(&mods);
-    Ok(Listing {
-        has_next: !listing.meta.complete,
-        mods: mods
+    let doc = asker.run(&args(&["gamebanana", word]))?;
+    Ok(doc["on"] == true)
+}
+
+fn text(row: &Value, key: &str) -> String {
+    words::clean(field(row, key))
+}
+
+/// A picture's address as the builder gives it, when it is one of GameBanana's own ([`super::preview::allowed`]).
+fn picture_url(value: &Value) -> Option<Url> {
+    Url::parse(value.as_str()?)
+        .ok()
+        .filter(super::preview::allowed)
+}
+
+/// `search`'s result: its mods and whether more follow.
+pub(super) fn listing(doc: &Value) -> Listing {
+    Listing {
+        has_next: doc["has_next"] == true,
+        mods: doc["mods"]
+            .as_array()
             .into_iter()
-            .map(|entry| Entry {
-                id: entry.id,
-                name: words::clean(&entry.name),
-                author: entry
-                    .author
-                    .map_or_else(String::new, |author| words::clean(&author.name)),
-                version: words::clean(entry.version.as_deref().unwrap_or_default()),
-                install: files.remove(&entry.id).unwrap_or(OnlineInstall::Unknown),
-                preview: entry.preview.and_then(|media| media.first()),
+            .flatten()
+            .filter_map(|row| {
+                Some(Entry {
+                    id: row["mod"].as_u64()?,
+                    name: text(row, "name"),
+                    author: text(row, "author"),
+                    version: text(row, "version"),
+                    install: match field(row, "install") {
+                        "single" => OnlineInstall::Single,
+                        "multiple" => OnlineInstall::Multiple,
+                        "none" => OnlineInstall::None,
+                        "unsupported" => OnlineInstall::Unsupported,
+                        _ => OnlineInstall::Unknown,
+                    },
+                    preview: picture_url(&row["preview"]),
+                })
             })
+            .collect(),
+    }
+}
+
+/// `details`' result.
+pub(super) fn details_of(doc: &Value) -> Result<Details> {
+    doc["mod"]
+        .as_u64()
+        .context("The builder sent a GameBanana page without its mod.")?;
+    Ok(Details {
+        name: text(doc, "name"),
+        author: text(doc, "author"),
+        version: text(doc, "version"),
+        category: text(doc, "category"),
+        description: words::clean_text(field(doc, "description")),
+        licence: words::clean_text(field(doc, "licence")),
+        pictures: doc["pictures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(picture_url)
+            .collect(),
+        files: doc["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|file| file["archived"] != true)
+            .filter_map(file_of)
             .collect(),
     })
 }
 
-/// The feed omits file counts. Fetch them together so browsing does not load every mod's profile.
-fn file_choices(mods: &[Submission]) -> HashMap<u64, OnlineInstall> {
-    if mods.is_empty() {
-        return HashMap::new();
-    }
-    let mut url = Url::parse(ITEM_API).expect("fixed GameBanana item URL");
-    {
-        let mut query = url.query_pairs_mut();
-        query
-            .append_pair("return_keys", "1")
-            .append_pair("format", "json_min");
-        for entry in mods {
-            query
-                .append_pair("itemtype[]", "Mod")
-                .append_pair("itemid[]", &entry.id.to_string())
-                .append_pair("fields[]", "Url().sProfileUrl(),Files().aFiles()");
-        }
-    }
-    // The profile still has the exact file list if the batch request fails.
-    json::<Vec<serde_json::Value>>(&url, Duration::from_secs(4))
-        .ok()
-        .flatten()
+/// An update of one of the profile's mods, as `gamebanana updates` lists it: the files that update it, newest first,
+/// and whether the file it came from is gone from GameBanana.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Update {
+    pub(super) files: Vec<Download>,
+    pub(super) gone: bool,
+}
+
+/// `gamebanana updates`: the profile's mods from GameBanana with an update or a file gone, by mod id (one whose page
+/// could not be read is left out, as up to date).
+pub(super) fn updates(asker: Asker<'_>) -> Result<BTreeMap<String, Update>> {
+    Ok(updates_of(&asker.run(&args(&["gamebanana", "updates"]))?))
+}
+
+/// `updates`' result.
+pub(super) fn updates_of(doc: &Value) -> BTreeMap<String, Update> {
+    doc.as_array()
         .into_iter()
         .flatten()
-        .filter_map(|row| serde_json::from_value::<FileListing>(row).ok()?.choice())
+        .filter(|row| field(row, "error").is_empty() && !field(row, "id").is_empty())
+        .map(|row| {
+            let files = row["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(file_of)
+                .filter(|file| file.installable)
+                .collect();
+            (
+                field(row, "id").to_owned(),
+                Update {
+                    files,
+                    gone: row["gone"] == true,
+                },
+            )
+        })
         .collect()
 }
 
-#[derive(Deserialize)]
-struct FileListing {
-    #[serde(rename = "Url().sProfileUrl()")]
-    page: Option<String>,
-    #[serde(rename = "Files().aFiles()")]
-    files: Option<FileList>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum FileList {
-    ById(HashMap<String, ReleaseFile>),
-    Array(Vec<ReleaseFile>),
-}
-
-impl FileListing {
-    fn choice(self) -> Option<(u64, OnlineInstall)> {
-        let id = self
-            .page?
-            .strip_prefix("https://gamebanana.com/mods/")?
-            .parse()
-            .ok()?;
-        let files = match self.files? {
-            FileList::ById(files) => files.into_values().collect(),
-            FileList::Array(files) => files,
-        };
-        Some((
-            id,
-            install_choice(
-                files
-                    .iter()
-                    .filter(|file| !file.archived)
-                    .map(|file| (file.name.as_str(), file.size)),
-            ),
-        ))
-    }
-}
-
-fn plain_description(html: &str) -> String {
-    let mut text = String::new();
-    let mut hidden = None;
-    for token in Tokenizer::new(html).flatten() {
-        match token {
-            Token::StartTag(tag) if hidden.is_none() => match tag.name.as_ref() {
-                b"script" | b"style" | b"template" | b"iframe" | b"svg" if !tag.self_closing => {
-                    hidden = Some(tag.name)
-                }
-                name if paragraph_boundary(name) => text.push('\n'),
-                _ => {}
-            },
-            Token::EndTag(tag) => {
-                if hidden.as_ref() == Some(&tag.name) {
-                    hidden = None;
-                } else if hidden.is_none() && paragraph_boundary(tag.name.as_ref()) {
-                    text.push('\n');
-                }
-            }
-            Token::String(run) if hidden.is_none() => {
-                text.extend(String::from_utf8_lossy(&run).chars().map(|character| {
-                    if character.is_whitespace() {
-                        ' '
-                    } else {
-                        character
-                    }
-                }));
-            }
-            _ => {}
-        }
-    }
-    words::clean_text(&text)
-        .lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
-fn paragraph_boundary(name: &[u8]) -> bool {
-    matches!(
-        name,
-        b"p" | b"br"
-            | b"div"
-            | b"li"
-            | b"hr"
-            | b"blockquote"
-            | b"td"
-            | b"th"
-            | b"h1"
-            | b"h2"
-            | b"h3"
-            | b"h4"
-            | b"h5"
-            | b"h6"
-    )
-}
-
-pub(super) fn details(id: u64) -> Result<Details> {
-    let details = json::<Profile>(
-        &api_url(&format!("Mod/{id}/ProfilePage")),
-        Duration::from_secs(20),
-    )?
-    .context("GameBanana no longer lists this mod.")?;
-    ensure!(
-        details.id == id && details.game.id == GAME_ID,
-        "This listing is for a different game."
-    );
-    Ok(Details {
-        name: words::clean(&details.name),
-        author: details
-            .author
-            .map_or_else(String::new, |author| words::clean(&author.name)),
-        version: words::clean(details.version.as_deref().unwrap_or_default()),
-        category: details
-            .category
-            .map_or_else(String::new, |category| words::clean(&category.name)),
-        description: plain_description(details.description.as_deref().unwrap_or_default()),
-        licence: plain_description(details.licence.as_deref().unwrap_or_default()),
-        files: details
-            .files
-            .into_iter()
-            .filter(|file| !file.archived)
-            .map(|file| Download {
-                url: Url::parse(&format!("https://{HOST}/dl/{}", file.id))
-                    .expect("fixed GameBanana download URL"),
-                id: file.id,
-                name: file.name,
-                size: file.size,
-                description: file.description,
-                version: file.version,
-            })
-            .collect(),
+/// A file of a mod's page (`details`' `files`, as `install` and `updates` give them too).
+pub(super) fn file_of(row: &Value) -> Option<Download> {
+    let optional = |key| {
+        Some(field(row, key))
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    };
+    Some(Download {
+        id: row["file"].as_u64()?,
+        name: field(row, "name").to_owned(),
+        size: row["size"].as_u64().unwrap_or(0),
+        description: optional("description"),
+        version: optional("version"),
+        installable: row["installable"] == true,
     })
-}
-
-/// GameBanana flags mature mods with content ratings and a visibility other than `show`.
-fn mature(rated: bool, visibility: Option<&str>) -> bool {
-    rated || visibility.is_some_and(|v| v != "show")
-}
-
-fn api_url(path: &str) -> Url {
-    Url::parse(&format!("https://{HOST}/apiv11/{path}")).expect("fixed GameBanana API URL")
-}
-
-pub(super) fn allowed(url: &Url, files: bool) -> bool {
-    is_https(url)
-        && match url.host_str() {
-            Some(HOST) => true,
-            Some("files.gamebanana.com") => files,
-            Some(host) if files => host
-                .strip_prefix("filecache")
-                .and_then(|host| host.strip_suffix(".gamebanana.com"))
-                .is_some_and(|number| {
-                    !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-                }),
-            _ => false,
-        }
-}
-
-fn json<T: serde::de::DeserializeOwned>(url: &Url, timeout: Duration) -> Result<Option<T>> {
-    ensure!(
-        allowed(url, false)
-            || (is_https(url)
-                && url.host_str() == Some("api.gamebanana.com")
-                && url.path() == "/Core/Item/Data"),
-        "This URL is outside the GameBanana catalog."
-    );
-    let mut reply = agent(timeout)
-        .get(url.as_str())
-        .header("Accept", "application/json")
-        .call()
-        .context("Could not reach GameBanana")?;
-    ensure!(
-        reply.status() == 200,
-        "GameBanana could not load the catalog (HTTP {}).",
-        reply.status().as_u16()
-    );
-    let bytes = reply
-        .body_mut()
-        .with_config()
-        .limit(4 << 20)
-        .read_to_vec()?;
-    parse_response(&bytes)
-}
-
-fn parse_response<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<Option<T>> {
-    // The search endpoint sends an empty 200 response when there are no matches.
-    if bytes.is_empty() {
-        return Ok(None);
-    }
-    serde_json::from_slice(bytes)
-        .map(Some)
-        .context("GameBanana returned an unreadable catalog response")
-}
-
-#[derive(Deserialize)]
-struct Game {
-    #[serde(rename = "_idRow")]
-    id: u64,
-}
-
-#[derive(Deserialize)]
-struct Feed {
-    #[serde(rename = "_aRecords")]
-    mods: Vec<Submission>,
-    #[serde(rename = "_aMetadata")]
-    meta: Metadata,
-}
-
-#[derive(Deserialize)]
-struct Metadata {
-    #[serde(rename = "_bIsComplete")]
-    complete: bool,
-}
-
-#[derive(Deserialize)]
-struct Submission {
-    #[serde(rename = "_idRow")]
-    id: u64,
-    #[serde(rename = "_sName")]
-    name: String,
-    #[serde(rename = "_sModelName")]
-    kind: String,
-    #[serde(rename = "_aGame")]
-    game: Option<Game>,
-    /// GameBanana flags mature content here. Such mods stay out of the browse list but can be searched for.
-    #[serde(rename = "_bHasContentRatings", default)]
-    rated: bool,
-    #[serde(rename = "_sInitialVisibility")]
-    visibility: Option<String>,
-    #[serde(rename = "_aSubmitter")]
-    author: Option<Named>,
-    #[serde(rename = "_sVersion")]
-    version: Option<String>,
-    #[serde(rename = "_aPreviewMedia")]
-    preview: Option<preview::Media>,
-}
-
-#[derive(Deserialize)]
-struct Named {
-    #[serde(rename = "_sName")]
-    name: String,
-}
-
-#[derive(Deserialize)]
-struct Profile {
-    #[serde(rename = "_idRow")]
-    id: u64,
-    #[serde(rename = "_sName")]
-    name: String,
-    #[serde(rename = "_aGame")]
-    game: Game,
-    #[serde(default, rename = "_aFiles")]
-    files: Vec<ReleaseFile>,
-    #[serde(rename = "_aSubmitter")]
-    author: Option<Named>,
-    #[serde(rename = "_sVersion")]
-    version: Option<String>,
-    #[serde(rename = "_aCategory")]
-    category: Option<Named>,
-    #[serde(rename = "_sText")]
-    description: Option<String>,
-    #[serde(rename = "_sLicense")]
-    licence: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ReleaseFile {
-    #[serde(rename = "_idRow")]
-    id: u64,
-    #[serde(rename = "_sFile")]
-    name: String,
-    /// 0 when GameBanana omits it or sends null: a size not listed, held to the most as the file arrives.
-    #[serde(default, rename = "_nFilesize", deserialize_with = "size_or_unknown")]
-    size: u64,
-    #[serde(rename = "_sDescription")]
-    description: Option<String>,
-    #[serde(rename = "_sVersion")]
-    version: Option<String>,
-    #[serde(default, rename = "_bIsArchived")]
-    archived: bool,
-}
-
-/// A listed size, or 0 for one GameBanana leaves out or sends as null.
-fn size_or_unknown<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-    Ok(Option::<u64>::deserialize(d)?.unwrap_or(0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    #[test]
-    fn mature_mods_are_recognised() {
-        assert!(mature(true, Some("hide")));
-        assert!(mature(true, None));
-        assert!(mature(false, Some("warn")));
-        assert!(!mature(false, Some("show")));
-        assert!(!mature(false, None));
+    fn words(query: &Query, page: u32) -> Vec<String> {
+        search_words(query, page)
+            .into_iter()
+            .map(|w| w.into_string().unwrap())
+            .collect()
     }
 
     #[test]
-    fn each_sort_asks_for_its_own_order() {
-        let url = |text: &str, sort| {
-            browse_url(
-                &Query {
-                    text: text.into(),
-                    sort,
-                },
-                2,
-            )
-            .to_string()
+    fn each_sort_asks_the_builder_for_its_own_order() {
+        assert_eq!(
+            words(&Query::default(), 1),
+            ["gamebanana", "search", "--sort", "default", "--page", "1"]
+        );
+        let names = [
+            Sort::Default,
+            Sort::MostDownloaded,
+            Sort::MostLiked,
+            Sort::Popular,
+            Sort::Newest,
+            Sort::Updated,
+        ]
+        .map(Sort::word);
+        // (the builder's own names, `mod gamebanana search --sort`)
+        assert_eq!(
+            names,
+            [
+                "default",
+                "most_downloaded",
+                "most_liked",
+                "popular",
+                "newest",
+                "updated"
+            ]
+        );
+        // (a search's words come after `--`: words that start with a dash are still words)
+        let search = Query {
+            text: "--replace sprint".into(),
+            sort: Sort::Newest,
         };
-        let feed = url("", Sort::Default);
-        assert!(feed.contains("/apiv11/Game/26242/Subfeed?"), "{feed}");
-        assert!(!feed.contains("_sSort"), "{feed}");
-        // every option the browse list offers, each its own order
-        let browsing = [
-            (Sort::MostDownloaded, "Generic_MostDownloaded"),
-            (Sort::MostLiked, "Generic_MostLiked"),
-            (Sort::Newest, "Generic_Newest"),
-            (Sort::Updated, "Generic_LatestUpdated"),
-        ];
-        assert_eq!(Sort::options(false)[1..], browsing.map(|(sort, _)| sort));
-        for (sort, order) in browsing {
-            let index = url("", sort);
-            assert!(index.contains("/apiv11/Mod/Index?"), "{index}");
-            assert!(
-                index.contains("_aFilters%5BGeneric_Game%5D=26242"),
-                "{index}"
-            );
-            assert!(
-                index.contains(&format!("_sSort={order}&"))
-                    || index.ends_with(&format!("_sSort={order}")),
-                "{index}"
-            );
-            assert!(index.contains("_nPage=2"), "{index}");
-            assert!(allowed(
-                &browse_url(
-                    &Query {
-                        text: String::new(),
-                        sort
-                    },
-                    1
-                ),
-                false
-            ));
-        }
-        // and every option a search offers
-        let searching = [
-            (Sort::Default, "best_match"),
-            (Sort::Popular, "popularity"),
-            (Sort::Newest, "date"),
-            (Sort::Updated, "udate"),
-        ];
-        assert_eq!(Sort::options(true), searching.map(|(sort, _)| sort));
-        for (sort, order) in searching {
-            let search = url("link", sort);
-            assert!(search.contains("/apiv11/Util/Search/Results?"), "{search}");
-            assert!(search.contains(&format!("_sOrder={order}")), "{search}");
-            assert!(!search.contains("_sSort"), "{search}");
-        }
+        assert_eq!(
+            words(&search, 3),
+            [
+                "gamebanana",
+                "search",
+                "--sort",
+                "newest",
+                "--page",
+                "3",
+                "--",
+                "--replace sprint"
+            ]
+        );
     }
 
     #[test]
@@ -571,57 +333,64 @@ mod tests {
     }
 
     #[test]
-    fn a_search_with_no_results_is_an_empty_page() -> Result<()> {
-        assert!(parse_response::<Feed>(b"")?.is_none());
-        assert!(parse_response::<Feed>(b"<html>").is_err());
-        Ok(())
+    fn a_page_of_results_is_read_from_the_builders_answer() {
+        let page = listing(&json!({"mods": [
+            {"mod": 7, "name": "L3 Sprint", "author": "Someone", "version": "1.2", "page": "https://gamebanana.com/mods/7",
+             "preview": "https://images.gamebanana.com/img/ss/mods/a.jpg", "install": "single", "mature": false},
+            {"mod": 8, "name": "Other", "author": null, "version": "", "page": "https://gamebanana.com/mods/8",
+             "preview": "https://example.com/img/b.jpg", "install": "multiple", "mature": true},
+            {"mod": 9, "name": "Odd", "install": "unsupported"},
+            {"mod": 10, "name": "Unread", "install": "unknown"},
+            {"name": "no number"}
+        ], "page": 1, "has_next": true}));
+        assert!(page.has_next);
+        let ids: Vec<u64> = page.mods.iter().map(|e| e.id).collect();
+        assert_eq!(ids, [7, 8, 9, 10]);
+        let installs: Vec<OnlineInstall> = page.mods.iter().map(|e| e.install).collect();
+        assert_eq!(
+            installs,
+            [
+                OnlineInstall::Single,
+                OnlineInstall::Multiple,
+                OnlineInstall::Unsupported,
+                OnlineInstall::Unknown
+            ]
+        );
+        assert_eq!(
+            page.mods[0].preview.as_ref().map(Url::as_str),
+            Some("https://images.gamebanana.com/img/ss/mods/a.jpg")
+        );
+        // (a picture only from GameBanana's own image host)
+        assert!(page.mods[1].preview.is_none());
+        assert_eq!(page.mods[1].author, "");
+        assert!(
+            listing(&json!({"mods": [], "page": 1, "has_next": false}))
+                .mods
+                .is_empty()
+        );
     }
 
     #[test]
-    fn a_discovery_action_counts_only_current_files() -> Result<()> {
-        let mut item: serde_json::Value = serde_json::from_str(
-            r#"{"Url().sProfileUrl()": "https://gamebanana.com/mods/123", "Files().aFiles()": {
-                "4": {"_idRow": 4, "_sFile": "current.zip", "_nFilesize": 100},
-                "5": {"_idRow": 5, "_sFile": "old.zip", "_nFilesize": 100, "_bIsArchived": true}
-            }}"#,
-        )?;
-        let choice = |value| serde_json::from_value::<FileListing>(value).ok()?.choice();
-        assert_eq!(choice(item.clone()), Some((123, OnlineInstall::Single)));
-        item["Files().aFiles()"]["5"]["_bIsArchived"] = false.into();
-        assert_eq!(choice(item.clone()), Some((123, OnlineInstall::Multiple)));
-        item["Files().aFiles()"] = serde_json::json!([]);
-        assert_eq!(choice(item.clone()), Some((123, OnlineInstall::None)));
-        item["Files().aFiles()"] =
-            serde_json::json!([{"_idRow": 4, "_sFile": "current.rar", "_nFilesize": 100}]);
-        assert_eq!(choice(item.clone()), Some((123, OnlineInstall::Single)));
-        item["Files().aFiles()"][0]["_sFile"] = "current.7z".into();
-        assert_eq!(choice(item.clone()), Some((123, OnlineInstall::Single)));
-        item["Files().aFiles()"][0]["_sFile"] = "current.tar".into();
-        assert_eq!(
-            choice(item.clone()),
-            Some((123, OnlineInstall::Unsupported))
-        );
-        // (a size left out or null: the file is still offered, its size not listed)
-        item["Files().aFiles()"] = serde_json::json!([{"_idRow": 4, "_sFile": "current.zip"}]);
-        assert_eq!(choice(item.clone()), Some((123, OnlineInstall::Single)));
-        item["Files().aFiles()"][0]["_nFilesize"] = serde_json::Value::Null;
-        assert_eq!(choice(item.clone()), Some((123, OnlineInstall::Single)));
-        let file: ReleaseFile = serde_json::from_value(
-            serde_json::json!({"_idRow": 4, "_sFile": "a.zip", "_nFilesize": null}),
-        )?;
-        assert_eq!(file.size, 0);
-        item["Url().sProfileUrl()"] = "https://example.com/mods/123".into();
-        assert_eq!(choice(item), None);
+    fn a_mods_page_is_read_from_the_builders_answer() -> Result<()> {
+        let page = details_of(&json!({
+            "mod": 7, "name": "L3 Sprint", "author": "Someone", "version": "1.2", "category": "Gameplay",
+            "description": "Sprint.\n\nWith L3.", "licence": "", "page": "https://gamebanana.com/mods/7",
+            "pictures": ["https://images.gamebanana.com/img/ss/mods/a.jpg", "https://example.com/b.jpg"], "mature": false,
+            "files": [
+                {"file": 3, "name": "sprint.zip", "size": 2048, "description": "PC", "version": "1.2",
+                 "archived": false, "installable": true, "url": "https://gamebanana.com/dl/3"},
+                {"file": 4, "name": "sprint.tar", "size": 0, "description": "", "version": "",
+                 "archived": false, "installable": false, "url": "https://gamebanana.com/dl/4"}
+            ],
+            "installed": [{"id": "local/l3-sprint", "file": 3}]
+        }))?;
+        assert_eq!(page.name, "L3 Sprint");
+        assert_eq!(page.description, "Sprint.\n\nWith L3.");
+        assert_eq!(page.pictures.len(), 1);
+        assert_eq!(page.files.len(), 2);
+        assert!(page.files[0].installable && !page.files[1].installable);
+        assert_eq!(page.files[1].version, None);
+        assert!(details_of(&json!({"name": "no number"})).is_err());
         Ok(())
-    }
-
-    #[test]
-    fn profile_descriptions_keep_paragraphs_and_render_as_plain_text() {
-        assert_eq!(
-            plain_description(
-                "<h2>Changes</h2>\n<p>New <b>models</b> &amp; textures.<br>Choose a version.</p><script>hidden</script>"
-            ),
-            "Changes\n\nNew models & textures.\n\nChoose a version."
-        );
     }
 }

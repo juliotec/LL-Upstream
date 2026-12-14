@@ -233,6 +233,23 @@ pub(crate) fn mod_command_in(home: &Path, profile: &Path) -> Result<std::process
     ctx.mod_command(&version.folder.join(process::executable()))
 }
 
+/// Whether the builder of the profile being edited lists `capability` in its `info` (asked once per program, as
+/// [`builder_cli::can`] remembers).
+pub(crate) fn mod_builder_can(home: &Path, capability: &str) -> Result<bool> {
+    mod_builder_can_in(home, &crate::modpacks::editing(home)?, capability)
+}
+
+/// [`mod_builder_can`] for the builder of `profile`.
+pub(crate) fn mod_builder_can_in(home: &Path, profile: &Path, capability: &str) -> Result<bool> {
+    let version = versions::for_profile(home, profile)?;
+    let ctx = process::Context::for_scope(home, profile)?;
+    builder_cli::can(
+        &ctx,
+        &version.folder.join(process::executable()),
+        capability,
+    )
+}
+
 /// Run a mod query against the exact builder that will compile or launch this profile.
 /// A new installation in the build wizard may not appear in the Versions tab yet.
 pub(crate) fn mod_command_for(

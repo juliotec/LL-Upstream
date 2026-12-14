@@ -113,6 +113,8 @@ export global Mods {
     // (the selected repository is Longshot Mods, built in: it has no Remove)
     in property <bool> sheet-built-in;
     in-out property <bool> gamebanana-enabled;
+    // The builder has GameBanana (its `info` lists it): an older one has none, and the page says so.
+    in property <bool> gamebanana-available;
     callback default-sources(bool, bool);
     in property <[string]> source-options;
     in property <int> source-index;
@@ -130,6 +132,8 @@ export global Mods {
     in property <float> download-fraction: -1;
     // (a confirmed large download: its progress shows in the review dialog while it runs)
     in property <bool> download-dialog;
+    // Stops the GameBanana download under way (the builder's call is cancelled).
+    callback cancel-download();
     in property <int> online-file-count;
     in property <[OnlineModRow]> online-rows;
     in property <[OnlineFileRow]> online-files;
@@ -408,6 +412,8 @@ component ModListRow inherits ListCard {
         ((!root.online && !root.entry.installed)
             || ((!root.entry.installed || root.entry.update != "")
                 && (root.install-choice == OnlineInstall.single || root.install-choice == OnlineInstall.multiple)));
+    // (a GameBanana mod installed here with an update the builder lists)
+    private property <bool> updates: root.online && root.entry.installed && root.entry.update != "";
     private property <string> install-label: root.online && root.entry.installed ? Locale.t("Update")
         : root.install-choice == OnlineInstall.multiple ? Locale.t("Choose a file") : Locale.t("Install");
     function choose() {
@@ -597,13 +603,15 @@ component ModListRow inherits ListCard {
         height: 30px;
         size: 13px;
         horizontal-padding: 10px;
-        icon: root.install-choice == OnlineInstall.multiple ? @image-url("icons/file.svg") : @image-url("icons/download.svg");
-        primary: root.install-choice != OnlineInstall.multiple;
+        icon: root.install-choice == OnlineInstall.multiple && !root.updates ? @image-url("icons/file.svg") : @image-url("icons/download.svg");
+        primary: root.install-choice != OnlineInstall.multiple || root.updates;
         label: root.install-label;
         accessible-label: root.install-label + " · " + root.entry.name;
         enabled: Mods.free;
         clicked => {
-            if root.install-choice == OnlineInstall.single {
+            // (an update installs the file the builder lists as the update, even when the mod has several: the other
+            // files stay in the side card's list, as variants)
+            if root.install-choice == OnlineInstall.single || root.updates {
                 // (the job chooses the row first, so the side card follows the download)
                 Mods.online-select("online-install", root.i);
             } else {
@@ -1125,9 +1133,16 @@ export component DefaultModSourcesDialog inherits ModalLayer {
                     checked: true;
                     enabled: false;
                 }
+                // (starts as the builder has it, which is per PC: a second launcher home does not turn it off unasked)
                 banana := CheckBox {
                     text: "GameBanana";
-                    enabled: !Mods.busy;
+                    checked: Mods.gamebanana-enabled;
+                    visible: Mods.gamebanana-available;
+                    enabled: !Mods.busy && Mods.gamebanana-available;
+                }
+                if !Mods.gamebanana-available: Note {
+                    text: Locale.t("GameBanana needs a newer Longshot.");
+                    font-size: 13px;
                 }
             }
 
@@ -1147,7 +1162,7 @@ export component DefaultModSourcesDialog inherits ModalLayer {
                     label: Locale.t("Continue");
                     primary: true;
                     enabled: !Mods.busy;
-                    clicked => { Mods.default-sources(longshot.checked, banana.checked); }
+                    clicked => { Mods.default-sources(longshot.checked, banana.checked && Mods.gamebanana-available); }
                 }
             }
         }
@@ -1173,11 +1188,15 @@ export component RepositorySheet inherits ModalLayer {
                 font-size: 13px;
             }
 
-            CheckBox {
+            if Mods.gamebanana-available: CheckBox {
                 text: "GameBanana";
                 enabled: !Mods.busy;
                 checked <=> Mods.gamebanana-enabled;
                 toggled => { Mods.action(self.checked ? "gamebanana-enable" : "gamebanana-disable"); }
+            }
+            if !Mods.gamebanana-available: Note {
+                text: Locale.t("GameBanana needs a newer Longshot.");
+                font-size: 13px;
             }
 
             HorizontalLayout {
@@ -2238,8 +2257,36 @@ export component ModsPage inherits Rectangle {
             if root.online-selection && !Mods.online-loaded && Mods.online-error == "": Note {
                 text: Locale.t("Loading…");
             }
-            if root.online-selection && Mods.download-index >= 0 && Mods.download-index == Mods.online-selected-index: ProgressBar {
-                fraction: Mods.download-fraction;
+            if root.online-selection && Mods.download-index >= 0 && Mods.download-index == Mods.online-selected-index: HorizontalLayout {
+                spacing: 10px;
+                cross-axis-alignment: center;
+                ProgressBar {
+                    horizontal-stretch: 1;
+                    fraction: Mods.download-fraction;
+                }
+                Action {
+                    label: Locale.t("Cancel");
+                    size: 13px;
+                    preferred-height: 30px;
+                    enabled: Mods.busy;
+                    clicked => { Mods.cancel-download(); }
+                }
+            }
+            // (an installed mod's GameBanana update: its plan's download, cancellable as the catalog's)
+            if !root.online-selection && Mods.section == "installed" && Mods.download-index >= 0 && Mods.download-index == Mods.index: HorizontalLayout {
+                spacing: 10px;
+                cross-axis-alignment: center;
+                ProgressBar {
+                    horizontal-stretch: 1;
+                    fraction: Mods.download-fraction;
+                }
+                Action {
+                    label: Locale.t("Cancel");
+                    size: 13px;
+                    preferred-height: 30px;
+                    enabled: Mods.busy;
+                    clicked => { Mods.cancel-download(); }
+                }
             }
             if root.online-selection && Mods.online-loaded: GameBananaFiles {
                 max-list-height: min(root.height * 0.22, 185px);
@@ -2392,8 +2439,19 @@ export component ModsReviewDialog inherits ModalLayer {
             foot := VerticalLayout {
                 spacing: 10px;
 
-                if Mods.busy && Mods.download-dialog: ProgressBar {
-                    fraction: Mods.download-fraction;
+                if Mods.busy && Mods.download-dialog: HorizontalLayout {
+                    spacing: 10px;
+                    cross-axis-alignment: center;
+                    ProgressBar {
+                        horizontal-stretch: 1;
+                        fraction: Mods.download-fraction;
+                    }
+                    Action {
+                        label: Locale.t("Cancel");
+                        size: 13px;
+                        preferred-height: 30px;
+                        clicked => { Mods.cancel-download(); }
+                    }
                 }
 
                 if Mods.status != "" && !Mods.status-error: CopyText {

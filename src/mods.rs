@@ -9,7 +9,6 @@ pub(crate) mod local;
 mod old_format;
 mod online;
 pub(crate) use online::preview::decode as decode_picture;
-mod origin;
 mod pick;
 mod reorder;
 mod settings;
@@ -25,7 +24,6 @@ mod words;
 use crate::{Locale, MainWindow, Mods, ReorderMath};
 use anyhow::{Context, Result, ensure};
 pub use builder::store_gc;
-pub(crate) use origin::forget_profile as forget_profile_origins;
 use serde_json::Value;
 use slint::ComponentHandle;
 use std::{
@@ -59,6 +57,7 @@ pub(crate) fn refused(code: &str) -> anyhow::Error {
     builder::Refused {
         code: code.into(),
         text: code.into(),
+        profile_op: true,
     }
     .into()
 }
@@ -91,8 +90,14 @@ enum CatalogSource {
 
 struct Screen {
     deadline: Option<std::time::Instant>,
+    /// The Cancel of the job running ([`builder::begin_job`]'s): its GameBanana calls stop when it is raised.
+    cancel: builder::CancelToken,
     section: Section,
     online: Option<online::Browser>,
+    /// The builder has GameBanana (its `info` lists the capability): Add mods offers it, Manage repositories turns it
+    /// on or off.
+    gamebanana_available: bool,
+    /// GameBanana is on for this PC (the builder's `mod gamebanana status`).
     gamebanana_enabled: bool,
     online_error: String,
     choosing_default_sources: bool,
@@ -145,8 +150,8 @@ struct Screen {
     source_keys: std::collections::HashMap<String, String>,
     /// The URL of the source the last action added (its card says "Added"), or empty.
     added_source: String,
-    /// This profile's mods that came from GameBanana, by mod id, and their pictures by GameBanana id.
-    origins: std::collections::BTreeMap<String, origin::Origin>,
+    /// The pictures of the GameBanana mods this profile's mods came from (the builder keeps where each came from, its
+    /// `installed` rows' `gamebanana`), by GameBanana number.
     origin_pictures: std::collections::HashMap<u64, slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
     /// The command being run imports over mods the profile has (an update): it waits for the game to close (set by the
     /// confirm, taken by `change`).
@@ -156,8 +161,10 @@ struct Screen {
 impl Default for Screen {
     fn default() -> Self {
         Self {
+            cancel: builder::CancelToken::default(),
             section: Section::default(),
             online: None,
+            gamebanana_available: false,
             gamebanana_enabled: false,
             online_error: String::new(),
             choosing_default_sources: false,
@@ -195,7 +202,6 @@ impl Default for Screen {
             code_pending: false,
             source_keys: Default::default(),
             added_source: String::new(),
-            origins: Default::default(),
             origin_pictures: Default::default(),
             overwriting: false,
         }
@@ -218,8 +224,6 @@ struct Review {
     local: Vec<local::Import>,
     /// Keeps an unpacked archive alive until this review is confirmed or dismissed.
     scratch: Option<tempfile::TempDir>,
-    /// Keeps the staged download alive until this review is confirmed or dismissed.
-    download: Option<tempfile::TempDir>,
     /// The path an import reads and what it held when reviewed: a change since refuses the import.
     picked: Option<(PathBuf, pick::Picked)>,
     /// The safe answer's label (Cancel when empty) and the other one's (Confirm when empty).
@@ -238,22 +242,17 @@ struct Review {
     accepts: Vec<trust::Shown>,
     /// The mod its confirm switches on after allowing it: one that was off when its warning was asked for.
     switch_on: Option<String>,
-    /// The mods its confirm adds, imports or removes, by id: where they came from is remembered or forgotten with it.
+    /// The mods its confirm adds, imports or installs, by id.
     ids: Vec<String>,
-    /// An import's mods as it writes them: each one's slug and name (the confirm checks the profile has none again).
-    imports: Vec<(String, String)>,
-    /// The mods of the profile an update imports over (refused otherwise).
-    overwrites: Vec<String>,
-    /// A GameBanana download: where it came from, kept once it is installed.
-    origin: Option<Pending>,
-    /// A large GameBanana download its confirm starts: nothing is downloaded before.
+    /// An import with no plan (a builder from before import plans): each mod's slug and name, which the confirm checks
+    /// the profile still does not have.
+    unplanned_imports: Vec<(String, String)>,
+    /// A GameBanana file the builder planned: its confirm installs it.
+    gamebanana: Option<online::Install>,
+    /// A large GameBanana file its confirm installs: nothing is downloaded before.
     fetch: Option<online::Fetch>,
-}
-
-/// What a reviewed GameBanana download keeps once installed: where it came from, and its picture when the list had it.
-struct Pending {
-    origin: origin::Origin,
-    picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    /// Its confirm waits for the game to close: it may write over mods whose files the game has open.
+    waits_for_game: bool,
 }
 
 /// One section of a review or of the side card: a label, then its lines as `text` (paragraphs), `list` (one item a line),
@@ -352,7 +351,8 @@ impl Screen {
             Ok(Ok(())) => true,
             Ok(Err(error)) => {
                 self.message = self.say(&error);
-                self.failed = true;
+                // (GameBanana off: the page's state, said, not a failure)
+                self.failed = !self.gamebanana_off_seen(&error);
                 false
             }
             Err(_) => {
@@ -371,10 +371,22 @@ impl Screen {
     /// A failure in the page's words: the launcher's for a refusal it knows, else the builder's own.
     fn say(&self, error: &anyhow::Error) -> String {
         if let Some(refused) = error.downcast_ref::<builder::Refused>() {
+            // (not_found means "no longer in the profile" only for an op on the profile's mods)
+            if refused.code == "not_found" && !refused.profile_op {
+                return refused.text.clone();
+            }
             return self
                 .words
                 .refusal(&refused.code)
                 .unwrap_or_else(|| refused.text.clone());
+        }
+        if let Some(stopped) = error.downcast_ref::<builder::Cancelled>() {
+            return if stopped.installing {
+                self.words
+                    .t("The install was stopped. The mods it had already added are kept.")
+            } else {
+                self.words.t("The download was cancelled.")
+            };
         }
         if error.is::<trust::Unchecked>() {
             return self.words.t(trust::Unchecked::TEXT);
@@ -395,6 +407,8 @@ pub(crate) fn review_paragraphs(text: slint::SharedString) -> slint::ModelRc<sli
 
 pub fn bind(ui: &MainWindow, root: &Path) {
     ui.global::<Mods>().on_review_paragraphs(review_paragraphs);
+    // (a GameBanana download stopped: the builder's call is cancelled, the page's job then ends with it, #482)
+    ui.global::<Mods>().on_cancel_download(builder::cancel);
     let screen = Arc::new(Mutex::new(Screen::default()));
     let weak = ui.as_weak();
     let filtering = Arc::clone(&screen);
@@ -410,7 +424,7 @@ pub fn bind(ui: &MainWindow, root: &Path) {
         }
     });
     let weak = ui.as_weak();
-    let selection = Arc::clone(&screen);
+    let (selection, selection_home) = (Arc::clone(&screen), root.to_owned());
     ui.global::<Mods>().on_select(move |index| {
         let Some(ui) = weak.upgrade() else { return };
         if ui.global::<Mods>().get_busy() {
@@ -426,7 +440,7 @@ pub fn bind(ui: &MainWindow, root: &Path) {
                 screen.paint(&ui);
             }
         }
-        check_gamebanana(&ui, &selection, true);
+        check_gamebanana(&ui, &selection_home, &selection, true);
     });
     let root = root.to_owned();
     let (browsing, home) = (Arc::clone(&screen), root.clone());
@@ -451,7 +465,7 @@ pub fn bind(ui: &MainWindow, root: &Path) {
                         online::retry_profile(id);
                     }
                     if let Some(id) = fetch.filter(|id| online::claim_profile(*id)) {
-                        fetch_profile(&ui, &browsing, id);
+                        fetch_profile(&ui, &home, &browsing, id);
                     }
                 }
                 return;
@@ -646,13 +660,17 @@ pub fn bind(ui: &MainWindow, root: &Path) {
         if action == "add" {
             m.set_entry("".into());
         }
+        // (a GameBanana update from Installed: its plan downloads the file, followed in the side card)
+        if action == "update" && screen.guard().updates_from_gamebanana() {
+            follow_download(&ui, m.get_index(), false);
+        }
         // (a large download's confirm: the transfer starts with it, and its progress shows in the dialog)
         if action == "confirm"
             && screen
                 .guard()
                 .review
                 .as_ref()
-                .is_some_and(|r| r.fetch.is_some())
+                .is_some_and(|r| r.fetch.is_some() || r.gamebanana.is_some())
         {
             follow_download(&ui, -1, true);
         }
@@ -753,7 +771,7 @@ fn read_in_background(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>,
                 state.adopt(read);
                 state.paint(&ui);
             }
-            check_gamebanana(&ui, &screen, false);
+            check_gamebanana(&ui, &root, &screen, false);
         });
     });
 }
@@ -768,6 +786,7 @@ enum More {
     Online {
         query: online::Query,
         page: u32,
+        identity: Option<(PathBuf, PathBuf)>,
     },
 }
 
@@ -787,9 +806,11 @@ fn read_more(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>, online: 
     let more = {
         let state = screen.guard();
         if online {
-            state
-                .online_next_page()
-                .map(|(query, page)| More::Online { query, page })
+            state.online_next_page().map(|(query, page)| More::Online {
+                query,
+                page,
+                identity: state.identity.clone(),
+            })
         } else {
             state.more_request().map(|(command, page)| More::Catalog {
                 command,
@@ -819,8 +840,16 @@ fn read_more(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>, online: 
                 let data = builder::run(&root, &command, identity.as_ref(), Some(deadline));
                 Read::Catalog(page, data.map(|(data, _)| data))
             }
-            More::Online { query, page } => {
-                let listing = online::fetch_page(&query, page);
+            More::Online {
+                query,
+                page,
+                identity,
+            } => {
+                let asker = online::Asker {
+                    root: &root,
+                    identity: identity.as_ref(),
+                };
+                let listing = online::fetch_page(asker, &query, page);
                 Read::Online(query, page, listing)
             }
         };
@@ -848,10 +877,15 @@ fn read_more(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>, online: 
 
 /// A catalog mod's profile fetched off the window's thread, then shown if the page is free (a job paints it when it
 /// ends, else choosing the mod again shows it).
-fn fetch_profile(ui: &MainWindow, screen: &Arc<Mutex<Screen>>, id: u64) {
-    let (screen, weak) = (Arc::clone(screen), ui.as_weak());
+fn fetch_profile(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>, id: u64) {
+    let identity = screen.guard().identity.clone();
+    let (screen, weak, root) = (Arc::clone(screen), ui.as_weak(), root.to_owned());
     std::thread::spawn(move || {
-        let fetched = online::fetch_profile(id);
+        let asker = online::Asker {
+            root: &root,
+            identity: identity.as_ref(),
+        };
+        let fetched = online::fetch_profile(asker, id);
         let _ = weak.upgrade_in_event_loop(move |ui| {
             // (a job holds the screen's lock until it ends: the window does not wait on it)
             if ui.global::<Mods>().get_busy() {
@@ -870,14 +904,59 @@ fn fetch_profile(ui: &MainWindow, screen: &Arc<Mutex<Screen>>, id: u64) {
 /// The GameBanana mod the selected installed mod came from, read in the background: once it is in, the side card offers
 /// its update. `chosen`: the player chose the mod just now, so a fetch that failed before is tried again (otherwise a
 /// failure waits for that choice, rather than being retried after every job).
-fn check_gamebanana(ui: &MainWindow, screen: &Arc<Mutex<Screen>>, chosen: bool) {
+fn check_gamebanana(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>, chosen: bool) {
     let id = screen.guard().gamebanana_to_check();
     if chosen && let Some(id) = id {
         online::retry_profile(id);
     }
     if let Some(id) = id.filter(|id| online::claim_profile(*id)) {
-        fetch_profile(ui, screen, id);
+        fetch_profile(ui, root, screen, id);
     }
+    if chosen {
+        online::retry_updates();
+    }
+    let (profile, identity) = {
+        let state = screen.guard();
+        (state.updates_to_check(), state.identity.clone())
+    };
+    if let Some(profile) = profile {
+        fetch_updates(ui, root, screen, profile, identity);
+    }
+}
+
+/// The builder's `gamebanana updates` of the page's profile read off the window's thread: once it is in, the installed
+/// mods it lists offer their update.
+fn fetch_updates(
+    ui: &MainWindow,
+    root: &Path,
+    screen: &Arc<Mutex<Screen>>,
+    profile: PathBuf,
+    identity: Option<(PathBuf, PathBuf)>,
+) {
+    let (screen, weak, root) = (Arc::clone(screen), ui.as_weak(), root.to_owned());
+    std::thread::spawn(move || {
+        let asker = online::Asker {
+            root: &root,
+            identity: identity.as_ref(),
+        };
+        let read = online::fetch_updates(asker, &profile);
+        if let Err(error) = &read {
+            eprintln!("could not read the GameBanana mods' updates: {error:#}");
+        }
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if ui.global::<Mods>().get_busy() {
+                return;
+            }
+            let mut state = screen.guard();
+            // (read with GameBanana off: shown off)
+            if let Err(error) = &read
+                && !state.gamebanana_off_seen(error)
+            {
+                return;
+            }
+            state.paint(&ui);
+        });
+    });
 }
 
 /// One of the page's actions off the window's thread, then the page painted again; its failure said on the page.
@@ -892,6 +971,8 @@ fn start(
         return;
     }
     JOBS.fetch_add(1, Ordering::AcqRel);
+    // (the Cancel button reaches this job from now on, its own token: one pressed before it reads it still counts)
+    let cancel = builder::begin_job();
     m.set_loading(false);
     // (a read of more results still on its way is retired: its page is dropped, and the next read need not wait for it)
     m.set_loading_more(false);
@@ -907,6 +988,7 @@ fn start(
         let (changed, ok) = {
             let mut state = screen.guard();
             state.words = Words { lang };
+            state.cancel = cancel;
             state.changed_switch.clear();
             let ok = state.run_job(|state| work(state, &root));
             let keys = std::mem::take(&mut state.changed_switch);
@@ -954,7 +1036,7 @@ fn start(
             {
                 mods.invoke_action(action.into());
             }
-            check_gamebanana(&ui, &screen, false);
+            check_gamebanana(&ui, &root, &screen, false);
         });
     });
 }
@@ -963,7 +1045,8 @@ thread_local! {
     static DOWNLOAD_TIMER: slint::Timer = slint::Timer::default();
 }
 
-/// Follows a GameBanana download in the side card of its mod until the page is no longer busy.
+/// Follows a GameBanana download (the builder's plan or install of a file) in the side card of its mod until the page
+/// is no longer busy.
 fn show_download(ui: &MainWindow, row: i32) {
     follow_download(ui, row, false);
 }

@@ -1,8 +1,8 @@
-//! The catalog's first preview per mod. Workers only fetch and decode images. Slint changes its model on the UI thread.
-use super::{agent, is_https};
+//! The pictures of GameBanana's mods, at the addresses the builder gives (its `search`'s `preview`, its `details`'
+//! `pictures`): only on GameBanana's own image host. Workers only fetch and decode images. Slint changes its model on
+//! the UI thread.
 use crate::{MainWindow, Mods};
 use image::ImageReader;
-use serde::Deserialize;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer};
 use std::{
     io::Cursor,
@@ -19,52 +19,21 @@ const WORKERS: usize = 3;
 static NEXT_BATCH: AtomicI32 = AtomicI32::new(1);
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
-#[derive(Deserialize)]
-pub(super) struct Media {
-    #[serde(rename = "_aImages")]
-    images: Option<Vec<Picture>>,
+fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(timeout))
+        .build()
+        .into()
 }
 
-impl Media {
-    pub(super) fn first(&self) -> Option<Url> {
-        self.images.as_ref()?.iter().find_map(Picture::url)
-    }
-}
-
-#[derive(Deserialize)]
-struct Picture {
-    #[serde(rename = "_sBaseUrl")]
-    base: Option<String>,
-    #[serde(rename = "_sFile")]
-    original: Option<String>,
-    #[serde(rename = "_sFile100")]
-    small: Option<String>,
-    #[serde(rename = "_sFile220")]
-    standard: Option<String>,
-    #[serde(rename = "_sFile530")]
-    large: Option<String>,
-}
-
-impl Picture {
-    fn url(&self) -> Option<Url> {
-        let mut base = Url::parse(self.base.as_deref()?).ok()?;
-        if !allowed(&base) {
-            return None;
-        }
-        let files = [&self.standard, &self.small, &self.large, &self.original];
-        let name = files.into_iter().flatten().find(|name| {
-            !matches!(name.as_str(), "" | "." | "..")
-                && name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        })?;
-        base.path_segments_mut().ok()?.pop_if_empty().push(name);
-        Some(base)
-    }
-}
-
-fn allowed(url: &Url) -> bool {
-    is_https(url)
+/// A picture the launcher may fetch: on GameBanana's image host, over HTTPS, nothing else in its address.
+pub(super) fn allowed(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none()
         && url.host_str() == Some(IMAGE_HOST)
@@ -241,24 +210,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_first_valid_preview_prefers_the_standard_thumbnail() -> anyhow::Result<()> {
-        let media: Media = serde_json::from_str(
-            r#"{"_aImages": [
-            {"_sBaseUrl": "https://example.com/img/ss/mods", "_sFile":"offsite.jpg"},
-            {"_sBaseUrl": "https://images.gamebanana.com/img/ss/mods/", "_sFile220":"small.jpg", "_sFile530":"large.jpg"}
-        ]}"#,
-        )?;
-        assert_eq!(
-            media.first().unwrap().as_str(),
-            "https://images.gamebanana.com/img/ss/mods/small.jpg"
-        );
-        let invalid: Media = serde_json::from_str(
-            r#"{"_aImages": [
-            {"_sBaseUrl": "https://images.gamebanana.com/img/ss/mods", "_sFile220":"../escape.jpg"}
-        ]}"#,
-        )?;
-        assert!(invalid.first().is_none());
-        Ok(())
+    fn only_gamebanana_pictures_are_fetched() {
+        let check = |url| allowed(&Url::parse(url).unwrap());
+        assert!(check("https://images.gamebanana.com/img/ss/mods/a.jpg"));
+        assert!(!check("http://images.gamebanana.com/img/ss/mods/a.jpg"));
+        assert!(!check("https://images.gamebanana.com:444/img/a.jpg"));
+        assert!(!check("https://images.gamebanana.com/other/a.jpg"));
+        assert!(!check("https://images.gamebanana.com/img/a.jpg?x=1"));
+        assert!(!check("https://example.com/img/a.jpg"));
+        assert!(!check("https://me@images.gamebanana.com/img/a.jpg"));
     }
 
     #[test]

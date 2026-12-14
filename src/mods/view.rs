@@ -532,8 +532,12 @@ impl Screen {
         let origin = self.origin_of(row);
         if let Some(about) = about(&[&row["manifest"], row]) {
             parts.push(Part::new(w.t("ABOUT"), "text", vec![about]));
-        } else if let Some(origin) = origin.filter(|o| !o.description.is_empty()) {
-            parts.push(Part::document(w.t("ABOUT"), &origin.description));
+        } else if let Some(page) = origin
+            .as_ref()
+            .and_then(|o| self.gamebanana_page(o))
+            .filter(|p| !p.description().is_empty())
+        {
+            parts.push(Part::document(w.t("ABOUT"), page.description()));
         }
         let mut asks = names(&row["manifest"]["permissions"]["required"]);
         if !asks.is_empty() {
@@ -580,27 +584,26 @@ impl Screen {
         parts
     }
 
-    /// Where an installed mod came from, when it is a GameBanana download (Installed's rows only).
-    pub(super) fn origin_of(&self, row: &Value) -> Option<&super::origin::Origin> {
+    /// Where an installed mod came from, when the builder installed it from GameBanana (Installed's rows only).
+    pub(super) fn origin_of(&self, row: &Value) -> Option<super::online::Origin> {
         if self.section != Section::Installed {
             return None;
         }
-        self.origins.get(field(row, "id"))
+        super::online::Origin::of(row)
     }
 
-    /// This profile's GameBanana origins read again, with the pictures the cache has; and whether GameBanana is on.
-    pub(super) fn load_origins(&mut self, root: &Path) {
-        if let Ok(settings) = crate::home::settings(root) {
-            self.gamebanana_enabled = settings["gameBananaEnabled"] == true;
-        }
-        let profile = match &self.identity {
-            Some((profile, _)) => Some(profile.clone()),
-            None => crate::modpacks::editing(root).ok(),
-        };
-        self.origins = profile.map_or_else(Default::default, |p| super::origin::read(root, &p));
-        for id in self.origins.values().map(|o| o.gamebanana) {
+    /// The pictures the cache keeps of the GameBanana mods the profile's mods came from (read once the rows are in).
+    fn load_origin_pictures(&mut self, root: &Path) {
+        let ids: Vec<u64> = self
+            .rows
+            .iter()
+            .chain(&self.profile_mods)
+            .filter_map(super::online::Origin::of)
+            .map(|o| o.gamebanana)
+            .collect();
+        for id in ids {
             if !self.origin_pictures.contains_key(&id)
-                && let Some(pixels) = super::origin::picture(root, id)
+                && let Some(pixels) = super::online::picture(root, id)
             {
                 self.origin_pictures.insert(id, pixels);
             }
@@ -863,9 +866,8 @@ impl Screen {
         {
             self.permissions = super::words::Permissions::parse(&table);
         }
-        if section != Section::Sources {
-            self.load_origins(root);
-        }
+        // (whether the builder has GameBanana, and whether it is on: Add mods and the repositories' sheet both say)
+        self.read_gamebanana(root);
         let cmd = match section {
             Section::Installed => args(&["installed"]),
             Section::Discover => self.search_command(0),
@@ -987,6 +989,9 @@ impl Screen {
             }
         }
         self.select(0);
+        if section != Section::Sources {
+            self.load_origin_pictures(root);
+        }
         Ok(())
     }
 
@@ -1122,11 +1127,13 @@ impl Screen {
             .into(),
         );
         let origin = self.origin_of(row);
+        let page = origin.as_ref().and_then(|o| self.gamebanana_page(o));
         let author = Some(field(&row["manifest"], "author"))
             .filter(|a| !a.is_empty())
-            .or(origin.map(|o| o.author.as_str()))
+            .or(page.as_ref().map(|p| p.author()))
             .unwrap_or("");
         let version = origin
+            .as_ref()
             .map(|o| o.version.as_str())
             .filter(|v| !v.is_empty())
             .or(row["version"].as_str())
@@ -1441,7 +1448,9 @@ impl Screen {
             Section::Installed if origin.is_some() => origin.map_or_else(Vec::new, |o| {
                 vec![
                     "GameBanana".to_owned(),
-                    o.author.clone(),
+                    self.gamebanana_page(&o)
+                        .map(|p| p.author().to_owned())
+                        .unwrap_or_default(),
                     shown_version(&o.version),
                 ]
             }),
@@ -1568,13 +1577,14 @@ impl Screen {
         let origin = self.origin_of(r);
         ModRow {
             preview: origin
+                .as_ref()
                 .and_then(|o| self.origin_pictures.get(&o.gamebanana))
                 .or_else(|| self.catalog_icons.get(field(r, "icon")))
                 .cloned()
                 .map_or_else(slint::Image::default, slint::Image::from_rgba8),
             // (its page on the web: GameBanana's for a download from there, else where its source is)
-            browser_url: if let Some(origin) = origin.filter(|o| link_ok(&o.url)) {
-                origin.url.as_str().into()
+            browser_url: if let Some(origin) = &origin {
+                origin.page().into()
             } else if self.section != Section::Sources {
                 source_code(r)
                     .filter(|url| link_ok(url))
@@ -1632,7 +1642,7 @@ impl Screen {
             return update.to_owned();
         }
         self.origin_of(row)
-            .and_then(|o| self.gamebanana_update(o))
+            .and_then(|o| self.gamebanana_update(&o))
             .unwrap_or_default()
     }
 

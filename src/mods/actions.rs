@@ -133,13 +133,18 @@ impl Screen {
         if let Some(fetch) = review.fetch {
             return self.fetch(root, fetch);
         }
+        if let Some(install) = review.gamebanana {
+            self.install_gamebanana(root, install)?;
+            self.review_pending_permissions(root)?;
+            return self.accept_shown(root, &review.accepts);
+        }
         if !review.local.is_empty() {
             let profile = crate::modpacks::editing(root)?;
             // (the zip's unpacked copy, when there is one, is removed with the review once the folders are in)
             return self.add_local_folders(root, &profile, review.local);
         }
         if let Some((path, picked)) = &review.picked {
-            // (an import has no plan of the builder's: what the path holds is read again, and must be what was shown)
+            // (what the path holds is read again, and must be what was shown; the builder's plan is asked again below)
             let profile = crate::modpacks::editing(root)?;
             let again = pick::read(path, &profile).map_err(|p| anyhow!(p.say(&self.words)))?;
             ensure!(
@@ -147,9 +152,8 @@ impl Screen {
                 "{}",
                 pick::Problem::Changed.say(&self.words)
             );
-            if let pick::Found::Import { .. } = &picked.found {
-                self.refuse_existing(&profile, &review.imports, None, &review.overwrites)?;
-            }
+            // (an older builder's import, with no plan: refused again if the profile has one of its mods now)
+            self.refuse_existing(&profile, &review.unplanned_imports, None)?;
         }
         if let Some((query, approved)) = &review.preview {
             ensure!(
@@ -157,12 +161,11 @@ impl Screen {
                 "The mod or its dependencies changed. Review it again before continuing."
             );
         }
-        self.overwriting = !review.overwrites.is_empty();
+        self.overwriting = review.waits_for_game;
         match &review.switch_on {
             Some(id) => self.allow_and_enable(root, &review.args, id)?,
             None => self.change(root, &review.args)?,
         }
-        self.note_origin(root, &review);
         if matches!(
             review.args.first().and_then(|arg| arg.to_str()),
             Some("add" | "install" | "update" | "import")
@@ -173,32 +176,13 @@ impl Screen {
         Ok(())
     }
 
-    /// After a confirmed install or removal: where its mods came from remembered (a GameBanana download), or forgotten (a
-    /// removal, or a mod replaced from a file). (one that cannot be written is no failure of the install: the mod shows
-    /// as one from a file)
-    pub(super) fn note_origin(&mut self, root: &Path, review: &Review) {
-        let Some((profile, _)) = self.identity.clone() else {
-            return;
-        };
-        let written = match (&review.origin, review.args.first().and_then(|a| a.to_str())) {
-            (Some(pending), Some("add" | "import")) => {
-                super::online::keep_picture(root, &pending.origin, pending.picture.as_ref());
-                super::origin::remember(root, &profile, &review.ids, &pending.origin)
-            }
-            (None, Some("add" | "import" | "remove")) => {
-                super::origin::forget(root, &profile, &review.ids)
-            }
-            _ => return,
-        };
-        if let Err(error) = written {
-            eprintln!("could not keep where a mod came from: {error:#}");
-        }
-        self.load_origins(root);
-    }
-
     /// The code warnings the confirmed review showed, accepted with it (one question per install); any other mod's
     /// stays asked. A refusal leaves every question that is still open on the screen.
-    fn accept_shown(&mut self, root: &Path, shown: &[super::trust::Shown]) -> Result<()> {
+    pub(super) fn accept_shown(
+        &mut self,
+        root: &Path,
+        shown: &[super::trust::Shown],
+    ) -> Result<()> {
         let (accepted, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending_permissions)
             .into_iter()
             .partition(|grant| shown.iter().any(|s| grant.shown_in(s)));
@@ -258,14 +242,17 @@ impl Screen {
                 Some("add") => !command.iter().any(|arg| arg == "--replace"),
                 // (an import from outside the profile writes only new folders: its review refused a name the profile
                 // has, and the confirm checks it again)
-                Some("import") => word(1).is_some_and(|path| {
-                    let path = Path::new(path);
-                    path.is_absolute()
-                        && self
-                            .identity
-                            .as_ref()
-                            .is_none_or(|(profile, _)| !path.starts_with(profile))
-                }),
+                Some("import") => {
+                    !command.iter().any(|arg| arg == "--replace")
+                        && word(1).is_some_and(|path| {
+                            let path = Path::new(path);
+                            path.is_absolute()
+                                && self
+                                    .identity
+                                    .as_ref()
+                                    .is_none_or(|(profile, _)| !path.starts_with(profile))
+                        })
+                }
                 Some("remove") => self.rows.iter().chain(&self.profile_mods).any(|row| {
                     Some(field(row, "id")) == word(1) && !field(row, "source").is_empty()
                 }),
@@ -440,7 +427,7 @@ impl Screen {
         Ok(())
     }
 
-    fn review_pending_permissions(&mut self, root: &Path) -> Result<()> {
+    pub(super) fn review_pending_permissions(&mut self, root: &Path) -> Result<()> {
         let (profile, exe) = self
             .identity
             .as_ref()
@@ -467,44 +454,8 @@ impl Screen {
         Ok(())
     }
 
-    /// An import's mods (each one's slug and name) whose id or folder the profile already has, refused: `import` would
-    /// write over that mod (unless it is one an update `overwrites`).
-    fn refuse_existing(
-        &self,
-        profile: &Path,
-        mods: &[(String, String)],
-        installed: Option<&Value>,
-        overwrites: &[String],
-    ) -> Result<()> {
-        let listed = installed
-            .and_then(|doc| doc["mods"].as_array())
-            .into_iter()
-            .flatten();
-        let known: Vec<&Value> = self
-            .rows
-            .iter()
-            .chain(&self.profile_mods)
-            .chain(listed)
-            .collect();
-        for (slug, name) in mods {
-            let id = format!("local/{slug}");
-            if overwrites.contains(&id) {
-                continue;
-            }
-            let folder = profile.join("mods").join(format!("local~{slug}"));
-            let taken = std::fs::symlink_metadata(&folder).is_ok()
-                || known.iter().any(|r| r["id"] == id.as_str());
-            ensure!(
-                !taken,
-                "{}",
-                pick::Problem::Exists(name.clone()).say(&self.words)
-            );
-        }
-        Ok(())
-    }
-
     /// The review's sections: what it is, the mods it holds and their parts, what happens, what it asks for.
-    fn add_parts(
+    pub(super) fn add_parts(
         &self,
         what: String,
         holds: Vec<String>,
@@ -529,54 +480,16 @@ impl Screen {
         ensure!(path.is_absolute(), "Choose a local mod file or folder.");
         self.review = None;
         let profile = crate::modpacks::editing(root)?;
-        self.review_mod_path(root, &profile, &path, &[])
+        self.review_mod_path(root, &profile, &path)
     }
 
-    /// A download reviewed as a file of the player's is; `replacing`, the installed mods (id and name) it updates.
-    pub(super) fn review_online_download(
-        &mut self,
-        root: &Path,
-        path: PathBuf,
-        download: tempfile::TempDir,
-        replacing: &[(String, String)],
-    ) -> Result<()> {
-        let current = identity(root)?;
-        ensure!(
-            self.identity.as_ref() == Some(&current),
-            "The active profile or game version changed. Select the mod again."
-        );
-        self.review_mod_path(root, &current.0, &path, replacing)?;
-        if let Some(review) = &mut self.review {
-            review.download = Some(download);
-        }
-        Ok(())
-    }
-
-    fn review_mod_path(
-        &mut self,
-        root: &Path,
-        profile: &Path,
-        path: &Path,
-        replacing: &[(String, String)],
-    ) -> Result<()> {
-        let (picked, scratch) = if let Some(archive) = pick::StagedArchive::for_path(path) {
-            let stage = mod_import_stage(root)?;
-            let picked = archive
-                .unpack(path, profile, stage.path())
-                .map_err(|p| anyhow!(p.say(&self.words)))?;
-            (picked, Some(stage))
-        } else {
-            let picked = pick::read(path, profile).map_err(|p| anyhow!(p.say(&self.words)))?;
-            (picked, None)
-        };
-        // (a large download, or a large archive staged, can take longer than a builder action: the review gets its own
-        // time)
+    fn review_mod_path(&mut self, root: &Path, profile: &Path, path: &Path) -> Result<()> {
+        let picked = pick::read(path, profile).map_err(|p| anyhow!(p.say(&self.words)))?;
+        // (a large mod, or a large archive the builder unpacks for its plan, can take longer than a builder action: the
+        // review gets its own time)
         self.deadline = Some(std::time::Instant::now() + super::builder::ACTION_TIMEOUT);
         let size = picked.size;
-        self.review_pick(root, profile, picked, replacing)?;
-        if let (Some(review), Some(stage)) = (&mut self.review, scratch) {
-            review.scratch = Some(stage);
-        }
+        self.review_pick(root, profile, picked)?;
         // (what was found on the disk, before it is added)
         let label = self.words.t("SIZE");
         if let Some(review) = &mut self.review {
@@ -587,21 +500,23 @@ impl Screen {
         Ok(())
     }
 
-    fn review_pick(
-        &mut self,
-        root: &Path,
-        profile: &Path,
-        picked: pick::Picked,
-        replacing: &[(String, String)],
-    ) -> Result<()> {
+    fn review_pick(&mut self, root: &Path, profile: &Path, picked: pick::Picked) -> Result<()> {
         match picked.found.clone() {
             pick::Found::Add { path, kind } => self.review_add(root, path, kind, &picked.shown),
+            pick::Found::Packed { .. } => {
+                // (a builder from before import plans reads no RAR or 7z)
+                if !self.basic && !self.plans_imports(root)? {
+                    bail!(self.words.t("A RAR or 7z archive needs a newer Longshot. Extract it, then choose the folder."));
+                }
+                self.review_packed(root, picked)
+            }
             pick::Found::Import { .. } => {
+                if !self.basic && !self.plans_imports(root)? {
+                    return self.review_unplanned_import(root, profile, picked);
+                }
                 if !self.basic {
-                    match self.run(root, &args(&["installed"])) {
-                        Ok((installed, _)) => {
-                            return self.review_import(profile, picked, &installed, replacing);
-                        }
+                    match self.review_import(root, picked.clone()) {
+                        Ok(()) => return Ok(()),
                         Err(error) if error.is::<super::builder::MissingTools>() => {
                             self.basic = true;
                         }
@@ -646,7 +561,11 @@ impl Screen {
         let mut happens = Vec::new();
         let replaces = plan["replaces"] == true;
         if replaces {
+            // (only that mod, by id, with a builder that replaces by id; an older one's `--replace` is a switch)
             command.push("--replace".into());
+            if self.plans_imports(root)? {
+                command.push(id.into());
+            }
             review.title = w.f("Replace {0}?", &[id]);
             happens.push(if plan["same_content"] == true {
                 w.f("{0} is installed with the same files.", &[id])
@@ -687,6 +606,7 @@ impl Screen {
             pick::Kind::Package => w.t("A Longshot mod file (.lsmod)."),
             pick::Kind::Folder => w.t("A Longshot mod folder (with mod.toml)."),
             pick::Kind::Zip => w.t("A Longshot mod in a zip (with mod.toml)."),
+            pick::Kind::Packed => w.t("A Longshot mod in a RAR or 7z archive (with mod.toml)."),
         };
         review.parts = self.add_parts(what, Vec::new(), &happens, asks);
         // (its code accepted with this confirm, the warning said here: never a replacement's, which asks again)
@@ -701,7 +621,13 @@ impl Screen {
 
     /// The game's warning for a mod with code of its own in the review that installs it, whose confirm accepts that
     /// code too (one question per install).
-    fn accept_code(&self, review: &mut Review, id: &str, sha256: &str, permissions: &[&str]) {
+    pub(super) fn accept_code(
+        &self,
+        review: &mut Review,
+        id: &str,
+        sha256: &str,
+        permissions: &[&str],
+    ) {
         let w = &self.words;
         let name = if review.subject.is_empty() {
             id
@@ -755,7 +681,13 @@ impl Screen {
         };
         let holds: Vec<String> = mods
             .iter()
-            .map(|m| super::words::clean(&format!("{}  ·  {}", m.name, m.parts.join(", "))))
+            .map(|m| {
+                super::words::clean(&if m.parts.is_empty() {
+                    m.name.clone()
+                } else {
+                    format!("{}  ·  {}", m.name, m.parts.join(", "))
+                })
+            })
             .collect();
         let code = mods.iter().any(|m| m.parts.contains(&"exefs"));
         let mut happens = vec![w.t("Nothing is installed until you confirm.")];
@@ -802,83 +734,291 @@ impl Screen {
         }
     }
 
-    /// `import <path>` reviewed: the builder's import has no plan, so the launcher's reading of the path is the plan,
-    /// read again at confirm.
-    fn review_import(
+    /// A plan's rows (`add --plan`'s, `import --plan`'s, `gamebanana_install --plan`'s) said in its review: which mods
+    /// it writes, which of the profile's it replaces (asked here, its confirm passing `--replace` only then), and the
+    /// code its confirm accepts (never a replacement's, which asks again). Whether any replaces one of the profile's.
+    pub(super) fn apply_plan(&self, review: &mut Review, rows: &[Value]) -> Result<bool> {
+        let w = self.words.clone();
+        review.ids = rows
+            .iter()
+            .map(|row| word(field(row, "id")).map(str::to_owned))
+            .collect::<Result<_>>()?;
+        let replaces = rows.iter().any(|row| row["replaces"] == true);
+        let mut lines = Vec::new();
+        for row in rows.iter().filter(|row| row["replaces"] == true) {
+            let id = field(row, "id");
+            lines.push(if row["same_content"] == true {
+                w.f("{0} is installed with the same files.", &[id])
+            } else if !field(row, "version").is_empty() {
+                w.f(
+                    "{0} is installed. Replace it with {1} from this file?",
+                    &[id, field(row, "version")],
+                )
+            } else {
+                w.f("{0} is installed. This one takes its place.", &[id])
+            });
+        }
+        if rows
+            .iter()
+            .any(|row| row["replaces"] == true && row["same_content"] != true)
+        {
+            lines.push(w.t(
+                "What you allowed the installed one is not kept: the game asks again when you turn it on.",
+            ));
+        }
+        if replaces {
+            lines.push(w.t(
+                "It waits for the game to close: the game may have the installed one's files open.",
+            ));
+        }
+        let happens = w.t("WHAT HAPPENS");
+        if let Some(part) = review.parts.iter_mut().find(|p| p.label == happens) {
+            let none = w.t("Asks for no permission.");
+            if replaces {
+                part.lines.retain(|l| *l != none);
+            }
+            part.lines
+                .extend(lines.iter().map(|l| super::words::clean(l)));
+        }
+        for row in rows
+            .iter()
+            .filter(|row| row["code"] == true && row["replaces"] != true)
+        {
+            let sha256 = field(row, "sha256");
+            let mut permissions = names(&row["permissions"]);
+            if permissions.is_empty() && field(row, "kind") == "import" {
+                permissions.push("exefs");
+            }
+            self.accept_code(review, field(row, "id"), sha256, &permissions);
+            if let Some(shown) = review.accepts.last_mut() {
+                // (no content hash to hold it to: the path read again at confirm and found as reviewed)
+                shown.imported = sha256.is_empty();
+            }
+        }
+        review.waits_for_game |= replaces;
+        Ok(replaces)
+    }
+
+    /// `import <path>` reviewed by its plan (`import --plan`, asked with [`Self::ask_import_plan`]): what each mod
+    /// becomes, and which of the profile's it replaces. `base` is the import's words without `--plan` or `--replace`.
+    fn plan_import(
+        &self,
+        mut review: Review,
+        base: Vec<OsString>,
+        (query, plan): (Vec<OsString>, Value),
+    ) -> Result<Review> {
+        let rows = plan
+            .as_array()
+            .filter(|rows| !rows.is_empty())
+            .cloned()
+            .context("The builder found no mod in it.")?;
+        let w = self.words.clone();
+        if self.apply_plan(&mut review, &rows)? {
+            review.title = w.f("Replace {0}?", &[&review.subject]);
+            review.go = w.t("Replace it");
+            review.keep = w.t("Keep the installed one");
+        }
+        // (only the mods its plan said it replaces, each by id: the builder refuses to replace any other)
+        let mut command = base;
+        for id in super::online::replaced_ids(&rows) {
+            command.push("--replace".into());
+            command.push(id.into());
+        }
+        review.args = command;
+        review.preview = Some((query, plan));
+        Ok(review)
+    }
+
+    /// `import --plan` of the import `base` (its words without `--plan` or `--replace`): the query, and its plan.
+    fn ask_import_plan(
         &mut self,
+        root: &Path,
+        base: &[OsString],
+    ) -> Result<(Vec<OsString>, Value)> {
+        let mut query = base.to_vec();
+        query.push("--plan".into());
+        let (plan, _) = self.run(root, &query)?;
+        Ok((query, plan))
+    }
+
+    /// A RAR or a 7z, which the builder unpacks (the launcher reads no such archive): a Longshot mod in it is `add`ed
+    /// as any is, else its emulator mods are `import`ed; both reviewed by the builder's plan.
+    fn review_packed(&mut self, root: &Path, picked: pick::Picked) -> Result<()> {
+        let pick::Found::Packed { path } = &picked.found else {
+            bail!("Choose a mod to add.");
+        };
+        let w = self.words.clone();
+        if self.basic {
+            return Err(anyhow!(
+                pick::Problem::Archive(picked.shown.clone()).say(&w)
+            ));
+        }
+        match self.review_add(root, path.clone(), pick::Kind::Packed, &picked.shown) {
+            Ok(()) => {
+                if let Some(review) = &mut self.review {
+                    review.picked = Some((path.clone(), picked));
+                }
+                return Ok(());
+            }
+            // (no mod.toml at its root or in its one top folder: emulator mods, or none the builder reads)
+            Err(error) if super::refusal(&error) == Some("not_found") => {}
+            Err(error) => return Err(error),
+        }
+        let mut base = args(&["import"]);
+        base.push(path.clone().into_os_string());
+        // (one plan: what the review lists, and what its confirm checks again)
+        let asked = self.ask_import_plan(root, &base)?;
+        let rows = asked.1.as_array().cloned().unwrap_or_default();
+        // (each as the import names it: `local/<name>`, the one at the archive's root after the archive)
+        let listed: Vec<Listed> = rows
+            .iter()
+            .map(|row| Listed {
+                name: field(row, "id")
+                    .strip_prefix("local/")
+                    .unwrap_or(field(row, "id"))
+                    .to_owned(),
+                parts: if row["code"] == true {
+                    vec!["exefs"]
+                } else {
+                    Vec::new()
+                },
+                cheats: false,
+                left_out: names(&row["left_out"])
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            })
+            .collect();
+        let stem = path.file_stem().map_or_else(
+            || picked.shown.clone(),
+            |s| s.to_string_lossy().into_owned(),
+        );
+        let mut review = self.import_review(&listed, &stem);
+        if let [_] = listed.as_slice() {
+            review.title = w.f("Import {0}?", &[&stem]);
+            review.subject = stem.clone();
+        }
+        if let Some(part) = review.parts.first_mut() {
+            part.lines = vec![w.t("A RAR or 7z archive of emulator mods.")];
+        }
+        let mut review = self.plan_import(review, base, asked)?;
+        review.picked = Some((path.clone(), picked));
+        self.review = Some(review);
+        Ok(())
+    }
+
+    /// `import <path>` reviewed: the launcher's reading of the path says what each mod holds, the builder's plan
+    /// what it becomes and which of the profile's mods it replaces (asked before, `--replace` only then).
+    fn review_import(&mut self, root: &Path, picked: pick::Picked) -> Result<()> {
+        let pick::Found::Import { path, mods, .. } = &picked.found else {
+            bail!("Choose a mod to add.");
+        };
+        let mut base = args(&["import"]);
+        base.push(path.clone().into_os_string());
+        if let [one] = mods.as_slice() {
+            // (the name the player sees: a zip's or the chosen folder's, not a title id's; `=` keeps it one word)
+            base.push(format!("--name={}", one.name).into());
+        }
+        let listed: Vec<_> = mods.iter().map(Listed::of).collect();
+        let review = self.import_review(&listed, &picked.shown);
+        let asked = self.ask_import_plan(root, &base)?;
+        let mut review = self.plan_import(review, base, asked)?;
+        review.picked = Some((path.clone(), picked.clone()));
+        self.review = Some(review);
+        Ok(())
+    }
+
+    /// Whether the profile's builder plans imports (`import --plan`, `replace`): one that lists the `gamebanana`
+    /// capability, which came with them. An older builder with mod tools imports with no plan.
+    pub(super) fn plans_imports(&self, root: &Path) -> Result<bool> {
+        // (asked twice before it is said: a builder that could not answer once is not taken for an older one, which
+        // would import with no plan and replace with a bare `--replace`)
+        crate::game::mod_builder_can(root, super::online::CAPABILITY)
+            .or_else(|_| crate::game::mod_builder_can(root, super::online::CAPABILITY))
+            .with_context(|| {
+                self.words
+                    .t("Could not ask this Longshot version what it can do. Try again.")
+            })
+    }
+
+    /// `import <path>` with a builder from before import plans: the launcher's reading of the path is the plan, read
+    /// again at confirm, and a mod the profile has already is refused (that import writes over it). Its code is
+    /// accepted by its new id alone, as that builder's import reports no content hash.
+    fn review_unplanned_import(
+        &mut self,
+        root: &Path,
         profile: &Path,
         picked: pick::Picked,
-        installed: &Value,
-        replacing: &[(String, String)],
     ) -> Result<()> {
         let pick::Found::Import { path, mods, .. } = &picked.found else {
             bail!("Choose a mod to add.");
         };
-        // (each mod as it is written: its slug and name; an update of one mod keeps the installed one's name, so its id)
-        let mut targets: Vec<(String, String)> = mods
+        let (installed, _) = match self.run(root, &args(&["installed"])) {
+            Ok(read) => read,
+            Err(error) if error.is::<super::builder::MissingTools>() => {
+                self.basic = true;
+                return self.review_basic_import(root, profile, &picked);
+            }
+            Err(error) => return Err(error),
+        };
+        let targets: Vec<(String, String)> = mods
             .iter()
             .map(|m| (m.slug.clone(), m.name.clone()))
             .collect();
-        if let ([target], [(id, name)]) = (targets.as_mut_slice(), replacing) {
-            let slug = super::stable::slug(name);
-            if id.strip_prefix("local/") == Some(slug.as_str()) {
-                *target = (slug, name.clone());
-            }
-        }
-        let overwrites: Vec<String> = targets
-            .iter()
-            .map(|(slug, _)| format!("local/{slug}"))
-            .filter(|id| replacing.iter().any(|(own, _)| own == id))
-            .collect();
-        self.refuse_existing(profile, &targets, Some(installed), &overwrites)?;
+        self.refuse_existing(profile, &targets, Some(&installed))?;
         let mut command = args(&["import"]);
         command.push(path.clone().into_os_string());
         if let [(_, name)] = targets.as_slice() {
-            // (the name the player sees: a zip's or the chosen folder's, not a title id's; `=` keeps it one word)
             command.push(format!("--name={name}").into());
         }
-        let listed: Vec<_> = mods
-            .iter()
-            .zip(&targets)
-            .map(|(emu, (_, name))| Listed {
-                name: name.clone(),
-                ..Listed::of(emu)
-            })
-            .collect();
+        let listed: Vec<_> = mods.iter().map(Listed::of).collect();
         let mut review = self.import_review(&listed, &picked.shown);
-        // (an emulator mod's exefs is code: its review says so, and its confirm accepts it, one question per import.
-        // Never a replacement's, as with `add`: an update, a GameBanana one too, asks again.
-        // The builder's import reports no content hash, so the grant is matched by its new `local/` id alone: what is
-        // imported is the path read again at confirm and found as reviewed (its stamp), which leaves only the moment
-        // between that reading and the builder's own; for a download that path is the launcher's private staging.)
-        for (_, (slug, _)) in mods
-            .iter()
-            .zip(&targets)
-            .filter(|(m, _)| m.exefs)
-            .filter(|(_, (slug, _))| !overwrites.contains(&format!("local/{slug}")))
-        {
+        for (_, (slug, _)) in mods.iter().zip(&targets).filter(|(m, _)| m.exefs) {
             self.accept_code(&mut review, &format!("local/{slug}"), "", &["exefs"]);
             if let Some(shown) = review.accepts.last_mut() {
                 shown.imported = true;
-            }
-        }
-        if !overwrites.is_empty() {
-            let happens = self.words.t("WHAT HAPPENS");
-            if let Some(part) = review.parts.iter_mut().find(|p| p.label == happens) {
-                part.lines.push(self.words.t(
-                    "It waits for the game to close: the game may have the installed one's files open.",
-                ));
             }
         }
         review.ids = targets
             .iter()
             .map(|(slug, _)| format!("local/{slug}"))
             .collect();
-        review.imports = targets;
-        review.overwrites = overwrites;
+        review.unplanned_imports = targets;
         review.args = command;
         review.picked = Some((path.clone(), picked.clone()));
         self.review = Some(review);
+        Ok(())
+    }
+
+    /// An unplanned import's mods (each one's slug and name) whose id or folder the profile already has, refused: that
+    /// import would write over the mod.
+    fn refuse_existing(
+        &self,
+        profile: &Path,
+        mods: &[(String, String)],
+        installed: Option<&Value>,
+    ) -> Result<()> {
+        let listed = installed
+            .and_then(|doc| doc["mods"].as_array())
+            .into_iter()
+            .flatten();
+        let known: Vec<&Value> = self
+            .rows
+            .iter()
+            .chain(&self.profile_mods)
+            .chain(listed)
+            .collect();
+        for (slug, name) in mods {
+            let id = format!("local/{slug}");
+            let folder = profile.join("mods").join(format!("local~{slug}"));
+            let taken = std::fs::symlink_metadata(&folder).is_ok()
+                || known.iter().any(|r| r["id"] == id.as_str());
+            ensure!(
+                !taken,
+                "{}",
+                pick::Problem::Exists(name.clone()).say(&self.words)
+            );
+        }
         Ok(())
     }
 
@@ -1106,17 +1246,13 @@ impl Screen {
 
     fn discover(&mut self, root: &Path, first_visit: bool) -> Result<()> {
         let settings = crate::home::settings(root)?;
-        self.gamebanana_enabled = settings["gameBananaEnabled"] == true;
-        if self.catalog_source == CatalogSource::GameBanana && !self.gamebanana_enabled {
-            self.catalog_source = CatalogSource::All;
-        }
         self.load(root, Section::Discover)?;
         self.choosing_default_sources =
             first_visit && !self.basic && settings["modSourcesChosen"] != true;
         if self.choosing_default_sources {
             self.online = None;
         } else {
-            self.load_online();
+            self.load_online(root);
         }
         Ok(())
     }
@@ -1152,13 +1288,11 @@ impl Screen {
         );
         // (the GameBanana choice is saved whether or not Longshot Mods can be reached now: Discover's load adds it, or
         // says why it couldn't, and the next visit tries again)
-        crate::home::patch_settings(
-            root,
-            &serde_json::json!({
-                "modSourcesChosen": true,
-                "gameBananaEnabled": gamebanana,
-            }),
-        )?;
+        crate::home::patch_settings(root, &serde_json::json!({"modSourcesChosen": true}))?;
+        // (GameBanana is the builder's, on or off for the PC: an older builder has none to turn on)
+        if self.gamebanana_available {
+            self.switch_gamebanana(root, gamebanana)?;
+        }
         self.discover(root, false)
     }
 
@@ -1544,26 +1678,17 @@ impl Screen {
                     .0;
                 return self.discover(root, false);
             }
-            "browse-sort" => return self.sort_online(entry.parse()?),
+            "browse-sort" => return self.sort_online(root, entry.parse()?),
             "gamebanana-enable" | "gamebanana-disable" => {
                 ensure!(
                     self.section == Section::Sources,
                     "Open Manage repositories to change GameBanana."
                 );
-                let enabled = action == "gamebanana-enable";
-                crate::home::patch_settings(
-                    root,
-                    &serde_json::json!({"gameBananaEnabled": enabled}),
-                )?;
-                self.gamebanana_enabled = enabled;
-                if !enabled {
-                    self.online = None;
-                }
-                return Ok(());
+                return self.switch_gamebanana(root, action == "gamebanana-enable");
             }
             "sources" => return self.load(root, Section::Sources),
             "confirm" => {
-                let downloaded = self.review.as_ref().is_some_and(|r| r.download.is_some());
+                let downloaded = self.review.as_ref().is_some_and(|r| r.gamebanana.is_some());
                 self.confirm(root)?;
                 if downloaded && self.message.is_empty() {
                     self.message = self.words.t("Installed");
@@ -1661,8 +1786,11 @@ impl Screen {
             "remove" if self.section == Section::Discover => return self.uninstall(root, id),
             "remove" => self.review_remove(&row)?,
             // (a mod from GameBanana: its update is GameBanana's, unless a repository has one)
-            "update" if !row["update"]["version"].is_string() && self.origins.contains_key(id) => {
-                return self.update_from_gamebanana(root, id);
+            "update"
+                if !row["update"]["version"].is_string()
+                    && super::online::Origin::of(&row).is_some() =>
+            {
+                return self.update_from_gamebanana(root, &row);
             }
             "install" | "update" => return self.install(root, &row, action == "update", None),
             "versions" => {

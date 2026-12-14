@@ -45,6 +45,7 @@ impl Words {
                 "Its code changed while its warning was shown: read the warning again."
             }
             "system_mod" => "Built-in mods load first and keep their place.",
+            "gamebanana_off" => "GameBanana is off. Turn it on in Manage repositories.",
             "no_game" => {
                 "This profile has no game files yet: build this version first (Build on the home page), then its mods can be read and changed here."
             }

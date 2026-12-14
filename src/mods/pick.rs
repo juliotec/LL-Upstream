@@ -7,18 +7,15 @@
 //! - `mod import` takes a folder or zip of `romfs`/`exefs` folders (any case): at its root, under wrapper folders, in
 //!   an Atmosphere layout (`atmosphere/contents/<title id>/romfs`, `<title id>/romfs`), several at once. A chosen
 //!   folder named `romfs` or `exefs` is its mod's.
+//! - A RAR or 7z is the builder's to unpack: `mod add` takes one with `mod.toml` at its root or in its one top folder,
+//!   `mod import` one of emulator mods ([`Found::Packed`]).
 //! - A file inside a mod (its `mod.toml`, an `.ips` or `.pchtxt`, anything under its `romfs` or `exefs`) is its mod's
 //!   folder.
 //!
 //! The rules follow the builder's own (`import::find`, `import::slug`, `sources::package_files`) and its limits, so
 //! a review says what the builder then writes.
-mod archive;
-mod rar;
-mod sevenz;
-
 use super::stable::slug;
 use super::words::Words;
-pub(super) use archive::StagedArchive;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -33,13 +30,11 @@ pub(super) const TITLE: &str = "0400486024DEC000";
 ///
 /// - a Longshot mod (`mod add`), which the builder streams from disk: no byte limit, only the room it is written to,
 ///   in at most [`ADD_ENTRIES`] files or zip entries (`mod_archive::MAX_ENTRIES`);
-/// - a download, streamed to disk by the launcher and the builder alike: [`DOWNLOAD_MAX`] bytes;
 /// - mods in the emulators' layout from the player's own disk (`mod import`), copied file by file: no byte limit,
 ///   only room on the disk they are written to ([`room`]), in at most [`ENTRIES`] files (`files::FILES_MAX`), which
 ///   also bounds what the launcher reads of any path chosen;
 /// - each entry of a Longshot mod's zip over [`RATIO_FLOOR`] unpacks to at most [`RATIO`] times its compressed size
 ///   (`mod_archive::MAX_RATIO`), and to exactly its declared size: a zip bomb is refused.
-pub(super) const DOWNLOAD_MAX: u64 = 8 << 30;
 pub(super) const ADD_ENTRIES: usize = if cfg!(test) { 100 } else { ADD_ENTRIES_BUILDER };
 pub(super) const ENTRIES: usize = if cfg!(test) { 300 } else { ENTRIES_BUILDER };
 /// The folders the launcher reads in a chosen path, apart from the files: a bound on the scan of its own, so a path of
@@ -66,6 +61,9 @@ pub(super) enum Found {
         zip: bool,
         mods: Vec<Emu>,
     },
+    /// A RAR or a 7z (known by its first bytes): the builder unpacks it, the launcher does not, so what it holds is
+    /// the builder's to say (`mod add --plan`; an import has no plan).
+    Packed { path: PathBuf },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +71,8 @@ pub(super) enum Kind {
     Package,
     Folder,
     Zip,
+    /// A RAR or a 7z.
+    Packed,
 }
 
 /// One emulator-layout mod of an import.
@@ -247,7 +247,7 @@ fn file(path: &Path) -> Result<Picked, Problem> {
                 size: fs::metadata(path).map_or(0, |m| m.len()),
             });
         }
-        "7z" | "rar" => return Err(Problem::Archive(shown)),
+        "7z" | "rar" => return packed(path),
         "nsp" | "xci" | "nsz" | "xcz" | "nca" | "nro" | "nso" | "nup" | "nax0" | "nacp" => {
             return Err(Problem::GameFile(shown));
         }
@@ -281,13 +281,39 @@ fn file(path: &Path) -> Result<Picked, Problem> {
         .and_then(|mut f| f.read(&mut head))
         .map_err(|e| io_problem(path, &e))?;
     let head = &head[..read];
-    if head.starts_with(b"7z\xBC\xAF\x27\x1C") || head.starts_with(b"Rar!\x1A\x07") {
-        return Err(Problem::Archive(shown));
+    if is_packed(head) {
+        return packed(path);
     }
     if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
         return zip(path);
     }
     Err(Problem::NotMod(shown))
+}
+
+/// A RAR's or a 7z's first bytes.
+fn is_packed(head: &[u8]) -> bool {
+    head.starts_with(b"7z\xBC\xAF\x27\x1C") || head.starts_with(b"Rar!\x1A\x07")
+}
+
+/// A RAR or a 7z, whatever its name says: the builder's to read ([`Found::Packed`]); one of another kind named so is no
+/// mod.
+fn packed(path: &Path) -> Result<Picked, Problem> {
+    let shown = shown(path);
+    let mut head = [0u8; 8];
+    let read = File::open(path)
+        .and_then(|mut f| f.read(&mut head))
+        .map_err(|e| io_problem(path, &e))?;
+    if !is_packed(&head[..read]) {
+        return Err(Problem::NotMod(shown));
+    }
+    Ok(Picked {
+        found: Found::Packed {
+            path: path.to_owned(),
+        },
+        stamp: file_stamp(path)?,
+        shown,
+        size: fs::metadata(path).map_or(0, |m| m.len()),
+    })
 }
 
 fn folder(path: &Path) -> Result<Picked, Problem> {
@@ -322,9 +348,8 @@ fn zip(path: &Path) -> Result<Picked, Problem> {
     // (a 7z or RAR named .zip)
     let mut head = [0u8; 8];
     let read = file.read(&mut head).map_err(|e| io_problem(path, &e))?;
-    if head[..read].starts_with(b"7z\xBC\xAF\x27\x1C") || head[..read].starts_with(b"Rar!\x1A\x07")
-    {
-        return Err(Problem::Archive(shown));
+    if is_packed(&head[..read]) {
+        return packed(path);
     }
     let archive = zip::ZipArchive::new(file).map_err(|e| match e {
         zip::result::ZipError::Io(e) if e.kind() == io::ErrorKind::PermissionDenied => {
@@ -599,6 +624,8 @@ impl Tree {
                 .filter(|(rel, n)| n.dir && matches!(part(last(rel)), Some("romfs" | "exefs")))
                 .map(|(rel, _)| self.under(&rel).1)
                 .sum(),
+            // (never a tree's: the archive's own size is said)
+            Found::Packed { .. } => 0,
         }
     }
 
@@ -1182,13 +1209,17 @@ mod tests {
             problem("Old/mod.json"),
             Problem::OldFormat("mod.json".into())
         );
+        // (a RAR or a 7z is the builder's to unpack, known by its bytes whatever its name; one named so that is
+        // neither is no mod)
         p.write("mod.7z", b"anything");
-        assert_eq!(problem("mod.7z"), Problem::Archive("mod.7z".into()));
-        p.write("renamed.zip", b"Rar!\x1A\x07\x01\x00rest");
-        assert_eq!(
-            problem("renamed.zip"),
-            Problem::Archive("renamed.zip".into())
-        );
+        assert_eq!(problem("mod.7z"), Problem::NotMod("mod.7z".into()));
+        let rar = p.write("renamed.zip", b"Rar!\x1A\x07\x01\x00rest");
+        assert_eq!(p.read("renamed.zip"), Ok(Found::Packed { path: rar }));
+        let sevenz = p.write("Grass.7z", b"7z\xBC\xAF\x27\x1Crest");
+        assert_eq!(p.read("Grass.7z"), Ok(Found::Packed { path: sevenz }));
+        // (one inside a folder is still to extract first: the builder reads a folder's files, not its archives)
+        p.write("Holder/inner.rar", b"Rar!\x1A\x07\x01\x00rest");
+        assert_eq!(problem("Holder"), Problem::Archive("inner.rar".into()));
         fs::create_dir_all(p.root.join("Nothing")).unwrap();
         assert_eq!(problem("Nothing"), Problem::Empty("Nothing".into()));
         p.write("Readme/readme.txt", b"hi");

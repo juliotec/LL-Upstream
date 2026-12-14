@@ -12,7 +12,7 @@ use serde_json::json;
 use std::fs;
 
 /// What a review says: its sections' lines, in order.
-fn says(review: &super::Review) -> String {
+pub(super) fn says(review: &super::Review) -> String {
     review
         .parts
         .iter()
@@ -314,6 +314,7 @@ fn refusals_and_the_not_set_up_profile_are_said_in_the_page_s_words() {
         &Refused {
             code: "no_game".into(),
             text: "the profile names no game files".into(),
+            profile_op: true,
         }
         .into(),
     );
@@ -322,10 +323,24 @@ fn refusals_and_the_not_set_up_profile_are_said_in_the_page_s_words() {
         &Refused {
             code: "bad_args".into(),
             text: "not one of its values".into(),
+            profile_op: true,
         }
         .into(),
     );
     assert_eq!(own, "not one of its values");
+    // (not_found: "no longer in the profile" only for an op on the profile's mods; else the builder's words)
+    let gone = |profile_op| {
+        s.say(
+            &Refused {
+                code: "not_found".into(),
+                text: "sprint.zip holds no mod Longshot reads".into(),
+                profile_op,
+            }
+            .into(),
+        )
+    };
+    assert!(gone(true).starts_with("This mod is no longer in the profile"));
+    assert_eq!(gone(false), "sprint.zip holds no mod Longshot reads");
 }
 
 #[test]
@@ -403,6 +418,11 @@ fn fixture() -> tempfile::TempDir {
     let exe = version.join("Longshot.x86_64");
     fs::write(&exe,r#"#!/bin/sh
 if test "$1" = info; then
+  if test -f "$0.info-down"; then exit 1; fi
+  if test -f "$0.info-fails"; then rm -f "$0.info-fails"; exit 1; fi
+  if ! test -f "$0.old"; then
+    echo '{"v":1,"type":"info","protocol":2,"capabilities":{"builder":["gamebanana"]}}'; exit 0
+  fi
   echo '{"v":1,"type":"info","protocol":2,"capabilities":{}}'; exit 0
 fi
 test "$1" = mod && test "$2" = --profile && test "$4" = --output && test "$5" = json || exit 2
@@ -439,10 +459,29 @@ case "$1" in
      *" --plan "*) echo '{"ok":true,"result":{"plan":[{"id":"dependency","version":"1.2","needed_by":"a/new"},{"id":"a/new","version":"2.0"}],"missing":[]}}' ;;
      *) touch "$profile/installed-mod"; echo '{"ok":true,"result":{"id":"a/new"}}' ;;
    esac ;;
- import) touch "$profile/imported"; echo '{"ok":true,"result":[]}' ;;
+ import)
+   name=; plan=; replace=; prev=
+   for a in "$@"; do
+     if test "$prev" = --replace; then replace="$replace $a"; fi
+     case "$a" in --name=*) name=${a#--name=} ;; --plan) plan=1 ;; esac; prev=$a
+   done
+   if test -f "$profile/without-mod-tools"; then
+     echo '{"v":1,"type":"error","code":"mod_tooling_missing","text":"mod tooling not built in to this builder"}'; exit 125
+   fi
+   if test -z "$name"; then name=$(basename "$2"); name=${name%.*}; fi
+   slug=$(printf '%s' "$name" | tr 'A-Z ' 'a-z-')
+   replaces=false; if test -d "$profile/mods/local~$slug"; then replaces=true; fi
+   code=false; if test -f "$profile/import-code"; then code=true; fi
+   if test -n "$plan"; then
+     echo "{\"ok\":true,\"result\":[{\"id\":\"local/$slug\",\"kind\":\"import\",\"sha256\":\"f00d\",\"replaces\":$replaces,\"same_content\":false,\"code\":$code,\"permissions\":[],\"left_out\":[\"cheats/c.txt\"]}]}"
+   elif test $replaces = true && ! case " $replace " in *" local/$slug "*) true ;; *) false ;; esac; then
+     echo '{"ok":false,"error":{"code":"refused","text":"the profile has a mod of this id"}}'; exit 1
+   else touch "$profile/imported"; echo '{"ok":true,"result":[]}'; fi ;;
  add)
    if test -f "$profile/reject-add"; then
      echo '{"ok":false,"error":{"code":"invalid_mod","text":"The builder rejected this mod."}}'; exit 1
+   elif test -f "$profile/packed-emulator" && test "$3" = --plan; then
+     echo '{"ok":false,"error":{"code":"not_found","text":"no mod.toml at its root or in its one top folder"}}'; exit 1
    elif test -f "$profile/plan.json" && test "$3" = --plan; then
      cat "$profile/plan.json"
    elif test -d "$2/romfs"; then
@@ -479,6 +518,70 @@ case "$1" in
      order) printf '%s\n' "$@" > "$profile/order"; echo '{"ok":true,"result":[]}' ;;
      add) echo '{"ok":true,"result":{"name":"New repo","key":"KEY123","mods":["a/one"]}}' ;;
      *) exit 2 ;;
+   esac ;;
+ gamebanana)
+   if ! test -f "$profile/gb-on" && case "$2" in search|details|updates|adopt) true ;; *) false ;; esac; then
+     echo '{"ok":false,"error":{"code":"gamebanana_off","text":"GameBanana is off on this PC"}}'; exit 1
+   fi
+   case "$2" in
+     status) if test -f "$profile/gb-on"; then echo '{"ok":true,"result":{"on":true}}'; else echo '{"ok":true,"result":{"on":false}}'; fi ;;
+     on) touch "$profile/gb-on"; echo '{"ok":true,"result":{"on":true}}' ;;
+     off) rm -f "$profile/gb-on"; echo '{"ok":true,"result":{"on":false}}' ;;
+     search) printf '%s\n' "$@" > "$profile/gb-search"
+       echo '{"ok":true,"result":{"mods":[{"mod":7,"name":"L3 Sprint Toggle","author":"Someone","version":"1.1","page":"https://gamebanana.com/mods/7","preview":null,"install":"single","mature":false}],"page":1,"has_next":false}}' ;;
+     adopt) printf '%s\n' "$3 $4 $5" >> "$profile/gb-adopted"
+       if test "$4" = 97; then echo '{"ok":false,"error":{"code":"refused","text":"not a mod of the profile own mods/"}}'; exit 1; fi
+       if test "$4" = 95; then echo '{"ok":false,"error":{"code":"gamebanana_off","text":"GameBanana is off on this PC"}}'; exit 1; fi
+       if test "$4" = 96; then echo '{"ok":false,"error":{"code":"content_changed","text":"changed while its file downloaded"}}'; exit 1; fi
+       if test "$4" = 98; then echo '{"ok":false,"error":{"code":"failed","text":"GameBanana did not answer"}}'; exit 1; fi
+       if test "$4" = 7; then echo "{\"ok\":true,\"result\":{\"id\":\"$3\",\"gamebanana\":{\"mod\":7,\"file\":$5}}}"
+       else echo '{"ok":false,"error":{"code":"hash_mismatch","text":"the file holds it with other files"}}'; exit 1; fi ;;
+     updates) echo '{"ok":true,"result":[{"id":"local/l3-sprint-toggle","gamebanana":{"mod":7,"file":5},"files":[{"file":6,"name":"sprint.zip","size":2048,"description":"","version":"1.1","archived":false,"installable":true}],"gone":false}]}' ;;
+     details) if test "$3" = 92; then echo '{"ok":false,"error":{"code":"network","text":"GameBanana did not answer"}}'; exit 1; fi
+       if test "$3" = 93; then
+         echo '{"ok":true,"result":{"mod":93,"name":"Unsized","files":[{"file":5,"name":"u.zip","archived":false,"installable":true}]}}'; exit 0
+       fi
+       if test "$3" = 94; then
+         echo '{"ok":true,"result":{"mod":94,"name":"Big","files":[{"file":4,"name":"big.zip","size":3000000000,"archived":true,"installable":true}]}}'; exit 0
+       fi
+       echo '{"ok":true,"result":{"mod":7,"name":"L3 Sprint Toggle","author":"Someone","version":"1.1","category":"Gameplay","description":"Sprint with L3.","licence":"","page":"https://gamebanana.com/mods/7","pictures":[],"mature":false,"files":[{"file":6,"name":"sprint.zip","size":2048,"description":"","version":"1.1","archived":false,"installable":true,"url":"https://gamebanana.com/dl/6"}],"installed":[]}}' ;;
+     *) exit 2 ;;
+   esac ;;
+ serve) read -r request; printf '%s\n' "$request" >> "$profile/served"
+   case "$request" in
+     *'"op":"gamebanana_adopt"'*)
+       id=$(printf '%s' "$request" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+       mod=$(printf '%s' "$request" | sed 's/.*"mod":\([0-9]*\).*/\1/')
+       file=$(printf '%s' "$request" | sed 's/.*"file":\([0-9]*\).*/\1/')
+       printf '%s\n' "$id $mod $file" >> "$profile/gb-adopted"
+       fail() { echo "{\"id\":1,\"ok\":false,\"code\":\"$1\",\"text\":\"$2\"}"; exit 0; }
+       test -f "$profile/gb-on" || fail gamebanana_off "GameBanana is off on this PC"
+       case "$mod" in
+         7) echo "{\"id\":1,\"ok\":true,\"result\":{\"id\":\"$id\",\"gamebanana\":{\"mod\":7,\"file\":$file}}}" ;;
+         95) fail gamebanana_off "GameBanana is off on this PC" ;;
+         96) fail content_changed "changed while its file downloaded" ;;
+         97) fail refused "not a mod of the profile own mods/" ;;
+         98) fail failed "GameBanana did not answer" ;;
+         *) fail hash_mismatch "the file holds it with other files" ;;
+       esac ;;
+     *'"plan":true'*)
+       if test -f "$profile/serve-nomod"; then
+         echo '{"id":1,"ok":false,"code":"not_found","text":"sprint.zip holds no mod Longshot reads"}'; exit 0
+       fi
+       echo '{"event":"progress","id":1,"text":"downloading sprint.zip","done":1024,"total":2048}'
+       # (over the profile's own copy once it is installed)
+       replaces=false; if test -f "$profile/installed.json"; then replaces=true; fi
+       echo "{\"id\":1,\"ok\":true,\"result\":{\"mod\":7,\"name\":\"L3 Sprint Toggle\",\"file\":{\"file\":6},\"plan\":true,\"mods\":[{\"id\":\"local/l3-sprint-toggle\",\"replaces\":$replaces,\"same_content\":false,\"code\":false,\"kind\":\"import\"}]}}" ;;
+     *) if test -f "$profile/serve-partial"; then
+          echo '{"id":1,"ok":true,"result":{"mod":7,"name":"L3 Sprint Toggle","file":{"file":6},"plan":false,"mods":[{"id":"local/l3-sprint-toggle","kind":"import","code":false,"replaced":false}],"failed":{"id":"local/second","code":"failed","text":"disk full"}}}'; exit 0
+        fi
+        if test -f "$profile/serve-waits"; then
+          read -r cancel; printf '%s\n' "$cancel" >> "$profile/served"
+          echo '{"id":2,"ok":true,"result":{"cancelled":true}}'
+          echo '{"id":1,"ok":false,"code":"cancelled","text":"cancelled"}'; exit 0
+        fi
+        touch "$profile/gb-installed"
+        echo '{"id":1,"ok":true,"result":{"mod":7,"name":"L3 Sprint Toggle","file":{"file":6},"plan":false,"mods":[{"id":"local/l3-sprint-toggle","kind":"import","code":false,"replaced":false,"gamebanana":{"mod":7,"file":6,"file_name":"sprint.zip","version":"1.1","name":"L3 Sprint Toggle"}}]}}' ;;
    esac ;;
  search)
    printf '%s\n' "$@" > "$profile/search-args"
@@ -827,6 +930,7 @@ fn installed_switches_can_change_while_the_game_is_running() -> anyhow::Result<(
     }
     for words in [
         &["add", "/mods/new.lsmod", "--replace"][..],
+        &["import", "/mods/new.zip", "--replace", "local/new"],
         &["remove", "demo"],
         &["remove", "mods/stray"],
         &["import", "mods/stray"],
@@ -1343,10 +1447,16 @@ fn an_emulator_mod_is_imported_only_after_its_review() -> anyhow::Result<()> {
             ("atmosphere/contents/0400486024DEC000/cheats/c.txt", b"c"),
         ],
     );
+    // (the builder's plan says its exefs is code)
+    fs::write(profile.join("import-code"), [])?;
     let mut screen = Screen::default();
     screen.act(home, "add", "", Some(zip.clone()))?;
     let review = screen.review.as_ref().unwrap();
     assert_eq!(review.title, "Import Faster Text?");
+    assert_eq!(review.ids, ["local/faster-text"]);
+    // (its code accepted with the import, by the content hash the builder's plan gives it)
+    assert_eq!(review.accepts.len(), 1);
+    assert!(!review.waits_for_game);
     let mut expected = args(&["import"]);
     expected.push(zip.clone().into_os_string());
     expected.push("--name=Faster Text".into());
@@ -1387,31 +1497,45 @@ fn an_emulator_mod_is_imported_only_after_its_review() -> anyhow::Result<()> {
         "{error}"
     );
     assert!(!imported.exists());
-    // (a name the profile has: refused, as import would write over it)
+    // (one the profile has: the plan says it replaces it, asked before, and only that confirm passes `--replace`)
     fs::create_dir_all(profile.join("mods/local~faster-text"))?;
-    let error = screen.act(home, "add", "", Some(zip.clone())).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("already has a mod named Faster Text"),
-        "{error}"
-    );
-    fs::remove_dir(profile.join("mods/local~faster-text"))?;
     screen.act(home, "add", "", Some(zip.clone()))?;
+    let review = screen.review.as_ref().unwrap();
+    assert_eq!(review.title, "Replace Faster Text?");
+    assert_eq!(
+        review.args[review.args.len() - 2..],
+        args(&["--replace", "local/faster-text"])[..]
+    );
+    assert!(review.waits_for_game && review.accepts.is_empty());
+    assert!(
+        says(review).contains("local/faster-text is installed. This one takes its place."),
+        "{}",
+        says(review)
+    );
     screen.act(home, "confirm", "", None)?;
     assert!(imported.exists());
+    fs::remove_file(&imported)?;
+    // (without the player's confirm, the builder refuses it: nothing written)
+    let error = super::query(
+        crate::game::mod_command(home)?,
+        &["import", zip.to_str().unwrap(), "--name=Faster Text"],
+    )
+    .unwrap_err();
+    assert_eq!(super::refusal(&error), Some("refused"), "{error}");
+    assert!(!imported.exists());
     Ok(())
 }
 
+/// A RAR or a 7z goes to the builder as it is, never unpacked by the launcher: a Longshot mod in it is `add`ed with the
+/// builder's plan, emulator mods are `import`ed with the builder's import plan (what it holds, what it replaces), and
+/// a launcher without mod tools says to extract it.
+#[cfg(unix)]
 #[test]
-fn staged_archives_are_extracted_for_review_and_cleaned_up_on_cancel() -> anyhow::Result<()> {
+fn rar_and_7z_archives_are_the_builders_to_unpack() -> anyhow::Result<()> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use std::fs;
-
-    let home = tempfile::tempdir()?;
-    let root = home.path();
-    crate::players::initialize(root)?;
-    let profile = crate::players::current_dir(root)?;
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
     // Both fixtures contain only romfs/synthetic.txt with synthetic contents.
     let archives = [
         (
@@ -1430,29 +1554,53 @@ fn staged_archives_are_extracted_for_review_and_cleaned_up_on_cancel() -> anyhow
             ),
         ),
     ];
-    let mut screen = Screen {
-        basic: true,
-        identity: Some((profile.clone(), std::path::PathBuf::new())),
-        ..Default::default()
-    };
-    let installed = profile.join("mods/local~synthetic-mod");
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None)?;
     for (name, contents) in archives {
-        let archive = root.join(name);
+        let archive = home.join(name);
         fs::write(&archive, STANDARD.decode(contents)?)?;
-        screen.act(root, "add", "", Some(archive.clone()))?;
+        // (a Longshot mod: `add`, as the builder's plan says)
+        fs::remove_file(profile.join("packed-emulator")).ok();
+        screen.act(home, "add", "", Some(archive.clone()))?;
+        let review = screen.review.as_ref().unwrap();
+        assert_eq!(review.title, "Replace demo?");
+        assert_eq!(
+            review.args[..2],
+            args(&["add", archive.to_str().unwrap()])[..]
+        );
+        assert!(says(review).contains("A Longshot mod in a RAR or 7z archive"));
+        assert!(review.scratch.is_none(), "nothing unpacked by the launcher");
+        screen.act(home, "cancel", "", None)?;
+        // (emulator mods: `import`, its review the archive's, its confirm the builder's import)
+        fs::write(profile.join("packed-emulator"), [])?;
+        screen.act(home, "add", "", Some(archive.clone()))?;
         let review = screen.review.as_ref().unwrap();
         assert_eq!(review.title, "Import Synthetic Mod?");
-        let scratch = review.scratch.as_ref().unwrap().path().to_owned();
-        assert!(!installed.exists());
-        assert_eq!(
-            fs::read(scratch.join("Synthetic Mod/romfs/synthetic.txt"))?,
-            b"synthetic mod content"
-        );
-        screen.act(root, "cancel", "", None)?;
-        assert!(!scratch.exists());
-        assert!(!installed.exists());
-        assert!(archive.is_file());
+        assert_eq!(review.args, args(&["import", archive.to_str().unwrap()]));
+        assert_eq!(review.ids, ["local/synthetic-mod"]);
+        assert!(!review.waits_for_game && review.scratch.is_none());
+        for said in ["A RAR or 7z archive of emulator mods.", "cheats/c.txt"] {
+            assert!(says(review).contains(said), "{said}: {}", says(review));
+        }
+        screen.act(home, "confirm", "", None)?;
+        assert!(profile.join("imported").exists());
+        fs::remove_file(profile.join("imported"))?;
+        assert!(!profile.join("mods/local~synthetic-mod").exists());
     }
+    // (a launcher without the builder's mod tools reads no archive: extract it first)
+    fs::write(profile.join("without-mod-tools"), [])?;
+    let mut basic = Screen::default();
+    basic.act(home, "installed", "", None)?;
+    assert!(basic.basic);
+    let error = basic
+        .act(home, "add", "", Some(home.join("Synthetic Mod.rar")))
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Extract Synthetic Mod.rar first"),
+        "{error}"
+    );
     Ok(())
 }
 
@@ -1480,7 +1628,7 @@ fn several_emulator_mods_are_imported_together_and_errors_are_plain() -> anyhow:
         .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "Could not extract mod.7z. If another program can open it, extract it there and choose the extracted folder."
+        "mod.7z is not a mod. Choose a .lsmod file, a .zip, or a folder with mod.toml, romfs or exefs."
     );
     assert!(screen.review.is_none());
     Ok(())
@@ -1585,106 +1733,279 @@ fn a_list_read_in_the_background_keeps_the_selection_and_what_the_page_said() {
     assert!(!shown.plain_installed());
 }
 
+/// An older builder has no GameBanana: Add mods and Manage repositories leave it out, whatever the launcher kept.
 #[cfg(unix)]
 #[test]
-fn a_gamebanana_download_remembers_where_it_came_from_until_it_is_uninstalled() -> anyhow::Result<()>
-{
-    use super::origin::{self, Origin};
+fn an_older_builder_has_no_gamebanana() -> anyhow::Result<()> {
     let tmp = fixture();
     let home = tmp.path();
     let profile = home.join("profiles/default");
+    let exe = home.join("versions/v3.2.0/Longshot.x86_64");
+    fs::write(format!("{}.old", exe.display()), [])?;
+    crate::home::patch_settings(home, &json!({"gameBananaEnabled": true}))?;
     let mut screen = Screen::default();
     screen.act(home, "installed", "", None)?;
-    let from = |version: &str| Origin {
-        gamebanana: 7,
-        url: "https://gamebanana.com/mods/7".into(),
-        name: "L3 Sprint Toggle".into(),
-        author: "Someone".into(),
-        version: version.into(),
-        description: "Sprint with L3.\n\nOr not.".into(),
-        file: "l3_sprint.zip".into(),
-        file_id: 9,
-        preview: String::new(),
-    };
-    let download = |name: &str| -> anyhow::Result<(tempfile::TempDir, std::path::PathBuf)> {
-        let stage = tempfile::tempdir_in(home)?;
-        let zip = stage.path().join(name);
-        zip_of(
-            &zip,
-            &[("atmosphere/contents/0400486024DEC000/romfs/a", b"a")],
-        );
-        Ok((stage, zip))
-    };
-
-    // (installed through the review's confirm: its origin is kept, outside the mod's folder)
-    let (stage, zip) = download("L3 Sprint Toggle.zip")?;
-    screen.review_online_download(home, zip, stage, &[])?;
-    let pixels = slint::SharedPixelBuffer::clone_from_slice(&[0, 255, 0, 255], 1, 1);
-    screen.review.as_mut().unwrap().origin = Some(super::Pending {
-        origin: from("1.0"),
-        picture: Some(pixels),
-    });
-    assert_eq!(
-        screen.review.as_ref().unwrap().ids,
-        ["local/l3-sprint-toggle"]
+    screen.load(home, Section::Sources)?;
+    assert!(!screen.gamebanana_available && !screen.gamebanana_enabled);
+    assert!(
+        screen
+            .catalog_sources()
+            .iter()
+            .all(|(_, name)| name != "GameBanana")
     );
+    assert!(screen.act(home, "gamebanana-enable", "", None).is_err());
+    assert!(!profile.join("gb-on").exists());
+    // (the launcher's old choice waits for a builder that has GameBanana)
+    assert_eq!(crate::home::settings(home)?["gameBananaEnabled"], true);
+    // (its imports have no plan: a ZIP is reviewed by the launcher, as before, and imported with no `--replace`)
+    let zip = home.join("Faster Text.zip");
+    zip_of(&zip, &[("romfs/a", b"a")]);
+    screen.load(home, Section::Installed)?;
+    screen.act(home, "add", "", Some(zip.clone()))?;
+    let review = screen.review.as_ref().unwrap();
+    assert_eq!(review.title, "Import Faster Text?");
+    assert!(review.preview.is_none());
+    let mut expected = args(&["import"]);
+    expected.push(zip.clone().into_os_string());
+    expected.push("--name=Faster Text".into());
+    assert_eq!(review.args, expected);
     screen.act(home, "confirm", "", None)?;
     assert!(profile.join("imported").exists());
-    let id = "local/l3-sprint-toggle";
-    assert_eq!(origin::read(home, &profile)[id], from("1.0"));
-    assert!(origin::picture(home, 7).is_some());
+    // (a mod of that name already: refused before the import, which would write over it)
+    fs::create_dir_all(profile.join("mods/local~faster-text"))?;
+    let error = screen.act(home, "add", "", Some(zip)).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("already has a mod named Faster Text"),
+        "{error}"
+    );
+    // (a RAR or 7z: that builder reads none)
+    let rar = home.join("Mod.rar");
+    fs::write(&rar, b"Rar!\x1a\x07\x01\x00rest")?;
+    let error = screen.act(home, "add", "", Some(rar)).unwrap_err();
+    assert!(
+        error.to_string().contains("needs a newer Longshot"),
+        "{error}"
+    );
+    Ok(())
+}
 
-    // (Installed shows it as GameBanana's: picture, by whom, its version, its page and its words)
+/// GameBanana is the builder's: on or off for the PC in the builder (a choice the launcher kept before is handed to
+/// it once), searched, read and installed by it over `mod serve`, an install cancellable while it runs (#482), and
+/// where a mod came from is the builder's `installed` row. The launcher's own record of origins goes.
+#[cfg(unix)]
+#[test]
+fn gamebanana_is_the_builders_and_its_installs_can_be_cancelled() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    let exe = home.join("versions/v3.2.0/Longshot.x86_64");
+    fs::write(format!("{}.gamebanana", exe.display()), [])?;
+    crate::home::patch_settings(home, &json!({"gameBananaEnabled": true}))?;
+    // (the launcher's old record of origins: each adopted by the builder, one it refuses dropped, then removed)
+    fs::write(
+        home.join("mod-origins.json"),
+        r#"{"format": 1, "profiles": {"default": {
+            "local/sprint": {"gamebanana": 7, "fileId": 6, "name": "L3 Sprint Toggle"},
+            "local/other": {"gamebanana": 99, "fileId": 3},
+            "local/no-file": {"gamebanana": 8}
+        }, "gone": {"x/y": {"gamebanana": 7, "fileId": 6}}}}"#,
+    )?;
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None)?;
+    assert!(screen.gamebanana_available && screen.gamebanana_enabled);
+    assert!(profile.join("gb-on").exists());
+    assert!(
+        crate::home::settings(home)?
+            .get("gameBananaEnabled")
+            .is_none()
+    );
+    let started = std::time::Instant::now();
+    while home.join("mod-origins.json").exists() {
+        assert!(
+            started.elapsed().as_secs() < 30,
+            "the old origins were not moved"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut adopted: Vec<String> = fs::read_to_string(profile.join("gb-adopted"))?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    adopted.sort();
+    assert_eq!(adopted, ["local/other 99 3", "local/sprint 7 6"]);
+
+    // (Manage repositories' checkbox: the builder's switch)
+    screen.load(home, Section::Sources)?;
+    screen.act(home, "gamebanana-disable", "", None)?;
+    assert!(!profile.join("gb-on").exists() && !screen.gamebanana_enabled);
+    screen.act(home, "gamebanana-enable", "", None)?;
+    assert!(profile.join("gb-on").exists() && screen.gamebanana_enabled);
+
+    // (Add mods: the builder's search, the player's words after `--`)
+    screen.act(home, "search", "-sprint", None)?;
+    let asked = fs::read_to_string(profile.join("gb-search"))?;
+    assert_eq!(
+        asked.lines().collect::<Vec<_>>(),
+        [
+            "gamebanana",
+            "search",
+            "--sort",
+            "default",
+            "--page",
+            "1",
+            "--",
+            "-sprint"
+        ]
+    );
+    assert!(screen.online.is_some());
+
+    // (Install: the builder's plan, reviewed, then its install; nothing written before the confirm)
+    screen.act(home, "online-install", "0", None)?;
+    let review = screen.review.as_ref().context("Expected a review")?;
+    assert_eq!(review.title, "Install L3 Sprint Toggle?");
+    assert_eq!(review.ids, ["local/l3-sprint-toggle"]);
+    assert!(says(review).contains("sprint.zip, a file from GameBanana."));
+    assert!(!profile.join("gb-installed").exists());
+    screen.act(home, "confirm", "", None)?;
+    assert!(profile.join("gb-installed").exists());
+    let served = fs::read_to_string(profile.join("served"))?;
+    let served: Vec<serde_json::Value> = served
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        // (the old origins' adopts, over the same `mod serve`, are the test above's)
+        .filter(|request| request["op"] == "gamebanana_install")
+        .collect();
+    assert_eq!(
+        served,
+        [
+            json!({"id": 1, "op": "gamebanana_install", "args": {"mod": 7, "file": 6, "plan": true}}),
+            json!({"id": 1, "op": "gamebanana_install", "args": {"mod": 7, "file": 6}}),
+        ]
+    );
+
+    // (Installed: where it came from is the builder's row; its update is what the builder's `gamebanana updates` lists)
     fs::write(
         profile.join("installed.json"),
-        json!({"ok":true,"result":{"mods":[{"id":id,"version":"1.0.0","on":true,"in_profile":true,
-            "kind":"manual","manifest":{"name":"L3 Sprint Toggle"}}]}})
+        json!({"ok":true,"result":{"mods":[{"id":"local/l3-sprint-toggle","version":"1.0.0","on":true,
+            "in_profile":true,"kind":"manual","manifest":{"name":"L3 Sprint Toggle"},
+            "gamebanana":{"mod":7,"file":5,"file_name":"sprint.zip","version":"1.0","name":"L3 Sprint Toggle"}}]}})
         .to_string(),
     )?;
     screen.act(home, "installed", "", None)?;
+    assert!(screen.row(&screen.rows[0].clone()).update.is_empty());
+    let checked = screen
+        .updates_to_check()
+        .context("Expected the updates to read")?;
+    super::online::fetch_updates(screen.asker(home), &checked)?;
+    assert!(screen.updates_to_check().is_none());
     let row = screen.rows[0].clone();
     let shown = screen.row(&row);
     assert_eq!(shown.meta, "GameBanana · Someone · v1.0");
     assert_eq!(shown.browser_url, "https://gamebanana.com/mods/7");
-    assert_eq!(shown.preview.size().width, 1);
-    let parts = screen.installed_parts(&row);
-    assert_eq!(parts[0].label, "ABOUT");
-    assert_eq!(parts[0].lines, ["Sprint with L3.\n\nOr not."]);
-    assert_eq!(
-        screen.installed_from(7),
-        [(id.to_owned(), "L3 Sprint Toggle".to_owned())]
-    );
+    assert_eq!(shown.update, "v1.1");
+    assert_eq!(screen.installed_parts(&row)[0].lines, ["Sprint with L3."]);
 
-    // (its update imports over it, under its name, so its id stays; another download of that name is refused)
-    fs::create_dir_all(profile.join("mods/local~l3-sprint-toggle"))?;
-    let (stage, zip) = download("L3 Sprint Toggle.zip")?;
+    // (its update planned, then cancelled while the builder downloads it)
+    screen.act(home, "update", "", None)?;
     assert!(
         screen
-            .review_online_download(home, zip, stage, &[])
-            .is_err()
+            .review
+            .as_ref()
+            .is_some_and(|r| r.gamebanana.is_some())
     );
-    let (stage, zip) = download("l3_sprint_v2.zip")?;
-    let replacing = screen.installed_from(7);
-    screen.review_online_download(home, zip.clone(), stage, &replacing)?;
-    let review = screen.review.as_ref().unwrap();
-    let mut expected = args(&["import"]);
-    expected.push(zip.into_os_string());
-    expected.push("--name=L3 Sprint Toggle".into());
-    assert_eq!(review.args, expected);
-    assert_eq!(review.ids, [id]);
-    assert_eq!(review.overwrites, [id]);
-    assert!(says(review).contains("It waits for the game to close"));
-    screen.act(home, "cancel", "", None)?;
+    fs::write(profile.join("serve-waits"), [])?;
+    let asked = profile.join("served");
+    // (the job's own Cancel, raised as the page's button raises it)
+    let token = screen.cancel.clone();
+    let canceller = std::thread::spawn(move || {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < end
+            && !fs::read_to_string(&asked).is_ok_and(|s| s.contains("\"cancel\""))
+        {
+            token.store(true, std::sync::atomic::Ordering::Release);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+    let error = screen.act(home, "confirm", "", None).unwrap_err();
+    canceller.join().unwrap();
+    // (the install itself, not its download: stopped where it can stop, said so)
+    assert!(
+        error
+            .downcast_ref::<super::builder::Cancelled>()
+            .is_some_and(|c| c.installing),
+        "{error:#}"
+    );
+    assert_eq!(
+        screen.say(&error),
+        "The install was stopped. The mods it had already added are kept."
+    );
+    let served = fs::read_to_string(profile.join("served"))?;
+    let last: serde_json::Value = serde_json::from_str(served.lines().last().unwrap())?;
+    assert_eq!(last, json!({"id": 2, "op": "cancel", "args": {"id": 1}}));
 
-    // (uninstalled: forgotten, and its picture leaves the cache)
-    let removal = super::Review {
-        args: args(&["remove", id]),
-        ids: vec![id.to_owned()],
-        ..Default::default()
-    };
-    screen.note_origin(home, &removal);
-    assert!(origin::read(home, &profile).is_empty() && screen.origins.is_empty());
-    assert!(origin::picture(home, 7).is_none());
+    // (the next job has a Cancel of its own: its install runs)
+    fs::remove_file(profile.join("serve-waits"))?;
+    screen.cancel = super::builder::CancelToken::default();
+    screen.act(home, "update", "", None)?;
+    screen.act(home, "confirm", "", None)?;
+    assert!(profile.join("gb-installed").exists());
+    Ok(())
+}
+
+/// Each job of the page has its own Cancel: the button reaches the job started last, never the next one.
+#[test]
+fn a_cancel_reaches_only_its_own_job() {
+    use std::sync::atomic::Ordering;
+    let first = super::builder::begin_job();
+    super::builder::cancel();
+    assert!(first.load(Ordering::Acquire));
+    let second = super::builder::begin_job();
+    assert!(!second.load(Ordering::Acquire));
+}
+
+/// A GameBanana file that holds no mod Longshot reads: the builder's words, not "no longer in the profile".
+#[cfg(unix)]
+#[test]
+fn a_file_with_no_mod_says_so() -> anyhow::Result<()> {
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    fs::write(profile.join("gb-on"), [])?;
+    fs::write(profile.join("serve-nomod"), [])?;
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None)?;
+    screen.act(home, "search", "sprint", None)?;
+    let error = screen.act(home, "online-install", "0", None).unwrap_err();
+    assert_eq!(screen.say(&error), "sprint.zip holds no mod Longshot reads");
+    Ok(())
+}
+
+/// Whether the builder plans imports is asked again when its `info` fails once; a builder that never answers is
+/// said, not taken for an older one.
+#[cfg(unix)]
+#[test]
+fn a_builder_that_fails_to_answer_once_is_asked_again() -> anyhow::Result<()> {
+    let tmp = fixture();
+    let home = tmp.path();
+    let exe = home.join("versions/v3.2.0/Longshot.x86_64");
+    fs::write(format!("{}.info-fails", exe.display()), [])?;
+    let screen = Screen::default();
+    assert!(screen.plans_imports(home)?);
+    let down = fixture();
+    let exe = down.path().join("versions/v3.2.0/Longshot.x86_64");
+    fs::write(format!("{}.info-down", exe.display()), [])?;
+    let error = screen.plans_imports(down.path()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("Could not ask this Longshot version"),
+        "{error:#}"
+    );
     Ok(())
 }
 
@@ -1793,4 +2114,216 @@ fn a_move_from_a_stale_order_is_refused() {
         format!("https://example.test/repo\n{lm}\n"),
         "nothing written"
     );
+}
+
+/// The old record of origins waits while GameBanana is off, and is moved once it is on.
+#[cfg(unix)]
+#[test]
+fn old_origins_wait_for_gamebanana() -> anyhow::Result<()> {
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    let record = r#"{"format": 1, "profiles": {"default": {"local/sprint": {"gamebanana": 7, "fileId": 6},
+        "local/later": {"gamebanana": 98, "fileId": 2}}}}"#;
+    fs::write(home.join("mod-origins.json"), record)?;
+    // (GameBanana off: the page leaves it alone)
+    let exe = home.join("versions/v3.2.0/Longshot.x86_64");
+    fs::write(format!("{}.gamebanana", exe.display()), [])?;
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None)?;
+    assert!(screen.gamebanana_available && !screen.gamebanana_enabled);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(home.join("mod-origins.json").exists());
+    assert!(!profile.join("gb-adopted").exists());
+    // (moved once it is on)
+    fs::write(profile.join("gb-on"), [])?;
+    super::online::adopt_old_origins(home)?;
+    // (one GameBanana could not answer for: kept for a later try, the adopted one gone from the record)
+    let kept: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.join("mod-origins.json"))?)?;
+    assert_eq!(
+        kept,
+        json!({"format": 1, "profiles": {"default": {"local/later": {"gamebanana": 98, "fileId": 2}}}})
+    );
+    assert_eq!(
+        fs::read_to_string(profile.join("gb-adopted"))?,
+        "local/later 98 2\nlocal/sprint 7 6\n"
+    );
+    // (GameBanana off meanwhile: nothing is tried)
+    fs::remove_file(profile.join("gb-on"))?;
+    super::online::adopt_old_origins(home)?;
+    assert_eq!(
+        fs::read_to_string(profile.join("gb-adopted"))?
+            .lines()
+            .count(),
+        2
+    );
+    assert!(home.join("mod-origins.json").exists());
+    Ok(())
+}
+
+/// A GameBanana install that stops part way: the mods written stay, and what stopped it is said.
+#[cfg(unix)]
+#[test]
+fn a_gamebanana_install_stopped_part_way_says_so() -> anyhow::Result<()> {
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    fs::write(profile.join("gb-on"), [])?;
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None)?;
+    screen.act(home, "search", "sprint", None)?;
+    screen.act(home, "online-install", "0", None)?;
+    assert!(screen.review.is_some());
+    fs::write(profile.join("serve-partial"), [])?;
+    let error = screen.act(home, "confirm", "", None).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Installed 1 of this file's mods, then local/second could not be: disk full"
+    );
+    Ok(())
+}
+
+/// An old record the builder refuses (`refused`) is dropped at once, as `not_found` and `hash_mismatch` are; one whose
+/// mod changed while its file downloaded (`content_changed`), or answered with GameBanana switched off meanwhile
+/// (`gamebanana_off`), is kept for a later pass.
+#[cfg(unix)]
+#[test]
+fn a_refused_old_origin_is_dropped_and_a_changed_one_kept() -> anyhow::Result<()> {
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    fs::write(profile.join("gb-on"), [])?;
+    fs::write(
+        home.join("mod-origins.json"),
+        r#"{"format": 1, "profiles": {"default": {"demo": {"gamebanana": 97, "fileId": 1},
+            "local/changed": {"gamebanana": 96, "fileId": 2},
+            "local/off": {"gamebanana": 95, "fileId": 3},
+            "local/big": {"gamebanana": 94, "fileId": 4},
+            "local/unsized": {"gamebanana": 93, "fileId": 5},
+            "local/unread": {"gamebanana": 92, "fileId": 6}}}}"#,
+    )?;
+    super::online::adopt_old_origins(home)?;
+    let kept: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.join("mod-origins.json"))?)?;
+    assert_eq!(
+        kept,
+        json!({"format": 1, "profiles": {"default": {"local/changed": {"gamebanana": 96, "fileId": 2},
+            "local/off": {"gamebanana": 95, "fileId": 3}, "local/big": {"gamebanana": 94, "fileId": 4},
+            "local/unsized": {"gamebanana": 93, "fileId": 5}, "local/unread": {"gamebanana": 92, "fileId": 6}}}})
+    );
+    // (a file over the large-download size, one of no listed size, or one whose page could not be read: not
+    // downloaded in the background, never asked to adopt)
+    let adopted = fs::read_to_string(profile.join("gb-adopted"))?;
+    for id in ["local/big", "local/unsized", "local/unread"] {
+        assert!(!adopted.contains(id), "{id}: {adopted}");
+    }
+    Ok(())
+}
+
+/// GameBanana switched off behind the page (the builder answers `gamebanana_off`): the page shows it off, said, not as a
+/// failure.
+#[cfg(unix)]
+#[test]
+fn gamebanana_off_behind_the_page_shows_it_off() -> anyhow::Result<()> {
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    fs::write(profile.join("gb-on"), [])?;
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None)?;
+    screen.act(home, "search", "sprint", None)?;
+    assert!(screen.gamebanana_enabled && screen.online.is_some());
+    fs::remove_file(profile.join("gb-on"))?;
+    // (a search: the catalog's GameBanana part goes, with no error)
+    screen.act(home, "search", "other", None)?;
+    assert!(
+        !screen.gamebanana_enabled && screen.online.is_none() && screen.online_error.is_empty()
+    );
+    // (an action that needs it: said, not as a failure)
+    screen.gamebanana_enabled = true;
+    let error = screen
+        .update_from_gamebanana(
+            home,
+            &json!({"id": "local/x",
+        "gamebanana": {"mod": 7, "file": 5}}),
+        )
+        .unwrap_err();
+    assert!(!screen.run_job(|_| Err(error)));
+    assert!(!screen.failed && !screen.gamebanana_enabled);
+    assert_eq!(
+        screen.message,
+        "GameBanana is off. Turn it on in Manage repositories."
+    );
+    // (asked again at the next read: off, as the builder says)
+    screen.act(home, "installed", "", None)?;
+    assert!(!screen.gamebanana_enabled);
+    Ok(())
+}
+
+#[cfg(unix)]
+fn shell_builder(script: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("sh");
+    command.arg("-c").arg(script);
+    command
+}
+
+/// An install (it writes the profile) is waited for to its answer however quiet it is; a download is given up after
+/// the idle limit without a word.
+#[cfg(unix)]
+#[test]
+fn a_quiet_install_is_waited_for_and_a_quiet_download_given_up() -> anyhow::Result<()> {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let quiet = |download| {
+        super::builder::serve_with(
+            shell_builder(r#"read r; sleep 1; echo '{"id":1,"ok":true,"result":"done"}'"#),
+            "gamebanana_install",
+            &json!({}),
+            std::time::Duration::from_millis(200),
+            super::builder::Stop {
+                cancel: &never,
+                download,
+            },
+            &mut |_, _| {},
+        )
+    };
+    assert_eq!(quiet(false)?, json!("done"));
+    let error = quiet(true).unwrap_err();
+    assert!(error.to_string().contains("took too long"), "{error:#}");
+    Ok(())
+}
+
+/// A Cancel that races a failure: the builder's own failure is kept (`gamebanana_off` here), and only its `cancelled`
+/// answer is said as stopped.
+#[cfg(unix)]
+#[test]
+fn a_failure_that_races_a_cancel_is_kept() {
+    let raised = std::sync::atomic::AtomicBool::new(true);
+    let answer = |code: &str, download| {
+        super::builder::serve_with(
+            shell_builder(&format!(
+                r#"read r; read c; echo '{{"id":2,"ok":true,"result":{{"cancelled":true}}}}'; echo '{{"id":1,"ok":false,"code":"{code}","text":"{code}"}}'"#
+            )),
+            "gamebanana_install",
+            &json!({}),
+            std::time::Duration::from_secs(10),
+            super::builder::Stop {
+                cancel: &raised,
+                download,
+            },
+            &mut |_, _| {},
+        )
+        .unwrap_err()
+    };
+    for download in [false, true] {
+        let off = answer("gamebanana_off", download);
+        assert_eq!(super::refusal(&off), Some("gamebanana_off"), "{off:#}");
+        let stopped = answer("cancelled", download);
+        assert!(
+            stopped
+                .downcast_ref::<super::builder::Cancelled>()
+                .is_some_and(|c| c.installing == !download),
+            "{stopped:#}"
+        );
+    }
 }
