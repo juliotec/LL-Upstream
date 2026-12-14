@@ -21,9 +21,9 @@ import {
     EmptyKind,
 } from "game-controls.slint";
 
-import { QuestStrip, QuestChart } from "save-marks.slint";
+import { QuestStrip } from "save-marks.slint";
 import { MoreButton } from "more-button.slint";
-import { Progress, ProgressChapters, ProgressList } from "progress.slint";
+import { Progress, ProgressChapters, ProgressList, ProgressSummary } from "progress.slint";
 
 export component SavePicture inherits Rectangle {
     in property <image> picture;
@@ -58,6 +58,7 @@ component SaveItem inherits ListCard {
     in property <SlotRow> slot;
     in property <bool> active;
     callback picked();
+    callback progress(); // its progress and details
     height: 108px;
     hovered: key.hovered;
     keyboard-focused: Ink.focus-visible && key.has-focus;
@@ -108,6 +109,8 @@ component SaveItem inherits ListCard {
             if root.active || slot.health != "" || slot.medals.length > 0 || slot.stones.length > 0: QuestStrip {
                 slot: root.slot;
                 show-star: root.active;
+                // (the stones a little in from the card's edge)
+                padding-right: 6px;
             }
             if slot.location != "" && slot.name != slot.location && slot.health == "" && slot.medals.length == 0 && slot.stones.length == 0: Note {
                 text: slot.location;
@@ -136,6 +139,12 @@ component SaveItem inherits ListCard {
             clicked => { Players.action("continue", root.slot.id); }
         }
 
+        GameAction {
+            text: Locale.t("Progress");
+            preferred-height: 36px;
+            clicked => { root.progress(); }
+        }
+
         MoreButton {
             kind: "save";
             key: root.slot.id;
@@ -154,9 +163,26 @@ export component SavePage inherits HorizontalLayout {
     private property <SlotRow> slot:Players.slots[root.index];
     // the details may move to another slot (a copy sorted first): the progress follows, so an edit goes to the save shown
     private property <string> progress-slot: root.slot.id;
+    // the save shown, read for its progress: the details' list, and the stats beside the list of saves (a save read
+    // before and unchanged shows at once)
     changed progress-slot => {
-        if root.details {
-            Progress.open(self.progress-slot);
+        Progress.open(self.progress-slot);
+    }
+    // (Edit, whose boxes mark lines for good, is off each time the details open or close: the same save reopened keeps
+    // its reading, not an Edit left on)
+    changed details => {
+        Progress.editing = false;
+    }
+    // the save shown read again once a second while it changes (the game saving): the details' list and the stats
+    // beside the list of saves alike
+    Timer {
+        interval: 1s;
+        running: root.has-save;
+        triggered => { Progress.tick(); }
+    }
+    init => {
+        if root.has-save {
+            Progress.open(root.progress-slot);
         }
     }
     private property <bool> has-save: Players.slots.length > 0;
@@ -215,6 +241,7 @@ export component SavePage inherits HorizontalLayout {
                     active: i == Players.slot-index;
                     inspected: i == root.index;
                     picked => { root.selected-id = s.id; }
+                    progress => { root.selected-id = s.id; root.returning-to-save = true; root.details = true; }
                 }
                 if !root.has-save && Game.version-rows.length == 0: EmptyStateCard {
                     kind: EmptyKind.warning;
@@ -240,14 +267,21 @@ export component SavePage inherits HorizontalLayout {
                 spacing: root.width < 1050px ? 4px : 8px;
                 cross-axis-alignment: start;
 
-                Action {
-                    init => { self.focus(); }
-                    icon: @image-url("icons/back.svg");
-                    accessible-label: Locale.t("Back") + " · " + Locale.t("Saves");
-                    quiet: true;
-                    width: 40px;
+                // (as Mods' back button: centred on the title's first line, which a long name may wrap past)
+                VerticalLayout {
                     height: title.first-line-height;
-                    clicked => { root.details = false; }
+                    alignment: center;
+
+                    Action {
+                        init => { self.focus(); }
+                        icon: @image-url("icons/back.svg");
+                        accessible-label: Locale.t("Back") + " · " + Locale.t("Saves");
+                        quiet: true;
+                        width: 40px;
+                        size: 30px;
+                        max-height: 44px;
+                        clicked => { root.details = false; }
+                    }
                 }
 
                 title := EditableTitle {
@@ -255,44 +289,18 @@ export component SavePage inherits HorizontalLayout {
                     horizontal-stretch: 1;
                     title: root.slot.name;
                     item-id: root.slot.id;
-                    size: root.width < 980px ? 38px : 48px;
+                    size: Ink.page-title-size(root.width);
                     edit-label: Locale.t("Rename save");
                     submit(value) => { return Players.rename-save(root.slot.id, value); }
                 }
             }
+            // (with the progress shown, this line sits beside its legend instead)
             Note {
                 text: root.slot.saved + " · " + root.slot.slot-label;
             }
-
-            if root.has-progress: QuestStrip {
-                slot: root.slot;
-                expanded: true;
-            }
+            // (the save is opened by the page, on its progress-slot: none here, or a read under way would start over)
             ProgressList {
                 vertical-stretch: 1;
-                init => { Progress.open(root.slot.id); }
-            }
-
-            HorizontalLayout {
-                spacing: 8px;
-
-                GameAction {
-                    text: Locale.t("Continue") + "  ▶";
-                    primary: true;
-                    clicked => { Players.action("continue",root.slot.id); }
-                }
-
-                GameAction {
-                    text: Locale.t("Duplicate");
-                    enabled: !Players.busy;
-                    clicked => { Players.action("duplicate-slot",root.slot.id); }
-                }
-
-                GameAction {
-                    text: Locale.t("Export");
-                    enabled: !Players.busy;
-                    clicked => { Players.action("export-slot",root.slot.id); }
-                }
             }
         }
     }
@@ -314,8 +322,10 @@ export component SavePage inherits HorizontalLayout {
                         height: root.height < 540px ? 76px : 164px;
                         picture: root.slot.thumbnail;
                     }
-                    if !root.details && root.has-save: Kicker {
-                        text: root.slot.saved + " · " + root.slot.slot-label;
+                    // (a little apart from the picture over it)
+                    if !root.details && root.has-save: VerticalLayout {
+                        padding-top: 6px;
+                        Kicker { text: root.slot.saved + " · " + root.slot.slot-label; }
                     }
                     if !root.details && !root.has-save: VerticalLayout {
                         spacing: 10px;
@@ -333,46 +343,35 @@ export component SavePage inherits HorizontalLayout {
                         item-id: root.slot.id;
                         enabled: !Players.busy;
                         edit-label: Locale.t("Rename save");
+                        link: true;
+                        opened => { root.returning-to-save = true; root.details = true; }
                         submit(value) => { return Players.rename-save(root.slot.id, value); }
                     }
                     if !root.details && root.has-save && root.has-progress: QuestStrip {
                         slot: root.slot;
+                        expanded: true;
                     }
-                    if !root.details && root.has-save: HorizontalLayout {
-                        alignment: start;
-
-                        GameAction {
-                            init => { if root.returning-to-save { self.focus(); root.returning-to-save = false; } }
-                            text: Locale.t("Progress and details") + "  ›";
-                            quiet: true;
-                            clicked => { root.returning-to-save = true; root.details = true; }
+                    // a few stats of the save, from its progress (Gold Skulltulas, Pieces of Heart...)
+                    if !root.details && root.has-save && Progress.available: VerticalLayout {
+                        padding-top: 4px;
+                        for k in Progress.kinds: Fact {
+                            label: k.label;
+                            value: k.done + "/" + k.total;
+                            value-color: k.total > 0 && k.done == k.total ? Ink.sage : Ink.sand;
                         }
                     }
+                    // the save at a glance, first: hearts, medallions and stones, then the whole game's progress
                     if root.details: SavePicture {
                         height: root.height < 540px ? 76px : 164px;
                         picture: root.slot.thumbnail;
                     }
-                    if root.details: ProgressChapters { }
-                    if root.details && root.has-progress: QuestChart {
+                    if root.details && root.has-progress: QuestStrip {
                         slot: root.slot;
+                        expanded: true;
                     }
-                    if root.details && root.has-progress: VerticalLayout {
-                        if root.slot.health != "": Fact {
-                            label: Locale.t("Hearts");
-                            value: root.slot.health;
-                            value-color: Ink.sand;
-                        }
-                        if root.slot.medals.length > 0: Fact {
-                            label: Locale.t("Medallions");
-                            value: "\{root.slot.medals-have}/6";
-                            value-color: Ink.mustard;
-                        }
-                        if root.slot.stones.length > 0: Fact {
-                            label: Locale.t("Spiritual stones");
-                            value: "\{root.slot.stones-have}/3";
-                            value-color: Ink.sage;
-                        }
-                    }
+                    if root.details: ProgressSummary { }
+                    if root.details: ProgressChapters { }
+                    // (hearts, medallions and stones show over the progress; no gauge here, which read as a loader)
                     if root.details: PanelTitle {
                         text: Locale.t("Save details");
                     }
@@ -410,19 +409,28 @@ export component SavePage inherits HorizontalLayout {
                     clicked => { Players.action(root.has-save ? "continue" : "new-save",root.slot.id); }
                 }
 
+                // the save's progress and details, under play
+                if root.has-save: GameAction {
+                    init => { if root.returning-to-save { self.focus(); root.returning-to-save = false; } }
+                    text: Locale.t("See progress");
+                    clicked => { root.returning-to-save = true; root.details = true; }
+                }
+
                 if root.has-save: GameAction {
                     text: Locale.t("Select");
                     enabled: !Players.busy && root.index != Players.slot-index;
                     clicked => { Players.action("start", root.slot.id); }
                 }
 
-                if root.has-save: GameAction {
-                    text: Locale.t("Duplicate");
-                    enabled: !Players.busy;
-                    clicked => { Players.action("duplicate-slot",root.slot.id); }
-                }
+                // the copies side by side
                 if root.has-save: HorizontalLayout {
                     spacing: 8px;
+
+                    FooterAction {
+                        text: Locale.t("Duplicate");
+                        enabled: !Players.busy;
+                        clicked => { Players.action("duplicate-slot",root.slot.id); }
+                    }
 
                     if Players.profiles.length > 1: FooterAction {
                         text: Locale.t("Copy to profile");

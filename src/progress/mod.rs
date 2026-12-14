@@ -1,4 +1,4 @@
-//! The Progress page: what a save slot has done and what is left, chapter by chapter, what each thing takes and whether
+//! A save's progress (in its details on Saves): what a save slot has done and what is left, chapter by chapter, what each thing takes and whether
 //! the save already allows it; and, game closed, a line ticked in the save, with what the game gives for it (there is no
 //! going back).
 //!
@@ -78,7 +78,7 @@ fn has(list: &[String], x: &str) -> bool {
 /// A slot's progress: the chapters' and places' names in the language asked, the kinds of lines in the order an area
 /// shows them and the kinds of reward in the order the filter lists them (the last takes what no other fits), and
 /// every line in the catalogue's order.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub(crate) struct Report {
     /// The save the builder read.
     pub file: String,
@@ -114,9 +114,18 @@ pub(crate) const OLD_GAME: &str = crate::i18n::key(
 pub(crate) const NOT_UNDERSTOOD: &str =
     crate::i18n::key("The game's answer about this save was not understood.");
 
-/// The builder's answer to `words`, with a version too old for them told as [`OLD_GAME`].
-fn ask(home: &Path, profile: &Path, words: &[&str]) -> Result<serde_json::Value> {
-    let command = crate::game::mod_command_in(home, profile)?;
+/// The builder's answer to `words`, with a version too old for them told as [`OLD_GAME`]: the builder `exe` when given
+/// (the one a cached answer is keyed by), else the profile's.
+fn ask(
+    home: &Path,
+    profile: &Path,
+    exe: Option<&Path>,
+    words: &[&str],
+) -> Result<serde_json::Value> {
+    let command = match exe {
+        Some(exe) => crate::game::mod_command_for(home, exe, profile)?,
+        None => crate::game::mod_command_in(home, profile)?,
+    };
     crate::mods::query(command, words)
         .map(|(result, _)| result)
         .map_err(|e| match crate::mods::refusal(&e) {
@@ -126,11 +135,19 @@ fn ask(home: &Path, profile: &Path, words: &[&str]) -> Result<serde_json::Value>
         })
 }
 
-/// Slot `slot` (0 to 99) of the active profile, its texts in `language`.
-pub(crate) fn read(home: &Path, profile: &Path, slot: u8, language: &str) -> Result<Report> {
+/// Slot `slot` (0 to 99) of the active profile, its texts in `language`, read by the builder `exe` (else the
+/// profile's).
+pub(crate) fn read(
+    home: &Path,
+    profile: &Path,
+    exe: Option<&Path>,
+    slot: u8,
+    language: &str,
+) -> Result<Report> {
     let result = ask(
         home,
         profile,
+        exe,
         &["save-progress", &slot.to_string(), language],
     )?;
     report(result)
@@ -164,6 +181,7 @@ pub(crate) fn mark(
     let result = ask(
         home,
         profile,
+        None,
         &["save-progress-mark", &slot.to_string(), id, revision],
     )?;
     Ok(marked(&result))

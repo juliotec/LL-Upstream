@@ -1,14 +1,16 @@
-//! The Progress views: the Progress tab follows the latest save live, read only; a save's details show that slot and,
-//! game closed, mark a line done in it, with what the game gives (no going back). The active version's builder reads
-//! and writes the save (`super::read`, `super::mark`), off the window's thread; both views ask it again when the file
-//! changes.
+//! The Progress view of a save's details (Saves): that slot, read again each time the game writes it, and, game closed,
+//! a line marked done in it, with what the game gives (no going back). The active version's builder reads and writes the
+//! save (`super::read`, `super::mark`), off the window's thread. An empty slot follows the latest save instead.
 
 use super::{Line, NOT_UNDERSTOOD, OLD_GAME, Report, brief, capital, conditions};
 use crate::i18n;
-use crate::{Locale, MainWindow, Progress, ProgressChapter, ProgressLine, ProgressReward};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use crate::{
+    Locale, MainWindow, Progress, ProgressChapter, ProgressKind, ProgressLine, ProgressReward,
+};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     cell::RefCell,
+    collections::HashMap,
     fs,
     path::Path,
     path::PathBuf,
@@ -32,6 +34,9 @@ pub(super) struct State {
     scanning: bool,         // a scan of the saves under way (off the window's thread)
     // a report of another account's copy refused: read again by then, that copy may have gone
     pub(super) retry: Option<Instant>,
+    // the builder the save shown was last read by (game::builder_identity): another one (a version chosen, or this one
+    // updated in place) reads it again, as a change of the file would
+    pub(super) by: Option<Builder>,
     // what the last mark did on the save shown: kept through its reads, failed or not, until another mark or save
     pub(super) said: Option<String>,
 }
@@ -86,7 +91,20 @@ pub(super) fn same_file(read: &str, file: &Path) -> bool {
 thread_local! {
     // the window's thread alone: what the builder answers off it is brought here by the event loop
     static STATE: RefCell<State> = RefCell::default();
+    // the builder's answers this session, by save file, its date and size, and language: a save opened again unchanged
+    // shows at once, with no builder to start (each read starts one, the slow part)
+    static CACHE: RefCell<HashMap<Answered, Report>> = RefCell::default();
 }
+
+/// The builder a save is read by: its path, date and size (game::builder_identity).
+type Builder = (PathBuf, SystemTime, u64);
+
+/// What a cached answer is of: the save's file, its date and size as read, the language of its texts, and the builder
+/// that read it (another version, or this one updated in place: its catalogue may say otherwise of the same save).
+type Answered = (Option<PathBuf>, (SystemTime, u64), String, Option<Builder>);
+
+/// The most answers kept: a few profiles' slots.
+const CACHE_MAX: usize = 48;
 
 fn stamp(p: &Path) -> Option<(SystemTime, u64)> {
     let m = fs::metadata(p).ok()?;
@@ -112,6 +130,8 @@ pub(crate) fn bind(ui: &MainWindow, home: PathBuf) {
     let (weak, h) = (ui.as_weak(), home.clone());
     p.on_open(move |slot| {
         let Some(ui) = weak.upgrade() else { return };
+        // (a line's index is the save's: a mark still being written for the last save shows on none of this one's)
+        ui.global::<Progress>().set_pending(-1);
         STATE.with_borrow_mut(|s| {
             // (a mark still under way stays one: the builder would refuse a second while it holds the save lock)
             *s = State {
@@ -128,6 +148,9 @@ pub(crate) fn bind(ui: &MainWindow, home: PathBuf) {
         p.set_available(false);
         p.set_title("".into());
         p.set_message("".into());
+        p.set_old_game(false);
+        // (read at once: the placeholders show until the answer)
+        p.set_loading(true);
         p.set_can_edit(!slot.is_empty());
         p.set_editing(false);
         p.set_zone("".into());
@@ -144,6 +167,15 @@ pub(crate) fn bind(ui: &MainWindow, home: PathBuf) {
     p.on_changed(move || {
         if let Some(ui) = weak.upgrade() {
             STATE.with_borrow(|s| show(&ui, s));
+        }
+    });
+    let weak = ui.as_weak();
+    p.on_show_all(move || {
+        if let Some(ui) = weak.upgrade() {
+            STATE.with_borrow_mut(|s| {
+                s.hidden.clear();
+                show(&ui, s);
+            });
         }
     });
     let weak = ui.as_weak();
@@ -279,6 +311,8 @@ pub(super) struct Found {
     file: Option<PathBuf>,
     stamp: Option<(SystemTime, u64)>,
     absent: Option<String>,
+    /// The builder that would read it (game::builder_identity), resolved here, off the window's thread.
+    builder: Option<Builder>,
 }
 
 /// The saves scanned for `slot` (empty: the latest save): off the window's thread, a slow library stalls only this.
@@ -304,11 +338,15 @@ fn scan(home: &Path, slot: &str, language: &str) -> Found {
         Err(e) => (None, Some(format!("{e:#}"))),
     };
     let stamp = file.as_deref().and_then(stamp);
+    let builder = stamp
+        .and(profile.as_deref())
+        .and_then(|p| crate::game::builder_identity(home, p));
     Found {
         profile,
         file,
         stamp,
         absent,
+        builder,
     }
 }
 
@@ -335,6 +373,7 @@ fn reload(ui: &MainWindow, home: &Path) {
             file: None,
             stamp: None,
             absent: None,
+            builder: None,
         });
         let _ = weak.upgrade_in_event_loop(move |ui| {
             // (another slot opened meanwhile: scanned for it now)
@@ -370,7 +409,26 @@ fn scanned(ui: &MainWindow, home: &Path, found: Found) {
             show(ui, s);
             return;
         };
+        if s.seen.is_some() && s.by != found.builder {
+            s.seen = None;
+        }
         if !wants_read(s, when, Instant::now()) {
+            return;
+        }
+        s.by = found.builder.clone();
+        // the same save, unchanged, answered before by the same builder: shown at once (never for a mark's save, read
+        // again for its boxes, nor at the retry of another account's copy, which asks the builder again)
+        let exe = found.builder.as_ref().map(|b| b.0.clone());
+        let key: Answered = (s.file.clone(), when, language.clone(), found.builder);
+        // (no builder found, the read falls back to the profile's, by no identity: neither kept nor taken from the cache)
+        let keyed = key.3.is_some();
+        if !s.stale
+            && s.retry.is_none()
+            && keyed
+            && let Some(report) = CACHE.with_borrow(|c| c.get(&key).cloned())
+        {
+            answered(s, Ok(report), when, &language, Instant::now());
+            show(ui, s);
             return;
         }
         let (asked, home) = (s.asked, home.to_owned());
@@ -379,13 +437,26 @@ fn scanned(ui: &MainWindow, home: &Path, found: Found) {
         let language = language.clone();
         std::thread::spawn(move || {
             // (the save the builder read, by the page's path when it is the same file by another)
-            let read = super::read(&home, &profile, slot, &language).map(|mut r| {
-                if let Some(f) = file.filter(|f| same_file(&r.file, f)) {
-                    r.file = f.display().to_string();
-                }
-                r
-            });
+            // (only an answer of the file shown is kept: one of another account's newer copy is asked again at its
+            // retry, that copy perhaps removed by then)
+            let mut own = false;
+            let read =
+                super::read(&home, &profile, exe.as_deref(), slot, &language).map(|mut r| {
+                    if let Some(f) = file.filter(|f| same_file(&r.file, f)) {
+                        r.file = f.display().to_string();
+                        own = true;
+                    }
+                    r
+                });
             let _ = weak.upgrade_in_event_loop(move |ui| {
+                if let (true, true, Ok(report)) = (own, keyed, &read) {
+                    CACHE.with_borrow_mut(|c| {
+                        if c.len() >= CACHE_MAX {
+                            c.clear();
+                        }
+                        c.insert(key, report.clone());
+                    });
+                }
                 STATE.with_borrow_mut(|s| {
                     if s.asking == Some(asked) {
                         s.asking = None;
@@ -540,23 +611,76 @@ pub(super) fn message(s: &State, language: &str) -> String {
         .join(" ")
 }
 
+/// A list's rows put in its model in place when they are the same rows (`same`: a row's identity, its line or area),
+/// only those that changed: the row with the focus stays and keeps it (a new model makes the view build every row
+/// again, and the focus goes). Other rows (another area's lines, a search's): a new model, so no row keeps the state of
+/// one it replaces (a card left open).
+fn refill<T: Clone + PartialEq + 'static>(
+    now: ModelRc<T>,
+    rows: Vec<T>,
+    same: impl Fn(&T, &T) -> bool,
+    set: impl FnOnce(ModelRc<T>),
+) {
+    if let Some(model) = now.as_any().downcast_ref::<VecModel<T>>()
+        && model.row_count() == rows.len()
+        && rows
+            .iter()
+            .enumerate()
+            .all(|(i, row)| model.row_data(i).is_some_and(|was| same(&was, row)))
+    {
+        for (i, row) in rows.into_iter().enumerate() {
+            if model.row_data(i).as_ref() != Some(&row) {
+                model.set_row_data(i, row);
+            }
+        }
+        return;
+    }
+    set(ModelRc::new(VecModel::from(rows)));
+}
+
 pub(super) fn show(ui: &MainWindow, s: &State) {
     let p = ui.global::<Progress>();
     let language = ui.global::<Locale>().get_language();
     p.set_busy(s.marking || s.stale);
+    if !s.marking {
+        p.set_pending(-1);
+    }
     let Some(report) = &s.report else {
         // (nothing of a save shown before stays: its title and its areas, which show whatever is available, go with
         // its rows)
         p.set_available(false);
         p.set_title("".into());
         p.set_chapters(ModelRc::new(VecModel::from(Vec::<ProgressChapter>::new())));
+        p.set_kinds(ModelRc::new(VecModel::from(Vec::<ProgressKind>::new())));
         p.set_message(message(s, &language).into());
+        p.set_old_game(s.absent.as_deref() == Some(i18n::lookup(&language, OLD_GAME).as_str()));
+        // a file there and still being read: placeholders, not a message
+        p.set_loading(
+            s.file.is_some()
+                && s.absent.as_deref() == Some(i18n::lookup(&language, READING).as_str()),
+        );
         return;
     };
     p.set_message(message(s, &language).into());
     let mut view = View::new(report);
     view.hidden.clone_from(&s.hidden);
     p.set_available(true);
+    p.set_loading(false);
+    // each kind's lines done, out of all (a save's stats: Gold Skulltulas, Pieces of Heart, chests...)
+    let kinds: Vec<ProgressKind> = report
+        .kinds
+        .iter()
+        .filter_map(|k| {
+            let lines = report.lines.iter().filter(|l| l.kind == k.key);
+            let (done, total) = lines.fold((0, 0), |(d, t), l| (d + i32::from(l.done()), t + 1));
+            (total > 0).then(|| ProgressKind {
+                label: k.name.as_str().into(),
+                done,
+                total,
+            })
+        })
+        .collect();
+    p.set_kinds(ModelRc::new(VecModel::from(kinds)));
     // Edit stays off while the save the game read is not the one shown: with the slot under another uid too, the
     // builder reads and marks the newest, so a tick would land in a save the page does not show.
     let can_edit = !s.slot.is_empty() && s.same_save();
@@ -578,7 +702,8 @@ pub(super) fn show(ui: &MainWindow, s: &State) {
         }
         .into(),
     );
-    p.set_rewards(ModelRc::new(VecModel::from(
+    refill(
+        p.get_rewards(),
         rewards
             .iter()
             .map(|r| ProgressReward {
@@ -586,7 +711,9 @@ pub(super) fn show(ui: &MainWindow, s: &State) {
                 on: !s.hidden.contains(&r.key),
             })
             .collect::<Vec<_>>(),
-    )));
+        |a, b| a.label == b.label,
+        |m| p.set_rewards(m),
+    );
     let number = s.file.as_deref().and_then(slot_number);
     p.set_title(
         number
@@ -642,7 +769,12 @@ pub(super) fn show(ui: &MainWindow, s: &State) {
             key: key.into(),
         })
         .collect::<Vec<_>>();
-    p.set_chapters(ModelRc::new(VecModel::from(rows)));
+    refill(
+        p.get_chapters(),
+        rows,
+        |a, b| a.key == b.key,
+        |m| p.set_chapters(m),
+    );
     // following Link: his area; else the one picked (none: every area)
     let zone = if p.get_follow() {
         here.map(str::to_owned)
@@ -657,7 +789,12 @@ pub(super) fn show(ui: &MainWindow, s: &State) {
         p.get_search().as_str(),
         &language,
     );
-    p.set_lines(ModelRc::new(VecModel::from(lines)));
+    refill(
+        p.get_lines(),
+        lines,
+        |a, b| a.index == b.index && a.group == b.group && a.sub == b.sub,
+        |m| p.set_lines(m),
+    );
 }
 
 /// What the list shows: what can be done now, what remains up to the current chapter, or everything.

@@ -1,4 +1,4 @@
-export enum Page { home, mods, mod-packs, saves, progress, versions, settings, profiles, choose-player, build, launch, logs }
+export enum Page { home, mods, mod-packs, saves, versions, settings, profiles, choose-player, build, launch, logs }
 export global Typography {
     out property <string> brand-family: "Longshot Display";
     out property <string> body-family: Locale.language == "ru" ? "Inter" : "Atkinson Hyperlegible Next";
@@ -44,6 +44,9 @@ export global Ink {
     out property <color> lavender: #ac96c5;
     out property <color> gold: #e3b451;
     out property <color> russet: #a9573c;
+    // what a line still lacks (Progress), and a placeholder's shade while it is read
+    out property <color> missing: #d9967a;
+    out property <color> stripe: #ffffff12;
     out property <color> olive: #56643a;
 }
 

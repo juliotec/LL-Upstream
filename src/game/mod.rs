@@ -250,6 +250,21 @@ pub(crate) fn mod_builder_can_in(home: &Path, profile: &Path, capability: &str) 
     )
 }
 
+/// The builder this profile runs, as it is on disk: its path, date and size, if it has one. What a save's progress was
+/// read by: another version, or the same folder updated in place, reads it anew. Reads the library: off the window's
+/// thread.
+pub(crate) fn builder_identity(
+    home: &Path,
+    profile: &Path,
+) -> Option<(std::path::PathBuf, std::time::SystemTime, u64)> {
+    let exe = versions::for_profile(home, profile)
+        .ok()?
+        .folder
+        .join(process::executable());
+    let meta = std::fs::metadata(&exe).ok()?;
+    Some((exe, meta.modified().ok()?, meta.len()))
+}
+
 /// Run a mod query against the exact builder that will compile or launch this profile.
 /// A new installation in the build wizard may not appear in the Versions tab yet.
 pub(crate) fn mod_command_for(

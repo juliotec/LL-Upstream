@@ -1700,6 +1700,13 @@ impl Screen {
                 self.showing_settings = false;
                 return Ok(());
             }
+            // (the Mods tab chosen again: out of a mod's settings and its versions at once, one action: a second would
+            // find the first's busy)
+            "to-top" => {
+                self.showing_settings = false;
+                self.showing_versions = false;
+                return Ok(());
+            }
             "add" => return self.add(root, path.context("Choose a mod to add.")?),
             "add-source" => return self.add_source(root, entry),
             _ if action.starts_with("online-") => return self.online_action(root, action, entry),

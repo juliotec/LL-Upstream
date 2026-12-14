@@ -1108,6 +1108,18 @@ pub fn back(ui: &MainWindow) -> bool {
     true
 }
 
+/// Out of a mod's page, its versions and the sheets over the list, as Back would step out of each, the section kept:
+/// the Mods tab chosen again. A question or a sheet over the list closes as Back closes it (one is open at a time); a
+/// mod's settings and its versions close together, in one action ("to-top").
+pub fn to_top(ui: &MainWindow) {
+    let mods = ui.global::<Mods>();
+    if mods.get_review_open() || mods.get_sheet_open() || mods.get_choosing_default_sources() {
+        back(ui);
+    } else if mods.get_showing_settings() || mods.get_showing_versions() {
+        mods.invoke_action("to-top".into());
+    }
+}
+
 fn mod_import_stage(root: &Path) -> Result<tempfile::TempDir> {
     let settings = crate::home::settings(root)?;
     let cache = crate::home::work(root, &settings).join("mod-import");

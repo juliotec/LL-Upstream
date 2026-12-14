@@ -843,7 +843,7 @@ fn the_page_reads_and_marks_through_the_game_and_an_older_game_says_so() {
     let home = tmp.path();
     let profile = home.join("profiles/default");
     let asked = || std::fs::read_to_string(profile.join("asked")).unwrap();
-    let r = read(home, &profile, 3, "fr").unwrap();
+    let r = read(home, &profile, None, 3, "fr").unwrap();
     assert_eq!(asked(), "save-progress\n3\nfr\n");
     assert_eq!(
         (r.lines[0].id.as_str(), r.lines[0].name.as_str()),
@@ -853,7 +853,7 @@ fn the_page_reads_and_marks_through_the_game_and_an_older_game_says_so() {
     // a game from before its kinds and rewards: too old, no list of the launcher's own
     std::fs::write(profile.join("no-lists"), "").unwrap();
     assert_eq!(
-        read(home, &profile, 3, "fr").unwrap_err().to_string(),
+        read(home, &profile, None, 3, "fr").unwrap_err().to_string(),
         OLD_GAME
     );
     std::fs::remove_file(profile.join("no-lists")).unwrap();
@@ -876,7 +876,7 @@ fn the_page_reads_and_marks_through_the_game_and_an_older_game_says_so() {
     for file in ["old", "no-tools"] {
         std::fs::write(profile.join(file), "").unwrap();
         assert_eq!(
-            read(home, &profile, 3, "fr").unwrap_err().to_string(),
+            read(home, &profile, None, 3, "fr").unwrap_err().to_string(),
             OLD_GAME,
             "{file}"
         );
@@ -900,7 +900,7 @@ fn a_pack_read_and_mark_stay_with_the_scanned_pack() -> anyhow::Result<()> {
     std::fs::create_dir_all(&pack)?;
     crate::home::write_json(&pack.join("profile.json"), &serde_json::json!({"v":1}))?;
     crate::home::write_json(&pack.join("modpack.json"), &serde_json::json!({"v":1}))?;
-    let report = read(home, &pack, 3, "fr")?;
+    let report = read(home, &pack, None, 3, "fr")?;
     assert_eq!(
         std::fs::read_to_string(pack.join("asked"))?,
         "save-progress\n3\nfr\n"

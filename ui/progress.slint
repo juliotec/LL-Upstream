@@ -1,16 +1,20 @@
 // Progress (src/progress): what a save has done and what is left, area by area, the story first. Each line is one row (a
-// name and one line of text that a click opens in full), every other one on a lighter ground. The Progress tab follows the
-// latest save live and only reads; a save's details show that slot and, the game closed, Edit makes a feasible line's mark
-// tick it in the save, with what the game gives (no going back).
-import { Ink, Locale, Pressable, PageTitle, SidePanel } from "widgets.slint";
-import { Note, Kicker, GameAction } from "game-controls.slint";
+// name and one line of text that a click opens in full), every other one on a lighter ground. Shown in a save's details
+// (Saves), read again each time the game writes the slot; the game closed, Edit makes a feasible line's mark tick it in
+// the save, with what the game gives (no going back).
+import { Action, Ink, Locale, Pressable, Page } from "widgets.slint";
+import { Note, Kicker, GameAction, EmptyStateCard, EmptyKind } from "game-controls.slint";
+import { Shell } from "shell-model.slint";
 import { CheckBox } from "check-box.slint";
 import { ScrollView } from "scroll-view.slint";
+import { Dropdown, MenuValues } from "menu.slint";
 import { TextField } from "text-field.slint";
 import { Game } from "game-model.slint";
 
 // key: the area ("" for all of them); current: Link is there
 export struct ProgressChapter { key: string, title: string, done: int, feasible: int, total: int, current: bool }
+// a kind of line and how many of its lines the save has done (a save's stats)
+export struct ProgressKind { label: string, done: int, total: int }
 // a kind of reward the list can be filtered by, and whether its lines show
 export struct ProgressReward { label: string, on: bool }
 // group: the heading this line opens (empty: same group as the line before), with whether Link is there and its count;
@@ -31,10 +35,13 @@ export global Progress {
     in property <float> feasible-share;
     in property <string> message;
     in property <bool> available;
+    in property <bool> loading;   // the save is being read: placeholders where the list and the areas will be
+    in property <bool> old-game;  // the message says the active version is too old to read progress
     in property <[ProgressReward]> rewards; // the reward filter: every kind, ticked or not
+    in property <[ProgressKind]> kinds;     // each kind's lines done, out of all
     in property <string> reward-text;      // its button: "Rewards filter"
     in property <string> reward-count;     // how many kinds are ticked ("5/8"), empty when all are
-    in property <bool> can-edit;  // a save's details (the Progress tab only reads)
+    in property <bool> can-edit;  // the slot shown is the save the game read
     in property <bool> busy;      // a mark under way, or its save not read again yet: no box to tick
     in-out property <int> show: 0; // 0 what is possible, 1 what remains, 2 everything
     in-out property <string> zone; // the area picked ("": all of them)
@@ -46,6 +53,8 @@ export global Progress {
     callback tick();
     callback toggle(int, bool);
     callback reward-toggled(int);
+    callback show-all(); // every reward kind ticked again
+    in-out property <int> pending: -1; // the line whose mark is being written
 }
 
 // The marks, drawn (the font has no such glyphs). Each is a column of fixed width that centres its drawing vertically, so
@@ -120,16 +129,22 @@ component Bar inherits Rectangle {
     if root.done > 0: Rectangle { x: 0; width: parent.width * root.done; background: Ink.sage; border-radius: root.border-radius; }
 }
 
-// done (sage) / feasible (mustard) / all, as the bars show them
-component Counts inherits HorizontalLayout {
+// "39 feasible · 0/439": what is feasible (mustard), then done (sage) out of all, as the bars show them
+component Counts inherits Rectangle {
     in property <int> n-done;
     in property <int> n-feasible;
     in property <int> n-total;
-    spacing: 0px;
-    Text { text: root.n-done; color: Ink.sage; vertical-alignment: center; }
-    Text { text: "/"; color: Ink.muted; vertical-alignment: center; }
-    Text { text: root.n-feasible; color: Ink.mustard; vertical-alignment: center; }
-    Text { text: "/" + root.n-total; color: Ink.muted; vertical-alignment: center; }
+    private property <string> feasible-text: Locale.fill(Locale.t("{0} feasible"), root.n-feasible, "");
+    accessible-role: text;
+    accessible-label: root.feasible-text + " · " + root.n-done + "/" + root.n-total;
+    preferred-width: row.preferred-width;
+    row := HorizontalLayout {
+        spacing: 0px;
+        if root.n-feasible > 0: Text { text: root.feasible-text; color: Ink.mustard; font-size: 13px; vertical-alignment: center; accessible-role: none; }
+        if root.n-feasible > 0: Text { text: " · "; color: Ink.muted; font-size: 13px; vertical-alignment: center; accessible-role: none; }
+        Text { text: root.n-done; color: Ink.sage; font-size: 13px; vertical-alignment: center; accessible-role: none; }
+        Text { text: "/" + root.n-total; color: Ink.muted; font-size: 13px; vertical-alignment: center; accessible-role: none; }
+    }
 }
 
 component ZoneRow inherits Rectangle {
@@ -140,18 +155,25 @@ component ZoneRow inherits Rectangle {
     in property <float> done;
     in property <float> feasible;
     in property <bool> chosen;
-    in property <bool> odd;
+    in property <bool> first; // the first row: no line above it
     in property <bool> here;
     in property <bool> finished;
+    in property <bool> plain; // no figures or bar ("All areas": the page's own bar shows them)
     callback picked();
     border-radius: 8px;
-    // every other row a shade lighter (7 %), the lines' own shading
-    background: root.chosen ? Ink.selected : root.odd ? #ffffff12 : transparent;
+    background: root.chosen ? Ink.selected : touch.hovered ? Ink.selected.with-alpha(0.6) : transparent;
+    // a muted line between rows (none beside the chosen one's frame)
+    if !root.first && !root.chosen: Rectangle { x: 8px; y: 0; width: parent.width - 16px; height: 1px; background: Ink.line.with-alpha(0.6); }
     // the border is always there (transparent unless chosen): the row never moves, the chosen one stands out
     border-width: 2px;
-    border-color: root.chosen ? Ink.mustard : transparent;
+    // (focused by a controller or the keyboard: the same frame, without the chosen one's ground)
+    border-color: root.chosen || (Ink.focus-visible && touch.has-focus) ? Ink.mustard : transparent;
     VerticalLayout {
         padding: 8px;
+        // (plain: no bar, its room split above and below the name, so the name sits in the middle of a row as tall as
+        // the others: 4.5 + name + 4.5 = name + 5 spacing + 4 bar)
+        padding-top: root.plain ? 12.5px : 8px;
+        padding-bottom: root.plain ? 12.5px : 8px;
         spacing: 5px;
         HorizontalLayout {
             spacing: 8px;
@@ -174,72 +196,216 @@ component ZoneRow inherits Rectangle {
             }
             if !root.here && root.finished: TickMark { }
             Rectangle { horizontal-stretch: 1; }
-            Counts { n-done: root.n-done; n-feasible: root.n-feasible; n-total: root.n-total; }
+            if !root.plain: Counts { n-done: root.n-done; n-feasible: root.n-feasible; n-total: root.n-total; }
         }
-        Bar { height: 4px; done: root.done; feasible: root.feasible; }
+        if !root.plain: Bar { height: 4px; done: root.done; feasible: root.feasible; }
     }
-    Pressable {
-        activate => { root.picked(); }
-    }
-}
-
-// One button of a short choice
-component Choice inherits Rectangle {
-    in property <string> text;
-    in property <bool> chosen;
-    callback picked();
-    background: root.chosen ? Ink.selected : transparent;
-    // a fixed width (the room of the tick included) whatever is chosen; the content is centred in it
-    preferred-width: label.preferred-width + 18px + 28px;
-    HorizontalLayout {
-        alignment: center;
-        spacing: 6px;
-        if root.chosen: TickMark { colour: Ink.sage; }
-        label := Text { text: root.text; color: root.chosen ? Ink.text : Ink.muted; font-weight: 600; vertical-alignment: center; }
-    }
-    Pressable {
+    touch := Pressable {
         accessible-role: button;
-        accessible-label: root.text;
+        accessible-label: root.title;
+        accessible-item-selected: root.chosen;
+        focus-changed-event => { if self.has-focus { root.ensure-visible(ScrollBehavior.smooth); } }
         activate => { root.picked(); }
     }
 }
 
+// The reward filter: a box like a dropdown's, its list one checkbox per kind of reward; ticking one keeps the list open.
+component RewardsFilter inherits Rectangle {
+    private property <length> row-height: 40px;
+    private property <length> frame-width: 2px;
+    private property <length> inner-radius: 10px;
+    private property <length> list-padding: 6px;
+    height: 44px;
+    preferred-width: content.preferred-width;
+    horizontal-stretch: 0;
+    border-radius: 8px;
+    background: pointer.has-hover ? Ink.selected : Ink.well;
+    border-width: (Ink.focus-visible && key.has-focus) ? 2px : 1px;
+    border-color: (Ink.focus-visible && key.has-focus) ? Ink.mustard : pointer.has-hover ? Ink.muted : Ink.menu-outline;
+    forward-focus: key;
+    accessible-role: combobox;
+    accessible-label: Progress.reward-text;
+    accessible-value: Progress.reward-count;
+    accessible-action-expand => { menu.show(); }
+
+    content := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+
+        Text { text: Progress.reward-text; color: Ink.text; font-size: 16px; accessible-role: none; }
+        // how many kinds are ticked, when not all of them
+        if Progress.reward-count != "": Text { text: Progress.reward-count; color: Ink.mustard; font-size: 16px; font-weight: 650; accessible-role: none; }
+        Image {
+            width: 13px;
+            height: 13px;
+            source: @image-url("icons/chevron.svg");
+            colorize: Ink.sand;
+        }
+    }
+
+    // (measures the widest kind as a checkbox draws it; never shown)
+    Rectangle {
+        width: 0px;
+        height: 0px;
+        clip: true;
+        visible: false;
+        widest := VerticalLayout {
+            for r in Progress.rewards: Text { text: r.label; accessible-role: none; }
+        }
+    }
+
+    key := FocusScope {
+        key-pressed(e) => {
+            // (Return, Space or A: a controller's Down moves on to the next control, as from any button)
+            if e.text == " " || e.text == Key.Return { menu.show(); return accept; }
+            reject
+        }
+        pointer := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { key.focus(); menu.show(); }
+        }
+    }
+
+    // (the list's whole height; the room under the filter, down to the controller's bar, and over it, to the window's top)
+    private property <length> menu-full: Progress.rewards.length * root.row-height + 2 * (root.frame-width + root.list-padding);
+    private property <length> room-below: MenuValues.content-bottom - root.absolute-position.y - root.height - 3px - 8px;
+    private property <length> room-above: root.absolute-position.y - 3px - 8px;
+    private property <bool> menu-below: root.menu-full <= root.room-below || root.room-below >= root.room-above;
+    menu := PopupWindow {
+        x: 0px;
+        // (under the filter where it fits, or where there is more room; never taller than that room, its boxes scrolling)
+        y: root.menu-below ? root.height + 3px : -self.height - 3px;
+        // (the frame, the padding, the box and its gap around the widest label)
+        width: max(root.width, widest.preferred-width + 2 * root.frame-width + 2 * 12px + 20px + 10px + 8px);
+        height: max(root.row-height + 2 * (root.frame-width + root.list-padding),
+            min(root.menu-full, root.menu-below ? root.room-below : root.room-above));
+        close-policy: close-on-click-outside;
+        forward-focus: escape;
+
+        escape := FocusScope {
+            key-pressed(e) => {
+                if e.text == Key.Escape { menu.close(); key.focus(); return accept; }
+                reject
+            }
+            Rectangle {
+                background: Ink.menu-outline;
+                border-radius: root.inner-radius + root.frame-width;
+                clip: true;
+                Rectangle {
+                    x: root.frame-width;
+                    y: root.frame-width;
+                    width: parent.width - 2 * root.frame-width;
+                    height: parent.height - 2 * root.frame-width;
+                    background: Ink.raised;
+                    border-radius: root.inner-radius;
+                    Flickable {
+                        content-height: boxes.preferred-height;
+                        boxes := VerticalLayout {
+                            padding-top: root.list-padding;
+                            padding-bottom: root.list-padding;
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            for r[n] in Progress.rewards: CheckBox {
+                                height: root.row-height;
+                                text: r.label;
+                                checked: r.on;
+                                toggled => { Progress.reward-toggled(n); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A placeholder for something still being read: a faint block that slowly pulses
+component Skeleton inherits Rectangle {
+    border-radius: 6px;
+    background: Ink.stripe;
+    opacity: 0.45 + 0.55 * abs(sin(animation-tick() / 1100ms * 180deg));
+    accessible-role: none;
+}
+
+// (its text wraps where the panel is too narrow for the line, the square by its first line: the legend never makes the
+// panel wider than it is)
 component Legend inherits HorizontalLayout {
     spacing: 4px;
     in property <color> colour;
     in property <string> text;
-    Rectangle { width: 10px; height: 10px; border-radius: 2px; background: root.colour; y: (parent.height - self.height) / 2; }
-    Text { text: root.text; color: Ink.muted; font-size: 13px; vertical-alignment: center; }
+    Rectangle {
+        width: 10px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 4px;
+            Rectangle { width: 10px; height: 10px; border-radius: 2px; background: root.colour; }
+        }
+    }
+    Text { text: root.text; color: Ink.muted; font-size: 13px; wrap: word-wrap; min-width: 0px; }
 }
 
 component LineCard inherits Rectangle {
     in property <ProgressLine> line;
-    in property <bool> odd;
+    in property <bool> first; // the first under its heading: no line above it
     private property <bool> open;
     // Edit on, game closed, a feasible line not done that the game can write: its mark is a box to tick
     private property <bool> editable: Progress.can-edit && Progress.editing && !Progress.busy && !Game.playing && !root.line.done
         && root.line.feasible && root.line.can-mark;
     private property <string> joined: root.line.lack == "" ? root.line.more
         : root.line.more == "" ? root.line.lack : root.line.lack + " · " + root.line.more;
+    // opening shows more only when the shut line cuts its text short (or what is missing is shortened): otherwise the
+    // row is no button, with no hover and no chevron (an open one can always be shut)
+    private property <bool> can-open: root.open || (root.joined != "" && (root.line.lack != root.line.lack-short
+        || shut.preferred-width > root.width - 71px));   // (the text's room: the card less its padding, mark and chevron)
     border-radius: 6px;
-    background: root.odd ? #ffffff12 : transparent;
-    // a click anywhere on the row opens or closes its text; the mark of a feasible line, above it, still works alone
-    TouchArea {
-        enabled: root.joined != "";
-        clicked => { root.open = !root.open; }
+    background: row.hovered && root.can-open ? Ink.selected : transparent;
+    // a muted line between items
+    if !root.first: Rectangle { x: 8px; y: 0; width: parent.width - 16px; height: 1px; background: Ink.line.with-alpha(0.6); }
+    border-width: Ink.focus-visible && row.has-focus ? 2px : 0px;
+    border-color: Ink.mustard;
+    // a click anywhere on the row (or Return, focused) opens or closes its text; the mark of a feasible line, above it,
+    // still works alone
+    // (the shut line's whole text, measured, never shown)
+    shut := Text {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        text: root.line.lack-short + (root.line.lack-short != "" && root.line.more != "" ? " · " : "") + root.line.more;
+        accessible-role: none;
+    }
+    // (focusable whatever it holds, so a controller or Tab moves through every line, each scrolled into view; a click,
+    // Return or A opens only what has more to read)
+    row := Pressable {
+        pointer-enabled: root.can-open;
+        accessible-role: button;
+        accessible-label: root.line.name;
+        accessible-expandable: root.can-open;
+        accessible-expanded: root.open;
+        accessible-action-expand => { if root.can-open { root.open = !root.open; } }
+        focus-changed-event => { if self.has-focus { root.ensure-visible(ScrollBehavior.smooth); } }
+        activate => { if root.can-open { root.open = !root.open; } }
     }
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
-        padding-top: 5px;
-        padding-bottom: 5px;
+        // (a little room on either side of the line between items)
+        padding-top: 7px;
+        padding-bottom: 7px;
         spacing: 8px;
         Rectangle {
             width: 18px;
             height: 19px;
             // each mark centred in its column
             if root.line.done: TickMark { x: (parent.width - self.width) / 2; }
-            if !root.line.done && root.line.feasible && !root.editable: DotMark { colour: Ink.mustard; x: (parent.width - self.width) / 2; }
+            // this line's mark being written: a dot that pulses until the save is read again
+            if Progress.busy && Progress.pending == root.line.index && !root.line.done: DotMark {
+                colour: Ink.mustard;
+                x: (parent.width - self.width) / 2;
+                opacity: 0.35 + 0.65 * abs(sin(animation-tick() / 700ms * 180deg));
+            }
+            if !root.line.done && root.line.feasible && !root.editable && !(Progress.busy && Progress.pending == root.line.index): DotMark { colour: Ink.mustard; x: (parent.width - self.width) / 2; }
             // not feasible yet: a small padlock
             if !root.line.done && !root.line.feasible: PadlockMark { x: (parent.width - self.width) / 2; }
             // the mark of a feasible line not done: an empty box, a button reached by the mouse, the keyboard or a
@@ -249,7 +415,8 @@ component LineCard inherits Rectangle {
                 accessible-checked: false;
                 // the place too, as the row shows it cut short: two lines of one name told apart when read aloud
                 accessible-label: root.line.more == "" ? root.line.name : root.line.name + ", " + root.line.more;
-                activate => { Progress.toggle(root.line.index, true); }
+                focus-changed-event => { if self.has-focus { root.ensure-visible(ScrollBehavior.smooth); } }
+                activate => { Progress.pending = root.line.index; Progress.toggle(root.line.index, true); }
                 Rectangle {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
@@ -272,8 +439,14 @@ component LineCard inherits Rectangle {
                 overflow: elide;
                 color: root.line.done ? Ink.sage : root.line.feasible ? Ink.text : Ink.muted;
             }
-            if root.open && root.joined != "": Text {
-                text: root.joined;
+            // open: what is missing in full, in its own colour as when shut, then the rest
+            if root.open && root.line.lack != "": Text {
+                text: root.line.lack;
+                color: Ink.missing;
+                wrap: word-wrap;
+            }
+            if root.open && root.line.more != "": Text {
+                text: root.line.more;
                 color: Ink.muted;
                 wrap: word-wrap;
             }
@@ -281,7 +454,7 @@ component LineCard inherits Rectangle {
                 spacing: 0px;
                 if root.line.lack-short != "": Text {
                     text: root.line.lack-short + (root.line.more != "" ? " · " : "");
-                    color: #d9967a;
+                    color: Ink.missing;
                     overflow: elide;
                     min-width: 0px;
                 }
@@ -294,45 +467,106 @@ component LineCard inherits Rectangle {
                 }
             }
         }
+        // a line with more to read: a chevron says it opens, turned while open
+        // (its column always there, so whether it shows never changes the text's room)
+        VerticalLayout {
+            alignment: start;
+            padding-top: 3px;
+            width: 13px;
+            Image {
+                visible: root.can-open;
+                width: 13px;
+                height: 13px;
+                source: @image-url("icons/chevron.svg");
+                colorize: row.hovered ? Ink.sand : Ink.muted;
+                transform-rotation: root.open ? 180deg : 0deg;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// The whole game's progress, for a side panel: one bar, and its figures on a line under it
+export component ProgressSummary inherits VerticalLayout {
+    spacing: 8px;
+    if Progress.available: Bar {
+        height: 6px;
+        done: Progress.done-share;
+        feasible: Progress.done-share + Progress.feasible-share;
+    }
+    // (on one line, each as wide as its text while it fits; in a narrow panel the last, the longest, wraps under itself)
+    if Progress.available: HorizontalLayout {
+        spacing: 14px;
+        Legend { colour: Ink.sage; text: Progress.done-text; horizontal-stretch: 0; }
+        Legend { colour: Ink.mustard; text: Progress.feasible-text; horizontal-stretch: 0; }
+        Legend { colour: Ink.well; text: Progress.not-text; horizontal-stretch: 1; }
+    }
+    // (while the save is read: the bar's and the figures' shapes)
+    if !Progress.available && Progress.loading: VerticalLayout {
+        spacing: 8px;
+        Skeleton { height: 6px; border-radius: 3px; }
+        // (the legend's three figures, on one line as it shows them)
+        HorizontalLayout {
+            spacing: 14px;
+            alignment: start;
+            // (each its width where it fits, shrinking with no minimum where it does not: a narrow panel is never made
+            // wider by them)
+            Skeleton { preferred-width: 96px; min-width: 0px; horizontal-stretch: 0; height: 14px; }
+            Skeleton { preferred-width: 112px; min-width: 0px; horizontal-stretch: 0; height: 14px; }
+            Skeleton { preferred-width: 150px; min-width: 0px; horizontal-stretch: 0; height: 14px; }
+        }
     }
 }
 
 // The areas, for a side panel.
 export component ProgressChapters inherits VerticalLayout {
     spacing: 2px;
-    HorizontalLayout {
+    // (no heading over nothing: shown with the areas, or their placeholders while the save is read)
+    if Progress.available || Progress.loading: HorizontalLayout {
         spacing: 8px;
         Kicker { text: Locale.t("AREAS"); vertical-alignment: center; horizontal-stretch: 1; }
-        if Progress.available: Rectangle {
-            border-radius: 6px;
-            border-width: 1px;
-            border-color: Ink.line;
-            background: Progress.follow ? Ink.selected : transparent;
-            HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                padding-top: 2px;
-                padding-bottom: 2px;
-                Text { text: Locale.t("Follow"); color: Progress.follow ? Ink.text : Ink.muted; font-size: 12px; }
-            }
-            Pressable {
-                accessible-role: button;
-                accessible-label: Locale.t("Follow");
-                activate => { Progress.follow = !Progress.follow; Progress.changed(); }
-            }
+        // (Follow's place, while the save is read)
+        if !Progress.available && Progress.loading: Skeleton { width: 92px; height: 32px; border-radius: 10px; }
+        // a toggle like Edit's: held down (selected) while the list follows the area Link is in
+        if Progress.available: Action {
+            icon: @image-url("icons/person.svg");
+            label: Locale.t("Follow");
+            selected: Progress.follow;
+            size: 13px;
+            preferred-height: 32px;
+            min-height: 32px;
+            accessible-checkable: true;
+            accessible-checked: Progress.follow;
+            clicked => { Progress.follow = !Progress.follow; Progress.changed(); }
+        }
+    }
+    // (while the save is read: rows of the areas' own shape, a line between them: "All areas", then areas with their
+    // figures and bar)
+    if !Progress.available && Progress.loading: VerticalLayout {
+        accessible-role: text;
+        accessible-label: Progress.message;
+        for w[i] in [0.3, 0.55, 0.7, 0.45, 0.62, 0.5]: Rectangle {
+            height: 46px;
+            if i > 0: Rectangle { x: 8px; y: 0; width: parent.width - 16px; height: 1px; background: Ink.line.with-alpha(0.6); }
+            Skeleton { x: 8px; y: i == 0 ? 15px : 9px; width: (parent.width - 100px) * w; height: 16px; }
+            if i > 0: Skeleton { x: parent.width - 8px - self.width; y: 10px; width: 64px; height: 13px; }
+            if i > 0: Skeleton { x: 8px; y: 33px; width: parent.width - 16px; height: 4px; border-radius: 2px; }
         }
     }
     if Progress.available: ZoneRow {
         title: Locale.t("All areas");
+        plain: true;
+        first: true;
         n-done: Progress.overall.done;
         n-feasible: Progress.overall.feasible;
         n-total: Progress.overall.total;
         chosen: !Progress.follow && Progress.zone == "";
         picked => { Progress.follow = false; Progress.zone = ""; Progress.changed(); }
     }
-    for c[i] in Progress.chapters: ZoneRow {
+    // (only the save shown's: while another is read, its placeholders alone, not the last save's rows)
+    for c[i] in Progress.available ? Progress.chapters : []: ZoneRow {
         title: c.title;
-        odd: Math.mod(i, 2) == 0; // "All areas" above is the first row
+        first: !Progress.available && i == 0;
         here: c.current;
         finished: c.total > 0 && c.done == c.total;
         n-done: c.done;
@@ -348,121 +582,97 @@ export component ProgressChapters inherits VerticalLayout {
 // The lines of the area shown, with the filters.
 export component ProgressList inherits VerticalLayout {
     spacing: 8px;
-    private property <bool> rewards-open;
-    Timer {
-        interval: 1s;
-        running: true;
-        triggered => { Progress.tick(); }
-    }
-    if !Progress.available: Note { text: Progress.message; }
-    // the whole game: one bar, one line of figures
-    if Progress.available: HorizontalLayout {
-        spacing: 12px;
-        Rectangle {
-            horizontal-stretch: 1;
-            Bar {
-                y: (parent.height - self.height) / 2;
-                width: parent.width;
-                height: 6px;
-                done: Progress.done-share;
-                feasible: Progress.done-share + Progress.feasible-share;
-            }
+    // being read: the shape of what comes (the bar, the legend, a few lines), and what it does, said quietly
+    if !Progress.available && Progress.loading: VerticalLayout {
+        spacing: 10px;
+        accessible-role: text;
+        accessible-label: Progress.message;
+        Note { text: Progress.message; }
+        // (lines of the list's own shape: a mark, a name, a line of text, a line between them)
+        for w[i] in [0.35, 0.6, 0.5, 0.42, 0.55]: Rectangle {
+            height: 58px;
+            if i > 0: Rectangle { x: 8px; y: 0; width: parent.width - 16px; height: 1px; background: Ink.line.with-alpha(0.6); }
+            Skeleton { x: 14px; y: 13px; width: 7px; height: 7px; border-radius: 3.5px; }
+            Skeleton { x: 34px; y: 9px; width: (parent.width - 50px) * w * 0.55; height: 15px; }
+            Skeleton { x: 34px; y: 33px; width: (parent.width - 50px) * w; height: 14px; }
         }
-        // done / feasible / all, in the bar's colours
-        Counts { n-done: Progress.overall.done; n-feasible: Progress.overall.feasible; n-total: Progress.overall.total; }
     }
-    if Progress.available: HorizontalLayout {
-        spacing: 16px;
-        alignment: start;
-        Legend { colour: Ink.sage; text: Progress.done-text; }
-        Legend { colour: Ink.mustard; text: Progress.feasible-text; }
-        Legend { colour: Ink.well; text: Progress.not-text; }
+    if !Progress.available && Progress.old-game: EmptyStateCard {
+        kind: EmptyKind.warning;
+        title: Locale.t("Update this version");
+        detail: Progress.message;
+
+        GameAction {
+            text: Locale.t("Versions");
+            primary: true;
+            clicked => { Shell.navigate(Page.versions); }
+        }
+    }
+    if !Progress.available && !Progress.loading && !Progress.old-game && Progress.message != "": EmptyStateCard {
+        title: Locale.t("No progress to show");
+        detail: Progress.message;
     }
     // The controls keep their place and size whatever is chosen.
     if Progress.available: HorizontalLayout {
         spacing: 8px;
-        Rectangle {
-            width: self.preferred-width;
-            height: 44px;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: Ink.line;
-            clip: true;
-            HorizontalLayout {
-                Choice { text: Locale.t("Possible"); chosen: Progress.show == 0; picked => { Progress.show = 0; Progress.changed(); } }
-                Choice { text: Locale.t("Remaining"); chosen: Progress.show == 1; picked => { Progress.show = 1; Progress.changed(); } }
-                Choice { text: Locale.t("All"); chosen: Progress.show == 2; picked => { Progress.show = 2; Progress.changed(); } }
-            }
+        // (room between the controls and the legend over them, and the list under them)
+        padding-top: 6px;
+        padding-bottom: 10px;
+        // (one width whatever is chosen: the controls never move)
+        Dropdown {
+            width: 190px;
+            horizontal-stretch: 0;
+            model: [Locale.t("Possible"), Locale.t("Remaining"), Locale.t("All")];
+            // (a controller's Up and Down go on to the next control, as from the Rewards filter beside it)
+            arrows-pass: true;
+            current-index <=> Progress.show;
+            selected => { Progress.changed(); }
         }
-        Rectangle {
-            width: self.preferred-width;
-            height: 44px;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: root.rewards-open ? Ink.mustard : Ink.line;
-            background: root.rewards-open ? Ink.selected : transparent;
-            HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 14px;
-                spacing: 4px;
-                // every kind ticked: a tick before the word; otherwise how many are, after it
-                if Progress.reward-count == "": TickMark { }
-                Text { text: Progress.reward-text; color: Ink.muted; font-weight: 600; vertical-alignment: center; }
-                if Progress.reward-count != "": Text { text: Progress.reward-count; color: Ink.text; font-weight: 600; vertical-alignment: center; }
-                Image {
-                    source: @image-url("icons/chevron.svg");
-                    width: 16px;
-                    colorize: Ink.muted;
-                    image-fit: contain;
-                    transform-rotation: root.rewards-open ? 180deg : 0deg;
-                }
-            }
-            Pressable {
-                accessible-role: button;
-                accessible-label: Progress.reward-text;
-                activate => { root.rewards-open = !root.rewards-open; }
-            }
-        }
+        RewardsFilter { }
         TextField {
             horizontal-stretch: 1;
             placeholder-text: Locale.t("Search an item, a place…");
             text <=> Progress.search;
             edited => { Progress.changed(); }
         }
-        if Progress.can-edit: CheckBox {
-            text: Locale.t("Edit");
+        // a toggle: held down (selected) while editing
+        if Progress.can-edit: Action {
+            icon: @image-url("icons/edit.svg");
+            label: Locale.t("Edit");
+            selected: Progress.editing;
             enabled: !Game.playing;
-            checked <=> Progress.editing;
+            accessible-checkable: true;
+            accessible-checked: Progress.editing;
+            clicked => { Progress.editing = !Progress.editing; }
         }
     }
-    // the reward filter's boxes, under its button (the list under them moves down while they are open)
-    if Progress.available && root.rewards-open: Rectangle {
-        border-radius: 8px;
-        border-width: 1px;
-        border-color: Ink.line;
-        VerticalLayout {
-            padding: 8px;
-            spacing: 2px;
-            for r[n] in Progress.rewards: CheckBox {
-                text: r.label;
-                checked: r.on;
-                toggled => { Progress.reward-toggled(n); }
+    // while editing, the hint or what the last change did: as tall as its text, a little apart from the controls above
+    if Progress.available && Progress.can-edit && (Progress.editing || Progress.message != ""): VerticalLayout {
+        padding-top: 4px;
+        padding-bottom: 8px;
+        Note {
+            wrap: word-wrap;
+            color: Progress.message != "" ? Ink.mustard : Ink.muted;
+            text: Progress.message != "" ? Progress.message
+                : Game.playing ? Locale.t("Close the game to edit this save.")
+                : Locale.t("Tick a box to mark it done in this save. You get what it gives, as if you had done it in the game. This can't be undone.");
+        }
+    }
+    if Progress.available && Progress.lines.length == 0: EmptyStateCard {
+        title: Locale.t("Nothing to show with this choice.");
+        detail: Locale.t("Show all lists every line of every area, whatever its reward.");
+
+        GameAction {
+            text: Locale.t("Show all");
+            clicked => {
+                Progress.show = 2;
+                Progress.follow = false;
+                Progress.zone = "";
+                Progress.search = "";
+                Progress.show-all();
             }
         }
     }
-    // the hint, or what the last change did: one block of a fixed height, so the list under it never moves
-    if Progress.available && Progress.can-edit: Note {
-        height: 54px;
-        vertical-alignment: top;
-        wrap: word-wrap;
-        overflow: elide;
-        color: Progress.message != "" ? Ink.mustard : Ink.muted;
-        text: Progress.message != "" ? Progress.message
-            : Game.playing ? Locale.t("Close the game to edit this save.")
-            : Progress.editing ? Locale.t("A click on the mark of a line feasible and not done yet marks it done in the save, game closed, with what it gives. It cannot be undone.")
-            : Locale.t("Edit marks lines done in this save.");
-    }
-    if Progress.available && Progress.lines.length == 0: Note { text: Locale.t("Nothing to show with this choice."); }
     if Progress.available: ScrollView {
         vertical-stretch: 1;
         VerticalLayout {
@@ -471,10 +681,11 @@ export component ProgressList inherits VerticalLayout {
                 if l.group != "": HorizontalLayout {
                     spacing: 8px;
                     // room above every heading but the first
-                    padding-top: i == 0 ? 0px : 12px;
+                    padding-top: i == 0 ? 0px : 20px;
+                    padding-bottom: 4px;
                     Text {
                         text: l.group;
-                        font-size: 17px;
+                        font-size: 21px;
                         font-weight: 700;
                         color: Ink.text;
                         overflow: elide;
@@ -497,8 +708,10 @@ export component ProgressList inherits VerticalLayout {
                 }
                 // a kind's heading over a thin rule, as wide as the lines
                 if l.sub != "": VerticalLayout {
-                    spacing: 2px;
-                    padding-bottom: 2px;
+                    spacing: 3px;
+                    // apart from the line before when it follows one in the same area
+                    padding-top: l.group == "" && i > 0 ? 12px : 6px;
+                    padding-bottom: 6px;
                     Text {
                         text: l.sub;
                         font-size: 13px;
@@ -510,43 +723,8 @@ export component ProgressList inherits VerticalLayout {
                 }
                 LineCard {
                     line: l;
-                    odd: Math.mod(i, 2) == 1;
+                    first: i == 0 || l.group != "" || l.sub != "";
                 }
-            }
-        }
-    }
-}
-
-// The Progress tab: the latest save, followed live (a running game's autosaves included); read only.
-export component ProgressPage inherits HorizontalLayout {
-    private property <length> inset: Ink.page-inset(root.width);
-    VerticalLayout {
-        horizontal-stretch: 1;
-        spacing: 8px;
-        padding-left: root.inset;
-        padding-right: root.inset;
-        padding-top: Ink.page-top(root.width) / 2;
-        padding-bottom: 16px;
-        init => { Progress.open(""); }
-        PageTitle {
-            page-width: root.width;
-            title-size: 30px;
-            text: Locale.t("Progress");
-            note: Progress.title;
-        }
-        ProgressList {
-            vertical-stretch: 1;
-        }
-    }
-    SidePanel {
-        width: Ink.detail-width(root.width);
-        ScrollView {
-            horizontal-inset: Ink.panel-inset(Ink.detail-width(root.width));
-            VerticalLayout {
-                alignment: start;
-                padding-top: Ink.panel-inset(Ink.detail-width(root.width));
-                padding-bottom: self.padding-top;
-                ProgressChapters { }
             }
         }
     }

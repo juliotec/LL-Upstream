@@ -103,7 +103,7 @@ portable there.
 | `profiles/<id>/profile.json` | Profile name, selected version and save, and profile mod settings |
 | `profiles/<id>/saves/save/<account>/slot_XX/` | Save progress and optional caption or screenshot data |
 | `profiles/<id>/saves/save-work/` | Game save transactions |
-| `profiles/<id>/saves/progress-backups/` | A save as it was before each line the Progress page marked done (the game's builder writes them, one file each, none removed) |
+| `profiles/<id>/saves/progress-backups/` | A save as it was before each line a save's progress on **Saves** marked done (the game's builder writes them, one file each, none removed) |
 | `profiles/<id>/mods/`, `mods.json`, `trust.json` | Profile mods, switches and content approvals |
 | `profiles/<id>/modpacks/<folder>/` | One [mod pack](mod-packs.md), including its `modpack.json`, mod list in `profile.json`, `trust.json`, `mods/`, `settings/`, `saves/` and `modstore/` |
 | `profiles/<id>/modpacks/<folder>/saves/modstore/active-profile.txt` | The game's last save profile for this pack. Empty means the default account. Other names select `save/.profiles/<name>/save/` under this pack's saves. |

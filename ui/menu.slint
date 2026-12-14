@@ -56,6 +56,9 @@ export component Dropdown inherits Rectangle {
     // As wide as the chosen value (up to 260px) rather than sharing the row's room; its open list is as wide as its
     // widest option, within the window.
     in property <bool> fit;
+    // Up and Down left to the page while closed (a controller's way from control to control), the value chosen in the
+    // open list only: off, they step through the values as a combobox does
+    in property <bool> arrows-pass;
     callback selected(string);
     private property <int> highlight;
     private property <bool> keyboard-navigation;
@@ -150,7 +153,7 @@ export component Dropdown inherits Rectangle {
         enabled: root.enabled;
         key-pressed(e) => {
             if e.text == " " || e.text == Key.Return { root.open(); return accept; }
-            if e.text == Key.DownArrow || e.text == Key.UpArrow {
+            if !root.arrows-pass && (e.text == Key.DownArrow || e.text == Key.UpArrow) {
                 root.choose(clamp(MenuValues.index(root.model, root.current-value) + (e.text == Key.DownArrow ? 1 : -1),0,root.model.length - 1));
                 return accept;
             }

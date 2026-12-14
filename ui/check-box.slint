@@ -63,6 +63,8 @@ export component CheckBox inherits Rectangle {
 
     keys := FocusScope {
         enabled: root.enabled;
+        // (in a list that scrolls, a box the focus comes to is brought into view)
+        focus-changed-event => { if self.has-focus { root.ensure-visible(ScrollBehavior.smooth); } }
         key-pressed(event) => {
             if event.text == Key.Space || event.text == Key.Return {
                 root.toggle();

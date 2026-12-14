@@ -7,6 +7,9 @@ export component EditableTitle inherits Rectangle {
     in property <string> edit-label;
     in property <length> size: 30px;
     in property <bool> enabled: true;
+    // the title itself a link (opens what it names): coloured on hover only, the pencil still renames
+    in property <bool> link;
+    callback opened();
     callback submit(string) -> bool;
     private property <bool> editing;
     changed item-id => { root.editing = false; }
@@ -32,13 +35,22 @@ export component EditableTitle inherits Rectangle {
             height: parent.height;
             width: min(self.preferred-width, max(0px, parent.width - (root.enabled ? 38px : 0px)));
             text: root.title;
-            color: Ink.text;
+            color: root.link && open.has-hover ? Ink.gold : Ink.text;
             font-family: Typography.display-family;
             font-size: root.size;
             font-weight: Typography.display-weight;
             letter-spacing: Typography.display-tracking * self.font-size;
             vertical-alignment: center;
             wrap: word-wrap;
+        }
+        open := TouchArea {
+            x: label.x;
+            y: label.y;
+            width: label.width;
+            height: label.height;
+            enabled: root.link && !root.editing;
+            mouse-cursor: root.link ? MouseCursor.pointer : MouseCursor.default;
+            clicked => { root.opened(); }
         }
 
         pencil := FocusScope {

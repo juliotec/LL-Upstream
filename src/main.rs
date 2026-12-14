@@ -166,7 +166,7 @@ fn navigate(ui: &MainWindow, root: &Path, page: Page) {
             mods::refresh(ui);
             Ok(())
         }
-        Page::Versions | Page::Build | Page::Launch | Page::Progress => Ok(()),
+        Page::Versions | Page::Build | Page::Launch => Ok(()),
     };
     if matches!(page, Page::Home | Page::Versions) {
         game::forget_build_folders();
@@ -291,6 +291,28 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
             if leaving_chooser && let Err(error) = game::first_run(&ui, &nav_root) {
                 ui.set_notice(format!("{error:#}").into());
             }
+        }
+    });
+    // (the tab of the page shown, clicked again: back to the page's top, out of a save's details, a mod's page or
+    // versions, a pack being made, release notes; only from the tab, not when code or a link goes to the page shown, and
+    // with no navigate, whose modpacks::enter would leave a pack's Saves or Mods for the player's)
+    let weak = ui.as_weak();
+    ui.on_tab_again(move |page| {
+        let Some(ui) = weak.upgrade() else { return };
+        if busy(&ui) || ui.get_page() != page {
+            return;
+        }
+        // (what a navigate to the page shown closed too: the build log, release notes over it)
+        ui.global::<Game>().set_show_log(false);
+        ui.global::<Updates>().set_show_notes(false);
+        match page {
+            Page::Saves => ui.global::<Players>().set_save_details_open(false),
+            Page::Mods => mods::to_top(&ui),
+            Page::ModPacks => {
+                modpacks::back(&ui);
+            }
+            Page::Versions => ui.global::<Game>().set_show_notes(false),
+            _ => {}
         }
     });
     ui.global::<Preferences>()
