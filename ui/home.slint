@@ -1,5 +1,6 @@
 import { ErrorCard, ProblemTitle } from "error-card.slint";
 import { Pressable } from "widgets.slint";
+import { MenuSegment, SplitFrame } from "more-button.slint";
 import { ScrollView } from "scroll-view.slint";
 import {
     Ink,
@@ -287,6 +288,10 @@ export component HomePage inherits Rectangle {
     private property <bool> updating: Game.update-tag != "" && Packs.playing == "";
     private property <bool> can-play-installed: root.updating && root.installed && !Game.playing && Shell.crash-message == "";
     private property <bool> installed: Game.playable;
+    // The play menu, a segment joined to the play button for the installed version: Start in VR (the LongshotVR
+    // setting on), Run benchmark and Start with profiler (row-menu.slint). On the green Play Longshot; with an update
+    // ready, on the outlined Play Longshot beside Update and play, which stays a plain button (it updates, then plays).
+    private property <bool> play-menu-shown: root.installed && !Game.playing && Shell.crash-message == "" && !root.updating;
     private property <bool> compact: self.width < 1120px;
     private property <bool> narrow: self.width < 860px;
     changed narrow => { if !root.narrow { Shell.news-open = false; } }
@@ -400,23 +405,53 @@ export component HomePage inherits Rectangle {
                     spacing: 14px;
                     cross-axis-alignment: center;
 
-                    launch := Action {
-                        primary: true;
-                        horizontal-padding: root.short-window ? 20px : 26px;
-                        height: root.short-window ? 48px : 60px;
-                        size: root.short-window ? 17px : 20px;
-                        label: Shell.crash-message != "" ? Locale.t("Play again") : Game.playing ? Locale.t("Playing") : root.updating ? Locale.t("Update and play") : root.installed ? Locale.t("Play Longshot") : Locale.t("Build Longshot");
-                        enabled: !Game.busy && !Game.playing && !Packs.preparing && (Packs.playing == "" || (Game.selected >= 0 && Game.version-rows[Game.selected].pack-reason == ""));
-                        clicked => { if Shell.crash-message != "" { Game.play(); } else if root.updating { Game.update-version(true); } else if root.installed { Game.play(); } else { Game.begin-build(); } }
+                    // (the green button and its menu segment, one control)
+                    HorizontalLayout {
+                        spacing: 0px;
+                        launch := Action {
+                            primary: true;
+                            join-right: root.play-menu-shown;
+                            horizontal-padding: root.short-window ? 20px : 26px;
+                            height: root.short-window ? 48px : 60px;
+                            size: root.short-window ? 17px : 20px;
+                            label: Shell.crash-message != "" ? Locale.t("Play again") : Game.playing ? Locale.t("Playing") : root.updating ? Locale.t("Update and play") : root.installed ? Locale.t("Play Longshot") : Locale.t("Build Longshot");
+                            enabled: !Game.busy && !Game.playing && !Packs.preparing && (Packs.playing == "" || (Game.selected >= 0 && Game.version-rows[Game.selected].pack-reason == ""));
+                            clicked => { if Shell.crash-message != "" { Game.play(); } else if root.updating { Game.update-version(true); } else if root.installed { Game.play(); } else { Game.begin-build(); } }
+                        }
+                        if root.play-menu-shown: MenuSegment {
+                            primary: true;
+                            width: root.short-window ? 40px : 46px;
+                            height: launch.height;
+                            kind: "play";
+                            key: Game.selected >= 0 ? Game.version-rows[Game.selected].id : "";
+                            subject: Locale.t("Play Longshot");
+                            enabled: launch.enabled;
+                        }
                     }
 
-                    if root.can-play-installed: Action {
-                        horizontal-padding: root.short-window ? 18px : 26px;
-                        height: launch.height;
-                        size: 16px;
-                        label: Locale.t("Play");
-                        enabled: !Game.busy;
-                        clicked => { Game.play(); }
+                    // (with an update ready: the outlined Play Longshot and its menu segment, one control in one outline)
+                    if root.can-play-installed: SplitFrame {
+                        enabled: installed-play.enabled;
+                        focused: installed-play.keyboard-focused || installed-menu.keyboard-focused;
+                        installed-play := Action {
+                            join-right: true;
+                            outline: false;
+                            horizontal-padding: root.short-window ? 18px : 26px;
+                            height: launch.height;
+                            size: 16px;
+                            label: Locale.t("Play Longshot");
+                            enabled: !Game.busy;
+                            clicked => { Game.play(); }
+                        }
+                        installed-menu := MenuSegment {
+                            outline: false;
+                            width: root.short-window ? 38px : 44px;
+                            height: launch.height;
+                            kind: "play";
+                            key: Game.selected >= 0 ? Game.version-rows[Game.selected].id : "";
+                            subject: Locale.t("Play Longshot");
+                            enabled: installed-play.enabled && !Packs.preparing && (Packs.playing == "" || (Game.selected >= 0 && Game.version-rows[Game.selected].pack-reason == ""));
+                        }
                     }
                     if root.can-play-installed: Text {
                         text: Locale.fill(Locale.t("Update to {0}"), Game.update-tag, "");

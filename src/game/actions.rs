@@ -70,6 +70,8 @@ impl Bindings {
 
 pub fn bind(ui: &MainWindow, home_dir: PathBuf) -> super::preload::Downloads {
     super::chooser::bind(ui, &home_dir);
+    super::vr_panel::bind(ui, home_dir.clone());
+    super::benchmark::bind(ui);
     super::romfs::bind(ui, home_dir.clone());
     // Written before any thread can look at Steam: a home that never asked is settled here.
     super::initialise_steam_access(&home_dir);
@@ -332,6 +334,18 @@ fn bind_builder(game: &Game<'_>, session: &Rc<Bindings>) {
             )
         });
     });
+}
+
+/// An entry of the play menu (the play button's segment) for the selected version (row-menu.slint's command `run`): Start in VR
+/// opens its panel, which starts the play once the runtime and the headset are ready; the others start at once.
+fn play_as(ui: &MainWindow, home: &Path, work: &super::jobs::SharedWork, run: &str) -> Result<()> {
+    if run == "vr" {
+        super::vr_panel::open(ui);
+        return Ok(());
+    }
+    let run = super::builder_cli::Run::of_menu(run).context("Not a way to play.")?;
+    work.guard().finished_build = None;
+    super::mod_review::play_as(ui, home, work, run)
 }
 
 fn module_page(window: &MainWindow) -> Result<crate::Page> {
@@ -796,6 +810,17 @@ fn bind_library(game: &Game<'_>, session: &Rc<Bindings>) {
         work.guard().finished_build = None;
         super::mod_review::play(window, home, work)
     }));
+    // (a version's play menu: that version selected first, as its Play does)
+    let play_version_as =
+        session.with_argument(|window, home, work, (index, run): (i32, SharedString)| {
+            ensure!(
+                !window.global::<Game>().get_runtime_files_busy(),
+                "Wait for the files you added to be checked."
+            );
+            activate_version(window, home, index)?;
+            play_as(window, home, work, &run)
+        });
+    game.on_play_version_as(move |index, run| play_version_as((index, run)));
     game.on_open_folder(session.action(|window, home, _| {
         let v = inspected_version(window, home)?;
         open::that_detached(v.folder)?;
@@ -810,6 +835,13 @@ fn bind_library(game: &Game<'_>, session: &Rc<Bindings>) {
     game.on_play(session.action(|ui, home, work| {
         work.guard().finished_build = None;
         super::mod_review::play(ui, home, work)
+    }));
+    game.on_play_as(
+        session.with_argument(|ui, home, work, run: SharedString| play_as(ui, home, work, &run)),
+    );
+    game.on_play_in_headset(session.action(|ui, home, work| {
+        work.guard().finished_build = None;
+        super::mod_review::play_as(ui, home, work, super::builder_cli::Run::Headset)
     }));
     game.on_play_completed_build(session.action(|ui, home, work| {
         let prepared = work

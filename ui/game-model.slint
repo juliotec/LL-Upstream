@@ -4,6 +4,9 @@ export enum GameStep { files, welcome, settings, building, ready, problem }
 export struct BuildStageRow { marker: string, title: string, detail: string }
 // (an upscaler the build left out: its name, the vendor's ZIP that holds its files)
 export struct LeftOutModule { name: string, url: string }
+// The benchmark's card (benchmark.rs): a row of its table (an area, or All), and a line of what it ran on.
+export struct BenchmarkArea { name: string, fps: string, low1: string, low01: string, p99: string, max: string, hitches: string }
+export struct BenchmarkDetail { label: string, value: string }
 export struct VersionRow {
     pack-reason: string,
     id: string,
@@ -26,7 +29,11 @@ export struct VersionRow {
     pr-by: string,
     pr-approved: bool,
     // (upscalers the inspected version's build left out: their files couldn't be downloaded)
-    left-out: [LeftOutModule]
+    left-out: [LeftOutModule],
+    // (its builder takes `play --benchmark`, as its usage says: the play menu's Run benchmark for it)
+    benchmark: bool,
+    // (its builder takes `play --set`, as its usage says: the play menu's Start in VR for it)
+    vr: bool
 }
 export struct SourceCandidate { path: string, folder: bool }
 export struct ReleaseNote { tag: string, body: string }
@@ -243,6 +250,39 @@ export global Game {
     callback confirm-stop();
     callback begin-build();
     callback play();
+    // The LongshotVR setting (the launcher's `longshotVr`, on by default): Start in VR at the top of the play menus
+    // (Home's and each version's).
+    in property <bool> longshot-vr;
+    // The plays besides Play, on the selected version (Home) or a version's row (their play menus):
+    // `play-as(run)` and `play-version-as(index, run)`, `run` one of "vr" (Start in VR: its panel), "profiler" (the
+    // game's profiling mode for this run) or "benchmark" (the game's built-in benchmark for this run). A version's
+    // row selects that version first, as its Play does.
+    callback play-as(string);
+    callback play-version-as(int, string);
+    // Start in VR's play: the game in the headset for this run alone (the VR Headset row stays the saved setting),
+    // started by its panel once the runtime and the headset are ready.
+    callback play-in-headset();
+    // Start in VR's panel (vr_panel.rs): open while it waits for the VR runtime and the headset; the play in the
+    // headset starts once both are ready.
+    in-out property <bool> vr-panel-open;
+    // The active runtime's name, empty while there is none (Waiting).
+    in property <string> vr-runtime-name;
+    // Whether the runtime has a headset connected.
+    in property <bool> vr-headset-ready;
+    // No OpenXR loader opens, so the runtime cannot be asked: the headset row says so in place of Waiting.
+    in property <bool> vr-no-loader;
+    // Both ready: the play is starting.
+    in property <bool> vr-starting;
+    // The play menu's Run benchmark, once it ended (benchmark.rs): its card, finished (the table, what it ran on, Copy) or
+    // stopped (why). Open folder opens its results' folder, or the game's logs for a stopped one.
+    in-out property <bool> benchmark-open;
+    in property <bool> benchmark-finished;
+    in property <[BenchmarkArea]> benchmark-areas;
+    in property <[BenchmarkDetail]> benchmark-details;
+    in property <string> benchmark-reason;
+    in property <string> benchmark-copy;
+    callback benchmark-open-folder();
+    callback close-vr-panel();
     callback play-completed-build();
     callback open-folder();
     callback open-versions-folder();

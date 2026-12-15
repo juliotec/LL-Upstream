@@ -30,3 +30,58 @@ export component MoreButton inherits Action {
         root.opening();
     }
 }
+
+// A split button's menu half: joined to the right of a play button (its `join-right` on), the same fill and height,
+// a thin divider and a down arrow, as the Version, Mod pack and Save cards have. It opens RowMenu (row-menu.slint) for `kind` and `key`, as MoreButton does.
+export component MenuSegment inherits Action {
+    in property <string> kind;
+    in property <string> key;
+    in property <string> subject;
+    // Chooses the row, so the menu's actions and its side card are about the same one.
+    callback opening();
+    private property <int> restore: Shell.restore-focus;
+    changed restore => { if Shell.opener == Popup.row && Shell.row-kind == root.kind && Shell.row-key == root.key { self.focus(); } }
+    join-left: true;
+    icon: @image-url("icons/chevron.svg");
+    accessible-label: Locale.t("More options") + " · " + root.subject;
+    horizontal-padding: 0px;
+
+    // (the divider where the halves meet, one style for every split: a thin line, inset from the top and the bottom,
+    // in the fill's text colour or the outline's)
+    Rectangle {
+        x: 0px;
+        y: parent.height * 0.22;
+        width: 1px;
+        height: parent.height * 0.56;
+        background: root.primary ? Ink.on-primary.with-alpha(0.38) : Ink.button-outline;
+    }
+    clicked => {
+        Shell.row-kind = root.kind;
+        Shell.row-key = root.key;
+        Shell.anchor-x = self.absolute-position.x + self.width;
+        Shell.anchor-y = self.absolute-position.y + self.height;
+        Shell.popup = Popup.row;
+        root.opening();
+    }
+}
+
+// An outlined split button's frame: its two halves (a button with `outline: false` and `join-right`, then a MenuSegment
+// with `outline: false`) side by side, and one outline drawn over the pair, so the halves meet at the segment's divider
+// alone, as a filled split's do. `enabled`: the play half's, dimmed with it. `focused`: a half shows keyboard focus (its
+// `keyboard-focused`); the frame then draws no outline, so that half's own focus ring shows whole.
+export component SplitFrame inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <bool> focused;
+    HorizontalLayout {
+        spacing: 0px;
+        @children
+    }
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-width: 2px;
+        border-radius: 10px;
+        border-color: root.focused ? transparent : Ink.button-outline;
+        opacity: root.enabled ? 1 : 0.46;
+    }
+}

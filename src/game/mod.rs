@@ -43,6 +43,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString};
 use std::{path::Path, thread};
 mod actions;
 mod awake;
+mod benchmark;
 mod info;
 mod jobs;
 mod launch;
@@ -100,7 +101,10 @@ pub(crate) fn playable_folders(root: &Path) -> anyhow::Result<Vec<std::path::Pat
 pub(crate) use prune::move_lease;
 mod notes;
 mod offline;
+mod openxr;
 mod runtime_files;
+mod vr_panel;
+mod xr_probe;
 pub(crate) use notes::launcher_body;
 /// The Versions page is shown again: which game folder a profile builds into is asked anew (mods may have moved it).
 pub use runtime_files::forget as forget_build_folders;
@@ -395,8 +399,58 @@ pub fn refresh(ui: &MainWindow, home_dir: &Path) {
     }
 }
 
+/// A usage probe is running ([`probe_usage`]).
+static USAGE_PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Each builder of `exes` asked once what it takes (builder_cli::probe_usage: `play --set`, `play --benchmark`), off
+/// the window's thread and one probe at a time; the rows again once they answered, so a version's Start in VR and
+/// Benchmark show.
+fn probe_usage(ui: &MainWindow, home_dir: &Path, exes: Vec<std::path::PathBuf>) {
+    use std::sync::atomic::Ordering;
+    if exes.is_empty() || USAGE_PROBING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let (weak, home) = (ui.as_weak(), home_dir.to_owned());
+    std::thread::spawn(move || {
+        for exe in &exes {
+            builder_cli::probe_usage(&home, exe);
+        }
+        USAGE_PROBING.store(false, Ordering::Release);
+        // (the rows again once asked: a builder that could not be is asked again after a wait, not at every refresh,
+        // and the rows again when that wait is over, so they ask it even with nothing else refreshing them)
+        let retry = exes
+            .iter()
+            .filter_map(|exe| builder_cli::retry_in(exe))
+            .min();
+        if exes
+            .iter()
+            .any(|exe| builder_cli::usage_known(&home, exe).is_some())
+        {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                refresh(&ui, &home);
+                if let Some(wait) = retry {
+                    let weak = ui.as_weak();
+                    slint::Timer::single_shot(
+                        wait + std::time::Duration::from_millis(500),
+                        move || {
+                            if let Some(ui) = weak.upgrade() {
+                                refresh(&ui, &home);
+                            }
+                        },
+                    );
+                }
+            });
+        }
+    });
+}
+
 fn refresh_rows(ui: &MainWindow, home_dir: &Path) {
     languages::refresh(ui, home_dir, false);
+    // (the LongshotVR setting: Start in VR in the play menus; its default, on, when the settings can't be read)
+    ui.global::<Game>()
+        .set_longshot_vr(crate::preferences::longshot_vr(
+            &crate::home::settings(home_dir).unwrap_or_default(),
+        ));
     let result = (|| -> Result<()> {
         let mut versions = versions::listed(home_dir)?;
         let profile = crate::modpacks::playing(home_dir)?;
@@ -448,9 +502,19 @@ fn refresh_rows(ui: &MainWindow, home_dir: &Path) {
             .transpose()?
             .unwrap_or_default();
         let pull_notes = releases::pull_notes(home_dir);
+        // (the builders whose usage is not known yet: asked off this thread, then the rows again)
+        let mut unknown_usage = Vec::new();
         let rows = versions
             .iter()
             .map(|version| {
+                let exe = version.folder.join(process::executable());
+                // (a version whose builder is missing is not asked: it would be asked again at every refresh)
+                let usage = builder_cli::usage_known(home_dir, &exe).unwrap_or_else(|| {
+                    if exe.is_file() {
+                        unknown_usage.push(exe.clone());
+                    }
+                    builder_cli::Usage::default()
+                });
                 let update = catalog.as_ref().and_then(|c| c.update_for(&version.tag));
                 // A builder already found to speak another protocol plays only once updated.
                 let old = builder_cli::known_protocol(&version.folder.join(process::executable()))
@@ -476,6 +540,8 @@ fn refresh_rows(ui: &MainWindow, home_dir: &Path) {
                 let pull = channel::tag_pr(&version.tag).and_then(|_| pull_notes.get(&version.tag));
                 let (title, subtitle) = version_title(&version.tag, t);
                 crate::VersionRow {
+                    benchmark: usage.benchmark,
+                    vr: usage.set,
                     pr_number: pull.map_or("", |n| n.number_and_name().0).into(),
                     pr_name: pull.map_or("", |n| n.number_and_name().1).into(),
                     pr_by: pull.map_or("", |n| n.by.as_str()).into(),
@@ -536,6 +602,7 @@ fn refresh_rows(ui: &MainWindow, home_dir: &Path) {
             })
             .collect::<Vec<_>>();
         global.set_version_rows(ModelRc::new(slint::VecModel::from(rows)));
+        probe_usage(ui, home_dir, unknown_usage);
         global.set_current_tag(selected.map_or("", |v| v.tag.as_str()).into());
         global.set_update_tag(
             catalog

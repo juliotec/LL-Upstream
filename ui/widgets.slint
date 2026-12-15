@@ -329,9 +329,16 @@ export component Button inherits Rectangle {
     in property <bool> filled;
     in property <bool> align-left;
     in property <bool> muted;
+    // A split button's halves: the side joined to the other half is square (MenuSegment, more-button.slint).
+    in property <bool> join-left;
+    in property <bool> join-right;
+    // Off: no outline of its own (an outlined split button's halves: SplitFrame draws theirs, more-button.slint).
+    in property <bool> outline: true;
     out property <bool> hovered: key.hovered;
     private property <bool> game-style: root.button-size == ButtonSize.game;
     private property <bool> focused: Ink.focus-visible && key.has-focus;
+    // Whether it shows keyboard focus now (an outlined split's frame steps aside for its ring: SplitFrame).
+    out property <bool> keyboard-focused: root.focused;
     callback clicked();
     accessible-role: button;
     accessible-label: root.label;
@@ -342,19 +349,28 @@ export component Button inherits Rectangle {
     max-height: root.game-style ? self.preferred-height : 1000000px;
     min-width: root.constrain-width ? 0px : content.preferred-width + (root.game-style ? 0px : 2 * root.horizontal-padding);
     border-radius: 10px;
+    border-top-left-radius: root.join-left ? 0px : 10px;
+    border-bottom-left-radius: root.join-left ? 0px : 10px;
+    border-top-right-radius: root.join-right ? 0px : 10px;
+    border-bottom-right-radius: root.join-right ? 0px : 10px;
     opacity: root.enabled ? 1 : root.game-style ? 0.46 : 0.5;
-    border-color: root.focused || root.selected ? Ink.mustard : root.danger ? Ink.russet : root.quiet || root.primary ? transparent : Ink.button-outline;
+    border-color: root.focused || root.selected ? Ink.mustard : root.danger ? Ink.russet : root.quiet || root.primary || !root.outline ? transparent : Ink.button-outline;
     border-width: root.focused ? 3px : 2px;
     background: root.primary ? (key.hovered ? Ink.primary-hover : Ink.primary) : key.hovered || root.selected ? Ink.selected : root.filled ? Ink.raised : transparent;
 
+    // (the focus ring: around the button, but for a split button's joined side, where its other half begins)
     if root.primary && root.focused: Rectangle {
-        x: -5px;
+        x: root.join-left ? 0px : -5px;
         y: -5px;
-        width: root.width + 10px;
+        width: root.width + (root.join-left ? 0px : 5px) + (root.join-right ? 0px : 5px);
         height: root.height + 10px;
         border-color: Ink.mustard;
         border-width: 3px;
         border-radius: 15px;
+        border-top-left-radius: root.join-left ? 0px : 15px;
+        border-bottom-left-radius: root.join-left ? 0px : 15px;
+        border-top-right-radius: root.join-right ? 0px : 15px;
+        border-bottom-right-radius: root.join-right ? 0px : 15px;
     }
     content := HorizontalLayout {
         alignment: root.align-left ? start : center;

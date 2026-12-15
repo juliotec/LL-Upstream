@@ -23,6 +23,12 @@ fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(slint::VecModel::from(items))
 }
 
+/// The LongshotVR setting (`longshotVr` in the launcher's settings): Start in VR in the play menus on Home and
+/// Versions. On unless the player turned it off: a new install, and one from before the setting, have it on.
+pub(crate) fn longshot_vr(data: &Value) -> bool {
+    data["longshotVr"].as_bool().unwrap_or(true)
+}
+
 fn toggle(data: &Value, key: &str, label: &str, default: bool, enabled: bool) -> SettingToggle {
     SettingToggle {
         key: key.into(),
@@ -195,6 +201,9 @@ pub fn refresh(ui: &MainWindow, root: &Path) -> Result<()> {
     p.set_steam_tile(crate::game::launcher_tile_present(root));
     p.set_linux(cfg!(target_os = "linux"));
     p.set_keep_build_files(data["keepBuildFiles"].as_bool().unwrap_or(true));
+    p.set_longshot_vr(longshot_vr(&data));
+    ui.global::<crate::Game>()
+        .set_longshot_vr(longshot_vr(&data));
     let menu = crate::desktop::Menu::locate();
     let current = home::variable("APPIMAGE");
     let managed = crate::update::externally_managed();
@@ -543,6 +552,21 @@ pub fn bind(ui: &MainWindow, root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn longshotvr_is_on_until_the_player_turns_it_off() {
+        assert!(longshot_vr(&Value::Null), "no settings: a new install");
+        assert!(
+            longshot_vr(&json!({"format": 2})),
+            "never set: an install from before"
+        );
+        assert!(longshot_vr(&json!({"longshotVr": true})));
+        assert!(!longshot_vr(&json!({"longshotVr": false})), "turned off");
+        assert!(
+            longshot_vr(&json!({"longshotVr": "false"})),
+            "only a boolean turns it off"
+        );
+    }
 
     #[test]
     fn changing_updates_keeps_checkbox_rows_and_refreshes_the_dependent_setting() {

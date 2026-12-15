@@ -578,7 +578,9 @@ export component SettingsPage inherits HorizontalLayout {
                                     }
                                 }
 
-                                Hint {
+                                // (only while it says something, as Settings' other status lines: empty, it still took a line, so the
+                                // gap above the next section was wider than the page's others)
+                                if Updates.status != "": Hint {
                                     text: Updates.status;
                                 }
                                 if Updates.can-uninstall: OptionRow {
@@ -590,6 +592,24 @@ export component SettingsPage inherits HorizontalLayout {
                                         clicked => { Updates.uninstall(); }
                                     }
                                 }
+                                // (the LongshotVR setting, `longshotVr`: Start in VR in the play menus; a launcher preference, as
+                                // it changes the launcher's menus, not the game. An on/off row as every other here: the check box, its
+                                // hint under it)
+                                Kicker {
+                                    text: Locale.t("VIRTUAL REALITY");
+                                }
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    CheckBox {
+                                        text: Locale.t("Show 'Start in VR'");
+                                        checked: Preferences.longshot-vr;
+                                        toggled => { Preferences.toggle("longshotVr",self.checked); }
+                                    }
+                                    Hint {
+                                        text: Locale.t("In the play menus on Home and Versions");
+                                    }
+                                }
+
                                 Kicker {
                                     text: Locale.t("SHARING WITH THE TEAM");
                                 }

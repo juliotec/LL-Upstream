@@ -3,19 +3,47 @@ import { Shell, Popup } from "shell-model.slint";
 import { Game } from "game-model.slint";
 import { Players } from "player-model.slint";
 import { Mods } from "mods.slint";
+import { Packs } from "modpacks.slint";
 
 struct Entry { command: string, label: string, shown: bool, enabled: bool, danger: bool }
 
-// What a row's three dots offer. Versions and mods act on the row the button chose (the side card's); saves by id.
+// What a row's menu offers (its three dots, or a version's play segment). Versions and mods act on the row the button
+// chose (the side card's); saves by id; the play menu ("play", the segment joined to Home's green button) on the selected
+// version.
 export component RowMenu inherits Rectangle {
     private property <int> cursor: -1;
     private property <bool> for-version: Shell.row-kind == "version";
     private property <bool> for-save: Shell.row-kind == "save";
     private property <bool> for-mod: Shell.row-kind == "mod";
+    private property <bool> for-play: Shell.row-kind == "play";
+    // The play entries: Home's, as its Play allows; a version's, as that row's Play does.
+    private property <bool> play-free: root.for-play
+        ? !Game.busy && !Game.playing && !Packs.preparing && (Packs.playing == "" || (Game.selected >= 0 && Game.version-rows[Game.selected].pack-reason == ""))
+        : !Game.busy && !Game.playing && !Game.runtime-files-busy;
     private property <bool> update: root.for-version && Game.inspected-index >= 0 && Game.version-rows[Game.inspected-index].update != "";
     private property <bool> mod-free: Mods.free;
     private property <[Entry]> entries: [
-        // (first, and left out for the version or save already selected)
+        // (the plays first, Home's play menu's and a version's alike: Start in VR while the LongshotVR setting is on, and
+        // Run benchmark, each only for a version whose builder takes its switch, then Start with profiler; Play itself is
+        // the button beside the menu)
+        {
+            command: "vr",
+            label: Locale.t("Start in VR"),
+            shown: Game.longshot-vr && (root.for-play ? Game.selected >= 0 && Game.version-rows[Game.selected].vr
+                : root.for-version && Game.inspected-index >= 0 && Game.version-rows[Game.inspected-index].vr),
+            enabled: root.play-free,
+            danger: false
+        },
+        {
+            command: "benchmark",
+            label: Locale.t("Run benchmark"),
+            shown: root.for-play ? Game.selected >= 0 && Game.version-rows[Game.selected].benchmark
+                : root.for-version && Game.inspected-index >= 0 && Game.version-rows[Game.inspected-index].benchmark,
+            enabled: root.play-free,
+            danger: false
+        },
+        { command: "profiler", label: Locale.t("Start with profiler"), shown: root.for-play || root.for-version, enabled: root.play-free, danger: false },
+        // (a version's other actions, and a save's, after them; Select left out for the version or save already selected)
         {
             command: "select",
             label: Locale.t("Select"),
@@ -74,14 +102,21 @@ export component RowMenu inherits Rectangle {
         let h = root.usable(g) ? g : mod(g + step, count);
         let i = root.usable(h) ? h : mod(h + step, count);
         let j = root.usable(i) ? i : mod(i + step, count);
-        if root.usable(j) { root.cursor = j; }
+        let k = root.usable(j) ? j : mod(j + step, count);
+        let l = root.usable(k) ? k : mod(k + step, count);
+        let m = root.usable(l) ? l : mod(l + step, count);
+        let n = root.usable(m) ? m : mod(m + step, count);
+        if root.usable(n) { root.cursor = n; }
     }
     function choose(index: int) {
         if index < 0 || !root.usable(index) { return; }
         let command = root.entries[index].command;
         let key = Shell.row-key;
         Shell.popup = Popup.closed;
-        if command == "update" { Game.update-version-at(Game.inspected-index, false); }
+        if command == "vr" || command == "profiler" || command == "benchmark" {
+            if root.for-play { Game.play-as(command); } else { Game.play-version-as(Game.inspected-index, command); }
+        }
+        else if command == "update" { Game.update-version-at(Game.inspected-index, false); }
         else if command == "select" && root.for-version { Game.select-version(Game.inspected-index); }
         else if command == "select" { Players.action("start", key); }
         else if command == "folder" { Game.open-folder(); }

@@ -1,5 +1,6 @@
 //! Review the selected builder's pending code grants before handing it a build or play request.
 use super::{
+    builder_cli::Run,
     jobs::{Progress, SharedWork, worker},
     launch, process, versions, wizard,
 };
@@ -22,6 +23,8 @@ pub(super) struct Request {
     page: Page,
     profile: PathBuf,
     builder: PathBuf,
+    /// What a play is for (Play, or an entry of the play menu): versions::start_for's `run`.
+    run: Run,
 }
 
 pub(super) struct Review {
@@ -32,6 +35,7 @@ pub(super) struct Review {
 impl Request {
     fn selected(
         operation: Operation,
+        run: Run,
         ui: &MainWindow,
         home: &Path,
         work: &SharedWork,
@@ -68,12 +72,17 @@ impl Request {
             page: ui.get_page(),
             profile,
             builder,
+            run: if operation == Operation::Play {
+                run
+            } else {
+                Run::Plain
+            },
         })
     }
 
     fn validate(&self, ui: &MainWindow, home: &Path, work: &SharedWork) -> Result<()> {
         ensure!(
-            *self == Self::selected(self.operation, ui, home, work)?,
+            *self == Self::selected(self.operation, self.run, ui, home, work)?,
             "The selected game or profile changed. Try again."
         );
         Ok(())
@@ -104,7 +113,13 @@ impl Request {
     }
 }
 
-fn begin(ui: &MainWindow, home: &Path, work: &SharedWork, operation: Operation) -> Result<()> {
+fn begin(
+    ui: &MainWindow,
+    home: &Path,
+    work: &SharedWork,
+    operation: Operation,
+    run: Run,
+) -> Result<()> {
     let g = ui.global::<Game>();
     if g.get_busy()
         || (operation == Operation::Play && g.get_playing())
@@ -112,20 +127,26 @@ fn begin(ui: &MainWindow, home: &Path, work: &SharedWork, operation: Operation) 
     {
         return Ok(());
     }
-    Request::selected(operation, ui, home, work)?.check(ui, home, work, None);
+    Request::selected(operation, run, ui, home, work)?.check(ui, home, work, None);
     Ok(())
 }
 
 pub(super) fn play(ui: &MainWindow, home: &Path, work: &SharedWork) -> Result<()> {
-    begin(ui, home, work, Operation::Play)
+    begin(ui, home, work, Operation::Play, Run::Plain)
+}
+
+/// [`play`] for what `run` is for: an entry of the play menu (Start in VR once its panel found the headset,
+/// Run benchmark, Start with profiler).
+pub(super) fn play_as(ui: &MainWindow, home: &Path, work: &SharedWork, run: Run) -> Result<()> {
+    begin(ui, home, work, Operation::Play, run)
 }
 
 pub(super) fn review(ui: &MainWindow, home: &Path, work: &SharedWork) -> Result<()> {
-    begin(ui, home, work, Operation::Review)
+    begin(ui, home, work, Operation::Review, Run::Plain)
 }
 
 pub(super) fn build(ui: &MainWindow, home: &Path, work: &SharedWork) -> Result<()> {
-    begin(ui, home, work, Operation::Build)
+    begin(ui, home, work, Operation::Build, Run::Plain)
 }
 
 pub(super) fn ready(
@@ -162,6 +183,7 @@ pub(super) fn ready(
                 .parent()
                 .context("The builder has no version folder.")?,
             &request.profile,
+            request.run,
         ),
         Operation::Review => {
             let g = ui.global::<Game>();

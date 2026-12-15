@@ -1,0 +1,82 @@
+// Start in VR's panel (vr_panel.rs): the VR runtime and the headset, each Waiting or ticked, looked at again every
+// 2 seconds; once both are ticked it says Starting and the play in the headset starts. Cancel closes it.
+import { ModalLayer, DialogCard, DialogBody, DialogTitle, DialogActions, DialogAction } from "modal-layer.slint";
+import { Game } from "game-model.slint";
+import { Ink, Locale } from "widgets.slint";
+
+component VrRow inherits HorizontalLayout {
+    in property <string> label;
+    // Empty: not ready, `waiting` shown.
+    in property <string> ready;
+    in property <string> waiting: Locale.t("Waiting");
+    spacing: 16px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+
+    Text {
+        text: root.label;
+        font-size: 16px;
+        font-weight: 600;
+        color: Ink.text;
+        vertical-alignment: center;
+    }
+    Text {
+        horizontal-stretch: 1;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        text: root.ready != "" ? "✓  " + root.ready : root.waiting;
+        font-size: 15px;
+        font-weight: root.ready != "" ? 700 : 400;
+        color: root.ready != "" ? #a9c47e : Ink.muted;
+        overflow: elide;
+    }
+}
+
+export component VrPanel inherits ModalLayer {
+    function close() {
+        Game.close-vr-panel();
+    }
+    dismissed => { root.close(); }
+    wrap-focus(backwards) => { cancel.focus(); }
+
+    DialogCard {
+        viewport-width: root.width;
+        viewport-height: root.height;
+        dialog-max-width: 440px;
+        content-height: body.preferred-height;
+
+        body := DialogBody {
+            DialogTitle { text: Locale.t("Start in VR"); }
+            VrRow {
+                label: Locale.t("VR runtime");
+                ready: Game.vr-runtime-name;
+            }
+            Rectangle { height: 1px; background: Ink.line; }
+            VrRow {
+                label: Locale.t("Headset");
+                ready: Game.vr-headset-ready ? Locale.t("Connected") : "";
+                waiting: Game.vr-no-loader ? Locale.t("No loader") : Locale.t("Waiting");
+            }
+            HorizontalLayout {
+                padding-top: 10px;
+                spacing: 12px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    text: Game.vr-starting ? Locale.t("Starting") : "";
+                    font-size: 15px;
+                    font-weight: 700;
+                    color: #a9c47e;
+                }
+                DialogActions {
+                    cancel := DialogAction {
+                        label: Locale.t("Cancel");
+                        clicked => { root.close(); }
+                    }
+                }
+            }
+        }
+    }
+    init => { cancel.focus(); }
+}

@@ -1,0 +1,191 @@
+// The play menu's Benchmark, once it ended (benchmark.rs): finished, what it ran on and its table (each area, then All),
+// with Copy (the results as text, as the game's own Copy gives them) and Open folder (its results' folder); stopped, why.
+// What it says scrolls in a short window, its actions below it always in reach; the table narrows its area names in a
+// narrow one.
+import { ModalLayer, DialogCard, DialogBody, DialogTitle, DialogActions, DialogAction } from "modal-layer.slint";
+import { Game, BenchmarkArea } from "game-model.slint";
+import { Shell } from "shell-model.slint";
+import { ScrollView } from "scroll-view.slint";
+import { Ink, Locale } from "widgets.slint";
+
+// (the numbers share the row alike, as narrow as 46 px; the area's name takes what is left, at most 220 px: every row's
+// columns line up)
+component Cell inherits Text {
+    in property <bool> head;
+    horizontal-stretch: 1;
+    min-width: 46px;
+    preferred-width: 58px;
+    horizontal-alignment: right;
+    vertical-alignment: center;
+    font-size: 14px;
+    font-weight: root.head ? 600 : 400;
+    color: root.head ? Ink.muted : Ink.text;
+    overflow: elide;
+}
+
+component AreaRow inherits HorizontalLayout {
+    in property <BenchmarkArea> area;
+    in property <bool> head;
+    in property <bool> total;
+    in property <length> name-width: 220px;
+    spacing: 12px;
+    padding-top: 5px;
+    padding-bottom: 5px;
+
+    Cell {
+        head: root.head;
+        text: root.area.name;
+        font-weight: root.total || root.head ? 700 : 400;
+        horizontal-stretch: 0;
+        horizontal-alignment: left;
+        min-width: root.name-width;
+        preferred-width: root.name-width;
+        max-width: root.name-width;
+    }
+    Cell { head: root.head; text: root.area.fps; font-weight: root.total ? 700 : self.head ? 600 : 400; }
+    Cell { head: root.head; text: root.area.low1; }
+    Cell { head: root.head; text: root.area.low01; }
+    Cell { head: root.head; text: root.area.p99; }
+    Cell { head: root.head; text: root.area.max; }
+    Cell { head: root.head; text: root.area.hitches; }
+}
+
+export component BenchmarkCard inherits ModalLayer {
+    private property <bool> copied;
+    // (counts forward wraps: the card's first action, Copy or, on a stopped one, Open folder, takes the focus)
+    private property <int> focus-first;
+    // (the area names' width: what the numbers leave in the card (the window less its margins, at most 760 px, less the
+    // card's padding and the scroll bar's strip), between 110 and 220 px)
+    private property <length> name-width: max(110px, min(220px, min(root.width - 48px, 760px) - 48px - 18px - 6 * (58px + 12px)));
+    function close() {
+        Game.benchmark-open = false;
+        // (focus back where the play started from)
+        Shell.restore-focus += 1;
+    }
+    dismiss-on-backdrop: true;
+    dismissed => { root.close(); }
+    wrap-focus(backwards) => {
+        if backwards { done.focus(); } else { root.focus-first += 1; }
+    }
+
+    // (Copy: the results' text, put on the clipboard through a field nobody sees)
+    clip := TextInput {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        read-only: true;
+    }
+
+    DialogCard {
+        viewport-width: root.width;
+        viewport-height: root.height;
+        dialog-max-width: 760px;
+        content-height: body.preferred-height;
+
+        body := DialogBody {
+            DialogTitle { text: Game.benchmark-finished ? Locale.t("Benchmark") : Locale.t("Benchmark stopped"); }
+
+            ScrollView {
+                fade-color: Ink.black;
+                preferred-height: said.preferred-height + self.end-padding;
+                min-height: 0px;
+                vertical-stretch: 1;
+
+                said := VerticalLayout {
+                    spacing: 14px;
+
+                    if Game.benchmark-finished: VerticalLayout {
+                        spacing: 3px;
+                        for detail in Game.benchmark-details: HorizontalLayout {
+                            spacing: 14px;
+                            Text {
+                                min-width: 90px;
+                                text: Locale.t(detail.label);
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Ink.muted;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: detail.value;
+                                font-size: 13px;
+                                color: Ink.text;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    if Game.benchmark-finished: VerticalLayout {
+                        AreaRow {
+                            head: true;
+                            name-width: root.name-width;
+                            area: {
+                                name: Locale.t("Area"),
+                                fps: Locale.t("Avg FPS"),
+                                low1: Locale.t("1% low"),
+                                low01: Locale.t("0.1% low"),
+                                p99: Locale.t("p99 ms"),
+                                max: Locale.t("Max ms"),
+                                hitches: Locale.t("Hitches")
+                            };
+                        }
+                        Rectangle { height: 1px; background: Ink.line; }
+                        for area[i] in Game.benchmark-areas: VerticalLayout {
+                            if i == Game.benchmark-areas.length - 1: Rectangle { height: 1px; background: Ink.line; }
+                            AreaRow {
+                                total: i == Game.benchmark-areas.length - 1;
+                                name-width: root.name-width;
+                                area: {
+                                    name: area.name == "All" ? Locale.t("All") : area.name,
+                                    fps: area.fps,
+                                    low1: area.low1,
+                                    low01: area.low01,
+                                    p99: area.p99,
+                                    max: area.max,
+                                    hitches: area.hitches
+                                };
+                            }
+                        }
+                    }
+
+                    if !Game.benchmark-finished: Text {
+                        text: Game.benchmark-reason;
+                        font-size: 15px;
+                        color: Ink.text;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                padding-top: 12px;
+                DialogActions {
+                    if Game.benchmark-finished: DialogAction {
+                        property <int> first: root.focus-first;
+                        changed first => { self.focus(); }
+                        label: root.copied ? Locale.t("Copied") : Locale.t("Copy");
+                        clicked => {
+                            clip.text = Game.benchmark-copy;
+                            clip.select-all();
+                            clip.copy();
+                            clip.text = "";
+                            root.copied = true;
+                        }
+                    }
+                    DialogAction {
+                        property <int> first: root.focus-first;
+                        changed first => { if !Game.benchmark-finished { self.focus(); } }
+                        label: Locale.t("Open folder");
+                        clicked => { Game.benchmark-open-folder(); }
+                    }
+                    done := DialogAction {
+                        primary: true;
+                        label: Locale.t("Close");
+                        clicked => { root.close(); }
+                    }
+                }
+            }
+        }
+    }
+    init => { done.focus(); }
+}

@@ -360,6 +360,10 @@ pub(crate) struct Session {
     job: Option<super::process::ChildJob>,
     pub(super) output: Option<super::launch::LaunchOutput>,
     pub(super) steam_opener: bool,
+    /// A Benchmark's result file (`--benchmark-out`), read once the play ends (benchmark.rs).
+    pub(super) benchmark: Option<PathBuf>,
+    /// The game folder the play runs in, as its builder said (a Benchmark's stopped card opens its logs).
+    pub(super) game_folder: Option<PathBuf>,
     pub(super) folder: PathBuf,
     pub(super) profile: PathBuf,
 }
@@ -422,6 +426,7 @@ pub fn play(
         &version.folder,
         &profile,
         launch,
+        super::builder_cli::Run::Plain,
         &Cancel::default(),
     )
     .map(Some)
@@ -440,11 +445,15 @@ pub(super) enum LaunchMode {
     PinnedShortcut,
 }
 
+/// A play of `folder`'s version for `profile`. `run`: what it is for (builder_cli::Run): an entry of the play menu (in
+/// the headset, with the profiler, the benchmark) is never routed through Steam, whose tile starts the game without
+/// the launcher's arguments and environment.
 pub(super) fn start_for(
     home_dir: &Path,
     folder: &Path,
     profile: &Path,
     mode: LaunchMode,
+    run: super::builder_cli::Run,
     cancel: &Cancel,
 ) -> Result<Session> {
     let builder = Builder::for_scope(home_dir, profile)?;
@@ -461,6 +470,40 @@ pub(super) fn start_for(
     // Shortcuts have no window probe: resolve the current profile again, since enabling a code mod can change its build.
     let found =
         super::info::describe(&builder, &version.folder, super::info::PLAY_TIMEOUT, cancel)?;
+    // (Start in VR and Benchmark: only a builder that takes `play --set` or `play --benchmark`, as its usage says;
+    // an older one would pass the switch on to the game, which plays as usual)
+    if run == super::builder_cli::Run::Headset {
+        anyhow::ensure!(
+            super::builder_cli::probe_usage(&builder.home, &exe).set,
+            crate::i18n::now(
+                "This version can't start in VR. Update it, or choose a newer version."
+            )
+        );
+    }
+    // (a Benchmark's result beside the game's own logs, in its game folder: it moves with the version, and Open folder
+    // finds it there)
+    let benchmark_out = if run == super::builder_cli::Run::Benchmark {
+        anyhow::ensure!(
+            super::builder_cli::probe_usage(&builder.home, &exe).benchmark,
+            crate::i18n::now(
+                "This version has no benchmark. Update it, or choose a newer version."
+            )
+        );
+        let file = super::benchmark::out_file(
+            &found
+                .folder
+                .join("diagnostics")
+                .join(super::benchmark::FOLDER),
+            &version.tag,
+            chrono::Local::now(),
+        );
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder).context("Could not prepare the benchmark's folder.")?;
+        }
+        Some(file)
+    } else {
+        None
+    };
     // A busy or unwritable profile must not turn a successful spawn into another Play request.
     let remember_play = || {
         if pack.is_some() {
@@ -473,6 +516,7 @@ pub(super) fn start_for(
     // A play that must build or prepare shaders first shows its progress in the window, not behind Steam's tile.
     if pack.is_none()
         && mode != LaunchMode::PinnedShortcut
+        && run == super::builder_cli::Run::Plain
         && found.up_to_date
         && let Some(opener) = super::steam::route(&builder, &exe)
     {
@@ -484,6 +528,8 @@ pub(super) fn start_for(
             job: None,
             output: None,
             steam_opener: true,
+            benchmark: None,
+            game_folder: Some(found.folder.clone()),
             folder: version.folder,
             profile: builder.profile,
         });
@@ -502,6 +548,8 @@ pub(super) fn start_for(
         &exe,
         super::builder_cli::Invoke::Play {
             own_windows: mode != LaunchMode::Window,
+            run,
+            benchmark_out: benchmark_out.as_deref(),
         },
         mode == LaunchMode::Window,
     )?;
@@ -543,6 +591,8 @@ pub(super) fn start_for(
         job,
         output,
         steam_opener: false,
+        benchmark: benchmark_out,
+        game_folder: Some(found.folder.clone()),
         folder: version.folder,
         profile: builder.profile,
     })

@@ -23,6 +23,7 @@ pub(super) fn play(
     work: &super::jobs::SharedWork,
     folder: &Path,
     profile: &Path,
+    run: super::builder_cli::Run,
 ) -> anyhow::Result<()> {
     let g = window.global::<Game>();
     if g.get_playing() {
@@ -62,6 +63,7 @@ pub(super) fn play(
             &folder,
             &profile,
             super::versions::LaunchMode::Window,
+            run,
             &cancel,
         );
         let _ = weak.upgrade_in_event_loop(move |window| {
@@ -76,6 +78,7 @@ pub(super) fn play(
                     session,
                     cancel,
                     from_build_completion,
+                    run,
                 ),
                 Err(_) if cancel.requested() => {
                     // The player cancelled the check: nothing went wrong, so back to where they were.
@@ -101,6 +104,7 @@ fn started_game(
     mut session: Session,
     cancel: Cancel,
     from_build_completion: bool,
+    run: super::builder_cli::Run,
 ) {
     let g = window.global::<Game>();
     g.set_status("".into());
@@ -128,9 +132,27 @@ fn started_game(
     let weak = window.as_weak();
     let home = home.to_owned();
     thread::spawn(move || {
-        let result = wait(&mut session, &weak, &home, &cancel, requests);
-        let _ = weak
-            .upgrade_in_event_loop(move |ui| finished(&ui, &home, session.steam_opener, result));
+        let mut why = None;
+        let result = wait(&mut session, &weak, &home, &cancel, requests, &mut why);
+        // (a Benchmark's end, read here, off the window's thread: its result's file read and parsed)
+        let benchmark = match &result {
+            Ok(Some(status)) if run == super::builder_cli::Run::Benchmark => {
+                super::benchmark::outcome(status.code(), session.benchmark.as_deref(), why)
+            }
+            _ => super::benchmark::Outcome::Other,
+        };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            // (its card, finished or stopped, in place of the play's own note)
+            finished(&ui, &home, session.steam_opener, result, &benchmark);
+            if benchmark != super::benchmark::Outcome::Other {
+                super::benchmark::show(
+                    &ui,
+                    &benchmark,
+                    session.benchmark.as_deref(),
+                    session.game_folder.as_deref(),
+                );
+            }
+        });
     });
 }
 
@@ -152,6 +174,7 @@ fn finished(
     home: &Path,
     steam_opener: bool,
     result: io::Result<Option<ExitStatus>>,
+    benchmark: &super::benchmark::Outcome,
 ) {
     let g = ui.global::<Game>();
     g.set_playing(false);
@@ -181,6 +204,9 @@ fn finished(
                 "Steam could not open the game shortcut."
             }
         }
+        // (a Benchmark that finished or stopped: its card says so; ending with 1 is the builder's benchmark with no
+        // result, never a crash)
+        Ok(Some(_)) if *benchmark != super::benchmark::Outcome::Other => "",
         Ok(Some(status)) => match status.code() {
             Some(120) => "Choose your game files and build this version for the current profile.",
             Some(121) => "Longshot could not build or start the game.",
@@ -503,6 +529,7 @@ fn wait(
     home: &Path,
     cancel: &Cancel,
     requests: std::sync::mpsc::Receiver<std::sync::mpsc::Sender<io::Result<()>>>,
+    why: &mut Option<String>,
 ) -> io::Result<Option<ExitStatus>> {
     let Some(mut output) = session.output.take() else {
         drop(requests);
@@ -549,6 +576,12 @@ fn wait(
                     {
                         eprintln!("Could not write the local launch log: {error}");
                         transcript = None;
+                    }
+                    // (a Benchmark with no result: the builder's reason, a line of its own on its standard error)
+                    if kind == "stderr"
+                        && let Some(reason) = super::benchmark::stopped_reason(text)
+                    {
+                        *why = Some(reason.to_owned());
                     }
                     if let Some(event) = event {
                         state.observe(&event, now);
@@ -702,6 +735,8 @@ mod tests {
             child: command.spawn()?,
             output: Some(output),
             steam_opener: false,
+            benchmark: None,
+            game_folder: None,
             folder: temp.path().into(),
             profile: temp.path().into(),
         };
@@ -721,7 +756,8 @@ mod tests {
                 &slint::Weak::default(),
                 temp.path(),
                 &cancel,
-                std::sync::mpsc::channel().1
+                std::sync::mpsc::channel().1,
+                &mut None,
             )?
             .is_none()
         );
@@ -752,6 +788,8 @@ mod tests {
                 child: command.spawn()?,
                 output: Some(output),
                 steam_opener: false,
+                benchmark: None,
+                game_folder: None,
                 folder: temp.path().into(),
                 profile: temp.path().into(),
             };
@@ -764,6 +802,7 @@ mod tests {
                 temp.path(),
                 &Cancel::default(),
                 requests,
+                &mut None,
             )?;
             result.recv()??;
             assert_eq!(exit.is_some_and(|status| status.success()), ready);

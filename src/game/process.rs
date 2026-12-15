@@ -877,6 +877,8 @@ mod tests {
             child: command.spawn()?,
             output: Some(output),
             steam_opener: false,
+            benchmark: None,
+            game_folder: None,
             folder: Default::default(),
             profile: Default::default(),
         })
