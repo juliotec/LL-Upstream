@@ -361,6 +361,395 @@ fn settings_are_sent_as_the_builder_takes_them() {
 }
 
 #[test]
+fn a_number_is_sent_unscaled_on_its_step_without_its_unit() {
+    let slider = json!({"type":"slider","min":1,"max":10,"step":1,"unit":"m"});
+    // (the box held the builder's text, "5m": sent as it was, the builder refused it)
+    assert_eq!(setting_json(&slider, "5m", ""), "5");
+    assert_eq!(setting_json(&slider, "12", ""), "10");
+    let tenths = json!({"type":"slider","min":0,"max":1,"step":0.1});
+    // (a dragged slider's float: 0.3 as an f32)
+    assert_eq!(setting_json(&tenths, &(0.3f32).to_string(), ""), "0.3");
+    assert_eq!(setting_json(&tenths, "0.30000001192092896", ""), "0.3");
+    let quarters = json!({"type":"slider","min":0.5,"max":3,"step":0.25});
+    assert_eq!(setting_json(&quarters, "1.1", ""), "1");
+    assert_eq!(setting_json(&quarters, "1.2", ""), "1.25");
+    // (a number shown times its displayScale is typed as shown)
+    let rate = json!({"type":"number","min":5,"max":40,"step":1,"unit":"x","displayScale":0.1});
+    assert_eq!(setting_json(&rate, "1.5x", ""), "15");
+    assert_eq!(setting_json(&rate, "1,5", ""), "15");
+    assert_eq!(
+        setting_json(&json!({"type":"number","unit":"m"}), "abc", ""),
+        "\"abc\""
+    );
+    // (a max off the step: the last step below it, which the builder takes, never the max itself)
+    let fours = json!({"type":"slider","min":0,"max":10,"step":4});
+    assert_eq!(setting_json(&fours, "10", ""), "8");
+    assert_eq!(setting_json(&fours, "12", ""), "8");
+    assert_eq!(setting_json(&fours, "-3", ""), "0");
+    let thirds = json!({"type":"slider","min":-10,"max":10,"step":3});
+    assert_eq!(setting_json(&thirds, "10", ""), "8");
+    // (a fine step, and a number with none, keep their digits)
+    let fine = json!({"type":"number","min":0,"max":1,"step":0.333333333});
+    assert_eq!(setting_json(&fine, "0.67", ""), "0.666666666");
+    assert_eq!(
+        setting_json(&json!({"type":"number"}), "1.23456789", ""),
+        "1.23456789"
+    );
+    assert_eq!(setting_json(&json!({"type":"number"}), "-2", ""), "-2");
+    assert_eq!(
+        setting_json(&json!({"type":"number"}), "12345678901234", ""),
+        "12345678901234"
+    );
+    assert_eq!(
+        setting_json(&json!({"type":"number","max":0.9999999999996}), "1", ""),
+        "0.9999999999996"
+    );
+    // (a unit written with its space, " s", typed without it)
+    let fuse = json!({"type":"slider","min":5,"max":40,"step":1,"unit":" s"});
+    assert_eq!(setting_json(&fuse, "15s", ""), "15");
+    assert_eq!(setting_json(&fuse, "15 s", ""), "15");
+    let scaled = json!({"type":"number","unit":"x","displayScale":0.1});
+    assert_eq!(setting_json(&scaled, "1.5x", ""), "15");
+}
+
+#[test]
+fn a_number_saved_as_its_box_shows_it_keeps_its_value() {
+    // (a box shows the value with the decimals it needs: 1.25 at 0.1 is 0.125, never 0.1, which saves 1)
+    for (setting, value) in [
+        (
+            json!({"type":"number","min":0,"step":0.25,"displayScale":0.1}),
+            1.25,
+        ),
+        (
+            json!({"type":"number","min":0,"step":1,"displayScale":0.1}),
+            15.0,
+        ),
+        (json!({"type":"number","displayScale":0.3}), 0.1),
+        (
+            json!({"type":"number","min":5,"max":40,"step":1,"displayScale":0.1,"unit":"x"}),
+            40.0,
+        ),
+    ] {
+        let mut s = setting.clone();
+        s["id"] = json!("n");
+        s["value"] = json!(value);
+        s["editable"] = json!(true);
+        let screen = Screen {
+            settings: vec![s.clone()],
+            ..Screen::default()
+        };
+        let shown = screen.setting_rows()[0].value.to_string();
+        assert_eq!(
+            setting_json(&s, &shown, "").parse::<f64>().ok(),
+            Some(value),
+            "{setting} at {value}: its box shows {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn an_untouched_box_saves_the_value_it_holds_whatever_its_digits() {
+    // (a scaled number with every digit a double has: no shorter text saves it back, so an untouched box says its
+    // own value; one typed is still a number as shown)
+    for (setting, value) in [
+        (
+            json!({"type":"number","displayScale":0.1}),
+            1.2345678901234567,
+        ),
+        (
+            json!({"type":"number","displayScale":0.3,"min":0}),
+            0.1 + 0.2,
+        ),
+    ] {
+        let mut s = setting.clone();
+        s["id"] = json!("n");
+        s["value"] = json!(value);
+        s["editable"] = json!(true);
+        let screen = Screen {
+            settings: vec![s.clone()],
+            ..Screen::default()
+        };
+        let shown = screen.setting_rows()[0].value.to_string();
+        assert_eq!(
+            setting_json(&s, &shown, "").parse::<f64>().ok(),
+            Some(value),
+            "{setting} at {value}: its box shows {shown:?}"
+        );
+    }
+    let typed = json!({"type":"number","displayScale":0.1,"value":1.2345678901234567});
+    assert_eq!(setting_json(&typed, "1.5", ""), "15");
+    // (a value the builder no longer takes, past a max narrowed by an update or off its step, is put on one)
+    let narrowed = json!({"type":"number","min":0,"max":100,"step":1,"value":200});
+    assert_eq!(setting_json(&narrowed, "200", ""), "100");
+    let off = json!({"type":"number","min":0,"step":0.5,"value":1.3});
+    assert_eq!(setting_json(&off, "1.3", ""), "1.5");
+}
+
+#[test]
+fn a_slider_s_step_is_a_whole_number_past_a_float_s_reach() {
+    // (step 16777217 and 16777216 are one float: the page compares steps as whole numbers)
+    let screen = Screen {
+        settings: vec![
+            json!({"id":"far","type":"slider","min":0,"max":100_000_000,"step":1,
+            "value":16_777_217,"editable":true}),
+        ],
+        ..Screen::default()
+    };
+    assert_eq!(screen.setting_rows()[0].index, 16_777_217);
+    assert_eq!(
+        screen.slider_value(0, 16_777_217).as_deref(),
+        Some("16777217")
+    );
+}
+
+#[test]
+fn a_slider_reads_the_same_at_rest_and_held_at_its_step_whatever_the_builder() {
+    // (a builder from before displayScale was given gives the scaled text and no scale: the page cannot scale a step
+    // it is moved to, so at rest it shows the step as it does held, unscaled; one that gives the scale shows the
+    // game's row's words both ways)
+    for (setting, words) in [
+        (
+            json!({"id":"rate","type":"slider","min":5,"max":40,"step":1,"unit":"x","value":15,"text":"1.5x",
+                "is_default":false,"editable":true}),
+            "15x",
+        ),
+        (
+            json!({"id":"rate","type":"slider","min":5,"max":40,"step":1,"unit":"x","displayScale":0.1,"value":15,
+                "text":"1.5x","is_default":false,"editable":true}),
+            "1.5x",
+        ),
+    ] {
+        let screen = Screen {
+            settings: vec![setting.clone()],
+            ..Screen::default()
+        };
+        let row = &screen.setting_rows()[0];
+        super::settings::show(&screen.settings);
+        let held = super::settings::slider_text(0, row.index);
+        assert_eq!(
+            (row.shown.as_str(), held.as_str()),
+            (words, words),
+            "{setting}"
+        );
+    }
+    // (one shown alone, read-only, never held: the builder's text, scaled)
+    let shown_alone = json!({"id":"rate","type":"slider","min":5,"max":40,"step":1,"unit":"x","value":15,
+        "text":"1.5x","is_default":false,"editable":false});
+    let screen = Screen {
+        settings: vec![shown_alone],
+        ..Screen::default()
+    };
+    assert_eq!(screen.setting_rows()[0].shown, "1.5x");
+}
+
+#[test]
+fn a_number_with_no_min_keeps_its_steps_below_naught() {
+    // (futondestroyer: no `min`, a `max` of -3 on a step of 2 from 0: its last step is -4, index -2, never 0)
+    let below =
+        json!({"type":"number","max":-3,"step":2,"value":-4,"is_default":true,"editable":true});
+    for (typed, sent) in [
+        ("0", "-4"),
+        ("-2", "-4"),
+        ("-4", "-4"),
+        ("-5", "-6"),
+        ("-6", "-6"),
+    ] {
+        assert_eq!(setting_json(&below, typed, ""), sent, "{typed}");
+    }
+    // (a slider's steps run from its `min`: one without a `min` is a box)
+    let screen = Screen {
+        settings: vec![
+            json!({"id":"s","type":"slider","max":-3,"step":2,"value":-4,"editable":true}),
+        ],
+        ..Screen::default()
+    };
+    assert_eq!(screen.setting_rows()[0].kind, "field");
+}
+
+#[test]
+fn a_slider_released_where_it_is_saves_a_value_the_builder_would_put_on_a_step() {
+    // (futondestroyer: a value kept off its step after a mod's update, or a preset out of its bounds, shows as the
+    // step nearest it; let go there, the slider saves that step, which replaces it, so the row is not `exact`)
+    let rows = |value: f64| {
+        let screen = Screen {
+            settings: vec![
+                json!({"id":"s","type":"slider","min":0,"max":10,"step":0.5,"value":value,
+                "is_default":false,"editable":true}),
+            ],
+            ..Screen::default()
+        };
+        let row = &screen.setting_rows()[0];
+        (row.index, row.exact)
+    };
+    assert_eq!(rows(1.5), (3, true), "on its step");
+    assert_eq!(rows(1.3), (3, false), "off its step");
+    assert_eq!(rows(-1.0), (0, false), "a preset below its min");
+    assert_eq!(rows(12.0), (20, false), "a preset past its max");
+    // (BeanBot's F12: a value the builder takes on the step past the last, within a millionth of one, is shown at the
+    // last; let go there, the slider saves it)
+    let screen = Screen {
+        settings: vec![
+            json!({"id":"s","type":"slider","min":0,"max":0.99999999995,"step":0.1,
+            "value":0.99999999995,"is_default":false,"editable":true}),
+        ],
+        ..Screen::default()
+    };
+    let row = &screen.setting_rows()[0];
+    assert_eq!(
+        (row.index, row.exact),
+        (9, false),
+        "just below a step past its max"
+    );
+}
+
+#[test]
+fn a_slider_shown_as_a_box_is_listed_anew_once_saved() {
+    // (a slider without steps is a box: saved, it is listed anew, never left showing what was typed)
+    let mut screen = Screen {
+        settings: vec![json!({"id":"b","type":"slider","min":0,"value":3,"editable":true})],
+        ..Screen::default()
+    };
+    let _ = screen.set_setting(
+        std::path::Path::new("no-such-home"),
+        0,
+        Some(("99".into(), String::new())),
+    );
+    assert!(screen.relist_settings.get());
+}
+
+#[test]
+fn a_value_is_sent_with_every_digit_it_has_and_never_past_its_max() {
+    // (the last step at or below the max, never one a hair above it)
+    let below = json!({"type":"number","min":0,"max":0.99999999995,"step":0.1});
+    assert_eq!(setting_json(&below, "1", ""), "0.9");
+    // (a number with no step and no scale is sent as typed)
+    assert_eq!(
+        setting_json(&json!({"type":"number"}), "1234567890123456", ""),
+        "1234567890123456"
+    );
+    // (a step finer than 15 decimals keeps its digits)
+    let fine = json!({"type":"number","min":0,"max":1,"step":0.0000000000000001});
+    let sent = setting_json(&fine, "0.0000000000000003", "");
+    assert_eq!(sent.parse::<f64>().ok(), Some(0.0000000000000003), "{sent}");
+}
+
+#[test]
+fn a_slider_is_a_slider_and_a_number_shows_as_the_game_shows_it() {
+    let screen = Screen {
+        settings: vec![
+            json!({"id":"distance","type":"slider","label":"Bomb distance","min":1,"max":10,"step":1,"unit":"m",
+            "value":5,"text":"5m","is_default":true,"editable":true,"store":"profile","scope":"profile"}),
+            json!({"id":"rate","type":"slider","label":"Rate","min":5,"max":40,"step":1,"unit":"x","displayScale":0.1,
+            "value":15,"text":"1.5x","is_default":false,"editable":true,"store":"global","scope":"global"}),
+            json!({"id":"count","type":"number","label":"Count","min":5,"max":40,"step":1,"displayScale":0.1,
+            "value":10,"text":"1.0","is_default":true,"editable":true,"store":"global","scope":"global"}),
+            json!({"id":"go","type":"button","label":"Go","value":null,"text":"","is_default":true,"editable":true,
+            "store":"global","scope":"global"}),
+        ],
+        ..Screen::default()
+    };
+    let rows = screen.setting_rows();
+    let distance = &rows[0];
+    assert_eq!(distance.kind, "slider");
+    // (a slider's value is its step's index: 5 m is the fifth step from 1 m)
+    assert_eq!((distance.value.as_str(), distance.steps), ("4", 9));
+    assert_eq!(distance.shown, "5m");
+    let rate = &rows[1];
+    assert_eq!(rate.kind, "slider");
+    assert_eq!((rate.value.as_str(), rate.steps), ("10", 35));
+    // (a step's words as the game's row writes them, worked out from the setting, never the page's floats)
+    super::settings::show(&screen.settings);
+    assert_eq!(super::settings::slider_text(0, 4), "5m");
+    assert_eq!(super::settings::slider_text(1, 11), "1.6x");
+    assert_eq!(super::settings::slider_text(2, 0), "");
+    let count = &rows[2];
+    assert_eq!(count.kind, "field");
+    assert_eq!(count.value, "1.0");
+    assert_eq!(count.placeholder, "0.5 to 4.0");
+    assert!(!rows[3].editable);
+    // (read again, the rows are the same: the page changes a row in place only when it changed)
+    let again = screen.setting_rows();
+    assert!(
+        rows.iter()
+            .zip(&again)
+            .all(|(a, b)| super::view::same_setting(a, b))
+    );
+    let mut moved = again[0].clone();
+    moved.value = "6".into();
+    assert!(!super::view::same_setting(&rows[0], &moved));
+}
+
+#[test]
+fn a_slider_moves_by_steps_and_its_value_is_worked_out_from_the_step() {
+    let slider = |min: f64, max: f64, step: f64| json!({"id":"s","type":"slider","min":min,"max":max,"step":step,"value":min,"editable":true});
+    let screen = Screen {
+        settings: vec![
+            // (a fine step far from 0, which a float cannot add to its min)
+            slider(1000.0, 1001.0, 0.00001),
+            // (a max a hair below a step)
+            slider(0.0, 0.99999999995, 0.1),
+            // (a range smaller than a float's own error, and one of a single value)
+            slider(0.0, 0.0000002, 0.0000001),
+            slider(3.0, 3.0, 1.0),
+            // (with no step: a box)
+            json!({"id":"t","type":"slider","min":0,"max":1,"value":0,"editable":true}),
+        ],
+        ..Screen::default()
+    };
+    let rows = screen.setting_rows();
+    assert_eq!(
+        rows.iter().map(|r| r.steps).collect::<Vec<_>>(),
+        [100_000, 9, 2, 0, 0]
+    );
+    assert_eq!(rows[4].kind, "field");
+    assert_eq!(screen.slider_value(0, 1).as_deref(), Some("1000.00001"));
+    assert_eq!(screen.slider_value(0, 100_000).as_deref(), Some("1001"));
+    assert_eq!(screen.slider_value(1, 9).as_deref(), Some("0.9"));
+    // (past its last step: its last)
+    assert_eq!(screen.slider_value(1, 10).as_deref(), Some("0.9"));
+    assert_eq!(screen.slider_value(2, 2).as_deref(), Some("2e-7"));
+    assert_eq!(screen.slider_value(3, 0).as_deref(), Some("3"));
+    assert_eq!(screen.slider_value(4, 0), None);
+    // (its words as the game's `%g` writes them: a fine step's own digits at 0.1, not a float's)
+    super::settings::show(&screen.settings);
+    assert_eq!(super::settings::slider_text(0, 10_000), "1000.1");
+    assert_eq!(super::settings::slider_text(1, 9), "0.9");
+    assert_eq!(super::settings::slider_text(2, 1), "1e-07");
+}
+
+#[test]
+fn a_slider_at_its_default_shows_its_default_text_and_one_shown_as_a_box_is_saved_unscaled() {
+    let near = json!({"id":"near","type":"slider","min":-1,"max":1,"step":0.01,"displayScale":10,"value":-0.01,
+        "text":"-0.10","defaultText":"Game's","is_default":true,"editable":true});
+    let boxed = json!({"id":"b","type":"slider","min":0,"displayScale":0.1,"value":15,"text":"1.5",
+        "is_default":true,"editable":true});
+    let screen = Screen {
+        settings: vec![near.clone(), boxed.clone()],
+        ..Screen::default()
+    };
+    let rows = screen.setting_rows();
+    assert_eq!(rows[0].shown, "Game's");
+    assert_eq!(
+        (rows[1].kind.as_str(), rows[1].value.as_str()),
+        ("field", "1.5")
+    );
+    assert_eq!(setting_json(&boxed, "1.5", ""), "15");
+    // (more steps than the page counts: a box, saved unscaled too)
+    let vast = json!({"id":"v","type":"slider","min":0,"max":1e10,"step":1,"displayScale":0.1,"value":15,
+        "is_default":true,"editable":true});
+    let screen = Screen {
+        settings: vec![vast.clone()],
+        ..Screen::default()
+    };
+    let rows = screen.setting_rows();
+    assert_eq!(
+        (rows[0].kind.as_str(), rows[0].value.as_str()),
+        ("field", "1.5")
+    );
+    assert_eq!(setting_json(&vast, "1.5", ""), "15");
+}
+
+#[test]
 fn permissions_are_the_launcher_s_words_else_the_builder_s() {
     let table = Permissions::parse(&json!({"format":1,"permissions":[
         {"name":"new.thing","risk":"low","told":"Can do a new thing"},

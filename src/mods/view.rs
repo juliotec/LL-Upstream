@@ -7,7 +7,7 @@ use super::{
 use crate::{MainWindow, ModRow, Mods, RepoCard};
 use anyhow::{Context, Result};
 use serde_json::Value;
-use slint::{ComponentHandle, ModelRc};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{ffi::OsString, path::Path};
 
 /// Its name: the manifest's, else its folder's (an owner in front, `local/FastText`, left out).
@@ -1372,7 +1372,8 @@ impl Screen {
         m.set_showing_settings(self.showing_settings);
         m.set_showing_versions(self.showing_versions);
         m.set_version_rows(ModelRc::from(self.version_rows().as_slice()));
-        m.set_settings(ModelRc::from(self.setting_rows().as_slice()));
+        super::settings::show(&self.settings);
+        show_settings(&m, self.setting_rows(), self.relist_settings.take());
         let text = if row.is_null() {
             match self.section {
                 Section::Installed if self.basic => w.t("Add an extracted folder containing romfs or exefs. Before building with an ExeFS patch, the launcher asks for your approval."),
@@ -2140,6 +2141,45 @@ pub(super) fn mod_size(bytes: u64) -> String {
     } else {
         format!("{:.2} GB", bytes as f64 / GB as f64)
     }
+}
+
+/// Put a mod's settings on the page. A slider's row changes in place, so the slider keeps the keyboard focus (the next
+/// arrow key moves it on) and a drag or a change it holds while another setting is saved. Any other row that changed
+/// is put there anew, as is every one after a box's or a list's save (`relist`): a box or a list the player typed in or
+/// picked from shows the value read again, not what was typed. Rows of another mod, or another set, are listed anew.
+fn show_settings(m: &Mods<'_>, rows: Vec<crate::ModSetting>, relist: bool) {
+    let model = m.get_settings();
+    if let Some(list) = model.as_any().downcast_ref::<VecModel<crate::ModSetting>>()
+        && list.row_count() == rows.len()
+        && list
+            .iter()
+            .zip(&rows)
+            .all(|(old, new)| old.label == new.label && old.kind == new.kind)
+    {
+        for (index, row) in rows.into_iter().enumerate() {
+            let changed = list
+                .row_data(index)
+                .is_none_or(|old| !same_setting(&old, &row));
+            if row.kind == "slider" {
+                if changed {
+                    list.set_row_data(index, row);
+                }
+            } else if changed || relist {
+                // (a row removed and put back is made anew: a box's typed text goes with it)
+                list.remove(index);
+                list.insert(index, row);
+            }
+        }
+    } else {
+        m.set_settings(ModelRc::new(VecModel::from(rows)));
+    }
+}
+
+/// The same row: every field, a choice's options by their labels (a model compares by identity).
+pub(super) fn same_setting(a: &crate::ModSetting, b: &crate::ModSetting) -> bool {
+    let mut a_like_b = a.clone();
+    a_like_b.options = b.options.clone();
+    a_like_b == *b && a.options.iter().eq(b.options.iter())
 }
 
 #[cfg(test)]

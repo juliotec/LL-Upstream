@@ -3,6 +3,7 @@ import { ErrorCard } from "error-card.slint";
 import { ModalLayer, DialogCard, DialogBody, DialogTitle, DialogActions, DialogAction } from "modal-layer.slint";
 import { Dropdown } from "menu.slint";
 import { TextField } from "text-field.slint";
+import { Slider } from "slider.slint";
 import { CheckBox } from "check-box.slint";
 
 import { ScrollView, PageList } from "scroll-view.slint";
@@ -91,6 +92,15 @@ export struct ModSetting {
     shown: string,
     placeholder: string,
     options: [string],
+    // A slider's `value` is its step's index, from 0 to `steps`; a step's value is shown as the launcher writes it
+    // (`Mods.slider-text`), held and at rest (`shown`, the same words for the step nearest the value kept, or the
+    // game's `defaultText` at its default).
+    steps: int,
+    // The step a slider's value is at, as a whole number (a float would merge steps past 2^24).
+    index: int,
+    // The value kept is that step's, as the builder takes it: else (off its step or out of its bounds, after a mod's
+    // update) the slider let go at `index` saves it.
+    exact: bool,
     editable: bool,
     is-default: bool
 }
@@ -226,6 +236,10 @@ export global Mods {
     in property <string> review-keep;
     in property <string> review-go;
     callback set-setting(int, string, string);
+    // A slider's setting to its step's index (its value is worked out from it, not in floats), and the words for
+    // its value at a step, as the game's row writes them.
+    callback set-slider(int, int);
+    pure callback slider-text(int, int) -> string;
     callback reset-setting(int);
     in-out property <string> entry;
     callback action(string);
@@ -1743,6 +1757,31 @@ export component ModsPage inherits Rectangle {
                             if setting.help != "": CopyText {
                                 text: setting.help;
                                 font-size: 13px;
+                            }
+
+                            if setting.editable && setting.kind == "slider": HorizontalLayout {
+                                spacing: 14px;
+                                cross-axis-alignment: center;
+
+                                slider := Slider {
+                                    steps: setting.steps;
+                                    saved: setting.index;
+                                    saved-text: setting.shown;
+                                    label: setting.label;
+                                    busy: Mods.busy;
+                                    text-of(k) => { Mods.slider-text(i, k) }
+                                    released(k) => {
+                                        if k != setting.index || !setting.exact { Mods.set-slider(i, k); }
+                                    }
+                                }
+
+                                Text {
+                                    min-width: 64px;
+                                    text: slider.value-text;
+                                    color: Ink.text;
+                                    font-size: 16px;
+                                    horizontal-alignment: right;
+                                }
                             }
 
                             if setting.editable && (setting.kind == "field" || setting.kind == "keybind"): HorizontalLayout {

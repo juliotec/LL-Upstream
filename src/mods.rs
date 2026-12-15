@@ -136,6 +136,9 @@ struct Screen {
     /// `mod settings <id>`: the selected mod's declared settings with their values.
     settings: Vec<Value>,
     showing_settings: bool,
+    /// The settings' rows are listed anew at the next paint (a box's or a list's change saved or tried: it shows the
+    /// value read again, never what was typed), not changed in place as a slider's are.
+    relist_settings: std::cell::Cell<bool>,
     /// The selected mod's releases (`mod details`' `versions`), shown on its card in place of its details.
     versions: Vec<Value>,
     showing_versions: bool,
@@ -200,6 +203,7 @@ impl Default for Screen {
             switch_on: Vec::new(),
             settings: Vec::new(),
             showing_settings: false,
+            relist_settings: std::cell::Cell::new(false),
             versions: Vec::new(),
             showing_versions: false,
             page: 0,
@@ -535,6 +539,22 @@ pub fn bind(ui: &MainWindow, root: &Path) {
                 state.set_setting(root, index, Some(value))
             });
         });
+    let (sliding, home) = (Arc::clone(&screen), root.clone());
+    let weak = ui.as_weak();
+    ui.global::<Mods>().on_set_slider(move |index, step| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        start(&ui, &home, &sliding, move |state, root| {
+            let value = state
+                .slider_value(index, step)
+                .context("Choose a setting first.")?;
+            state.set_setting(root, index, Some((value, String::new())))
+        });
+    });
+    ui.global::<Mods>()
+        .on_slider_text(|index, step| settings::slider_text(index as usize, step).into());
     let (resetting, home) = (Arc::clone(&screen), root.clone());
     let weak = ui.as_weak();
     ui.global::<Mods>().on_reset_setting(move |index| {

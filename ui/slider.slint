@@ -1,0 +1,229 @@
+import { Ink } from "widgets.slint";
+
+// A setting's slider, as the game's menu has: its steps from the first (0) to the last (`steps`), moved by a drag or a
+// click on its track, the arrow keys (Page Up and Page Down ten steps, Home and End its ends), or the mouse wheel once
+// it has the focus (a click or Tab: scrolling the page past it never moves it). It moves by a step's index, never by a
+// float value: the page asks `text-of` for a step's words, and the launcher works out the value saved. `released` once
+// it is let go (the pointer: as it is lifted; a key: as the key is let go; the wheel: once it rests; any of them: as the
+// slider loses the focus), with the step it holds then. It shows `saved` (the step kept, as `saved-text`) but while it
+// is moved, and from its release until the save is over (`busy` off again) or `saved` changes. While `busy` its keys
+// and the wheel are taken and dropped (it keeps the keyboard focus, so the next key moves it on), but a drag is
+// followed, and saved once the save under way is over.
+export component Slider inherits FocusScope {
+    // Its last step's index; 0: one value alone.
+    in property <int> steps;
+    in property <int> saved;
+    // The value kept, in the words `text-of` gives its step ("5m"; the game's `defaultText` at its default).
+    in property <string> saved-text;
+    in property <bool> busy;
+    in property <string> label;
+    // The step it shows now, and its words.
+    out property <int> index: root.moving ? root.held : root.saved;
+    out property <string> value-text: root.moving ? root.text-of(root.held) : root.saved-text;
+    // A step's value as words ("5m").
+    pure callback text-of(int) -> string;
+    callback released(int);
+
+    private property <bool> moving;
+    private property <int> held;
+    // (let go while another setting was saved: said once that save is over)
+    private property <bool> waits;
+    // (the wheel turned last at `wheel-at` by `wheel-last`; `wheel-acc`: the scroll not yet a whole step; its change is
+    // not saved yet while `wheeling`)
+    private property <bool> wheeling;
+    private property <duration> wheel-at;
+    private property <length> wheel-last;
+    private property <length> wheel-acc;
+    private property <float> fraction: root.steps > 0 ? clamp(root.index / root.steps, 0, 1) : 0;
+    private property <bool> focused: Ink.focus-visible && root.has-focus;
+    private property <bool> live: root.enabled && !root.busy;
+
+    // (let go: said once; the step it holds stays shown only while that is saved, so a save that does not start, or
+    // one of the step saved already, shows the saved step again)
+    function let-go() {
+        root.wheeling = false;
+        root.wheel-acc = 0;
+        // (a save begun as this slider was let go or lost the focus: this one waits for it)
+        if root.busy {
+            root.waits = true;
+            return;
+        }
+        root.released(root.index);
+        if !root.busy { root.moving = false; }
+    }
+    // (the step under the pointer's x)
+    pure function at(x: length) -> int {
+        return clamp(round((x - knob.width / 2) / max(1px, root.width - knob.width) * root.steps), 0, root.steps);
+    }
+    function hold(k: int) {
+        root.held = clamp(k, 0, root.steps);
+        root.moving = true;
+    }
+    function by(n: int) {
+        root.hold(root.index + n);
+    }
+    // (a change still to be said, or a drag still held, outlives the save before it)
+    changed saved => { if !root.waits && !hit.pressed { root.moving = false; } }
+    changed busy => {
+        if root.busy { return; }
+        if root.waits && root.moving {
+            root.waits = false;
+            root.let-go();
+        } else {
+            root.waits = false;
+            if !hit.pressed { root.moving = false; }
+        }
+    }
+    // (a change held by a key or the wheel is saved as the focus leaves: a key let go elsewhere is never heard)
+    changed has-focus => {
+        if !root.has-focus && root.moving && !hit.pressed && root.enabled { root.let-go(); }
+    }
+
+    height: 30px;
+    min-width: 120px;
+    horizontal-stretch: 1;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value-text;
+    // (a screen reader's range is the steps, from 0)
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.steps;
+    accessible-value-step: 1;
+    accessible-enabled: root.live;
+    accessible-action-increment => { if root.live { root.by(1); root.let-go(); } }
+    accessible-action-decrement => { if root.live { root.by(-1); root.let-go(); } }
+    accessible-action-set-value(text) => {
+        if root.live && text.is-float() {
+            root.hold(round(text.to-float()));
+            root.let-go();
+        }
+    }
+
+    key-pressed(event) => {
+        if !root.enabled { return reject; }
+        // (a key while the last change is saved: taken, as the slider's, and dropped)
+        if root.busy && (event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow
+            || event.text == Key.DownArrow || event.text == Key.PageUp || event.text == Key.PageDown
+            || event.text == Key.Home || event.text == Key.End) { return accept; }
+        // (a key takes over a change the wheel holds: saved as the key is let go)
+        root.wheel-acc = 0;
+        if event.text == Key.LeftArrow || event.text == Key.DownArrow { root.wheeling = false; root.by(-1); return accept; }
+        if event.text == Key.RightArrow || event.text == Key.UpArrow { root.wheeling = false; root.by(1); return accept; }
+        if event.text == Key.PageDown { root.wheeling = false; root.by(-10); return accept; }
+        if event.text == Key.PageUp { root.wheeling = false; root.by(10); return accept; }
+        if event.text == Key.Home { root.wheeling = false; root.hold(0); return accept; }
+        if event.text == Key.End { root.wheeling = false; root.hold(root.steps); return accept; }
+        reject
+    }
+    key-released(event) => {
+        if root.live && root.moving && !hit.pressed && (event.text == Key.LeftArrow || event.text == Key.RightArrow
+            || event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.PageUp
+            || event.text == Key.PageDown || event.text == Key.Home || event.text == Key.End) {
+            root.let-go();
+            return accept;
+        }
+        reject
+    }
+
+    // (the wheel's change is saved once it has rested 400 ms: one save for a turn of several notches)
+    Timer {
+        interval: 100ms;
+        running: root.wheeling;
+        triggered => {
+            if animation-tick() - root.wheel-at >= 400ms {
+                root.wheeling = false;
+                root.wheel-acc = 0;
+                if root.moving && !hit.pressed && root.enabled { root.let-go(); }
+            }
+        }
+    }
+
+    Rectangle {
+        opacity: root.live ? 1 : 0.5;
+
+        Rectangle {
+            x: knob.width / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - knob.width;
+            height: 6px;
+            border-radius: 3px;
+            background: Ink.well;
+            border-width: 1px;
+            border-color: Ink.line;
+
+            Rectangle {
+                x: 0;
+                width: root.fraction * parent.width;
+                border-radius: 3px;
+                background: Ink.gold;
+            }
+        }
+
+        knob := Rectangle {
+            x: root.fraction * (parent.width - self.width);
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: hit.pressed || hit.has-hover ? Ink.text : Ink.gold;
+            border-width: root.focused ? 3px : 0px;
+            border-color: Ink.mustard;
+        }
+
+        // (the focus ring, as a button's)
+        if root.focused: Rectangle {
+            x: knob.x - 5px;
+            y: knob.y - 5px;
+            width: knob.width + 10px;
+            height: knob.height + 10px;
+            border-radius: self.height / 2;
+            border-width: 3px;
+            border-color: Ink.mustard;
+        }
+    }
+
+    // (taken while another setting is saved: a drag begun then is saved once that save is over)
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(event) => {
+            if event.button != PointerEventButton.left { return; }
+            if event.kind == PointerEventKind.down {
+                // (the drag takes over a change the wheel or a key holds: saved as the pointer is lifted)
+                root.wheeling = false;
+                root.wheel-acc = 0;
+                root.focus();
+                root.hold(root.at(self.mouse-x));
+            } else if event.kind == PointerEventKind.up {
+                root.let-go();
+            } else if event.kind == PointerEventKind.cancel {
+                root.moving = false;
+            }
+        }
+        scroll-event(event) => {
+            if !root.has-focus || !root.enabled || event.delta-y == 0 { return reject; }
+            // (while the last change is saved, or a drag holds it: taken, as the slider's, and dropped)
+            if root.busy || self.pressed { return accept; }
+            let now = animation-tick();
+            // (the same notch given twice at once, as X11 gives it, is one: a whole notch again within 16 ms)
+            if root.wheeling && abs(event.delta-y) == 60px && event.delta-y == root.wheel-last
+                && now - root.wheel-at < 16ms { return accept; }
+            // (a notch, 60px, is a step; a touchpad's small deltas add up to one, the rest kept for the next; a turn
+            // the other way starts again)
+            if (root.wheel-acc > 0) != (event.delta-y > 0) { root.wheel-acc = 0; }
+            root.wheel-acc += event.delta-y;
+            let n = root.wheel-acc > 0 ? floor(root.wheel-acc / 60px) : -floor(-root.wheel-acc / 60px);
+            if n != 0 {
+                root.by(n);
+                root.wheel-acc -= n * 60px;
+            }
+            root.wheel-at = now;
+            root.wheel-last = event.delta-y;
+            root.wheeling = true;
+            accept
+        }
+        moved => {
+            if self.pressed { root.hold(root.at(self.mouse-x)); }
+        }
+    }
+}
