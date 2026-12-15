@@ -240,8 +240,23 @@ esac
         )?;
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o755))?;
     }
+    // (one that reads the repositories again waits for the Mods page's own refresh of them, no other does)
+    let changing = crate::mods::changing_sources();
     let packs = game::packs::command(home, &profile, &["list".to_owned()])?;
     assert_eq!(packs["packs"][0]["folder"], "local.example");
+    std::thread::scope(|scope| -> Result<()> {
+        let (done, answered) = std::sync::mpsc::channel();
+        let profile = &profile;
+        scope.spawn(move || {
+            let words = ["list".to_owned(), "--refresh".to_owned()];
+            let _ = done.send(game::packs::command(home, profile, &words).is_ok());
+        });
+        let early = answered.recv_timeout(std::time::Duration::from_millis(500));
+        drop(changing);
+        assert!(early.is_err(), "did not wait");
+        assert!(answered.recv_timeout(std::time::Duration::from_secs(20))?);
+        Ok(())
+    })?;
     let reasons = game::packs::reasons(home, &pack)?;
     assert_eq!(reasons["v3.1.0"].reason, "Requires a newer API");
     assert_eq!(reasons["v3.10.0"].reason, "");

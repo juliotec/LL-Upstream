@@ -141,6 +141,7 @@ fn pack_builder(ctx: &Builder, mut versions: Vec<Version>) -> Result<Version> {
 pub(crate) fn add_source(home: &Path, profile: &Path, url: &str, key: &str) -> Result<()> {
     let ctx = Builder::for_profile(home, profile)?;
     let version = pack_builder(&ctx, versions::listed(home)?)?;
+    let _changing = mods::changing_sources();
     mods::query(
         ctx.mod_command(&version.folder.join(process::executable()))?,
         &["source", "add", url, "--yes", "--accept-key", key],
@@ -158,6 +159,11 @@ pub(crate) fn command(home: &Path, profile: &Path, words: &[String]) -> Result<V
         Invoke::Modpack,
     )?;
     cmd.env("LONGSHOT_CACHE", cache);
+    // (it reads every repository again and writes their list back, as a refresh of the Mods page's does)
+    let _changing = words
+        .iter()
+        .any(|w| w == "--refresh")
+        .then(mods::changing_sources);
     Ok(mods::query(cmd, &words.iter().map(String::as_str).collect::<Vec<_>>())?.0)
 }
 

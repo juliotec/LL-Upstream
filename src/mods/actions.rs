@@ -77,18 +77,16 @@ fn longshot_mods_commands(sources: &[Value]) -> Vec<Vec<OsString>> {
     commands
 }
 
-/// The lock every change to the builder's repository list takes: Longshot Mods' setup and the repositories' sheet
-/// (add, remove, order) never run at once, whichever page started them.
-pub(super) fn sources_lock() -> std::sync::MutexGuard<'static, Vec<(PathBuf, PathBuf)>> {
+/// Longshot Mods checked to be in the builder's list, per profile and builder, this run of the launcher (held only to
+/// look or to add one: a change to the list itself takes [`super::sources::changing`]).
+static LONGSHOT_MODS_ENSURED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn longshot_mods_ensured() -> std::sync::MutexGuard<'static, Vec<(PathBuf, PathBuf)>> {
     LONGSHOT_MODS_ENSURED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
-
-/// Longshot Mods checked to be in the builder's list, per profile and builder, this run of the launcher. Held while
-/// it is checked, so two pages (a background Discover read, the repositories' sheet) never change the list at once.
-static LONGSHOT_MODS_ENSURED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> =
-    std::sync::Mutex::new(Vec::new());
 
 /// install's, add's, enable's or each import's `code`: the next start builds the mod's code into the game.
 fn changes_code(result: &Value) -> bool {
@@ -98,7 +96,12 @@ fn changes_code(result: &Value) -> bool {
     }
 }
 
-fn identity(root: &Path) -> Result<(PathBuf, PathBuf)> {
+/// What the page says when a link's mod has no release that fits.
+pub(super) fn no_release(id: &str) -> String {
+    format!("No compatible release of {id} was found on Longshot Mods.")
+}
+
+pub(super) fn identity(root: &Path) -> Result<(PathBuf, PathBuf)> {
     let profile = crate::modpacks::editing(root)?;
     let builder = game::mod_command(root)
         .ok()
@@ -311,8 +314,9 @@ impl Screen {
                 &crate::home::data_folder(root, &settings),
             )?;
         }
-        // (a change to the repositories waits for Longshot Mods' setup, which another page may be running)
-        let held = (action == Some("source")).then(sources_lock);
+        // (a change to the repositories waits for Longshot Mods' setup, which another page may be running, and for a
+        // repository being read again in the background)
+        let held = (action == Some("source")).then(super::sources::changing);
         if held.is_some() && command.get(1).and_then(|w| w.to_str()) == Some("order") {
             // (the order is built from the rows shown: refused, under the same lock, if the builder's list is no
             // longer those rows in that order; Longshot Mods' setup may have moved or removed one meanwhile)
@@ -1260,22 +1264,31 @@ impl Screen {
     /// Longshot's own repository put in the builder's list at its address now, once a run per profile and builder (a
     /// player who removed it with the builder's own commands gets it back: it is built in).
     pub(super) fn ensure_longshot_mods(&mut self, root: &Path) -> Result<()> {
-        let mut done = sources_lock();
         let who = identity(root).ok();
-        if who.as_ref().is_some_and(|w| done.contains(w)) {
+        if who
+            .as_ref()
+            .is_some_and(|w| longshot_mods_ensured().contains(w))
+        {
             return Ok(());
         }
-        let (sources, _) = self.run(root, &args(&["source", "list"]))?;
-        let sources = sources
-            .as_array()
-            .context("The builder returned an unreadable repository list.")?
-            .clone();
-        for command in longshot_mods_commands(&sources) {
-            self.run(root, &command)
-                .context("Longshot Mods could not be added to your repositories")?;
+        let missing = |screen: &Self| -> Result<Vec<Vec<OsString>>> {
+            let (sources, _) = screen.run(root, &args(&["source", "list"]))?;
+            let sources = sources
+                .as_array()
+                .context("The builder returned an unreadable repository list.")?;
+            Ok(longshot_mods_commands(sources))
+        };
+        // (a repository being read again in the background is waited for only when there is something to change, and
+        // the list is then read again: the page does not wait on the network to show what it has)
+        if !missing(self)?.is_empty() {
+            let _changing = super::sources::changing();
+            for command in missing(self)? {
+                self.run(root, &command)
+                    .context("Longshot Mods could not be added to your repositories")?;
+            }
         }
         if let Some(w) = who {
-            done.push(w);
+            longshot_mods_ensured().push(w);
         }
         Ok(())
     }
@@ -1648,10 +1661,10 @@ impl Screen {
                 self.rows.retain(|row| field(row, "id") == entry);
                 self.catalog = self.rows.clone();
                 self.total = self.rows.len();
+                self.linked = Some(entry.to_owned());
                 self.select(0);
                 if self.rows.is_empty() && self.message.is_empty() && !self.basic {
-                    self.message =
-                        format!("No compatible release of {entry} was found on Longshot Mods.");
+                    self.message = no_release(entry);
                 }
                 return Ok(());
             }

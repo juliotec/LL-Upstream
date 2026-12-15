@@ -12,6 +12,8 @@ pub(crate) use online::preview::decode as decode_picture;
 mod pick;
 mod reorder;
 mod settings;
+mod sources;
+pub(crate) use sources::changing as changing_sources;
 mod stable;
 pub(crate) mod trust;
 pub(crate) use old_format::upgrade_all as upgrade_old_mods;
@@ -140,8 +142,14 @@ struct Screen {
     /// Discover's pages read so far (`search --page`, from 0) and the builder's count of every match.
     page: usize,
     total: usize,
+    /// The mod a link opened: Discover shows it alone.
+    linked: Option<String>,
+    /// The repositories' lists Discover's results were read from ([`sources::revision`]).
+    revision: Vec<String>,
     /// The sources by URL, with their names (`source list`), for Discover's "From <name>".
     source_names: Vec<(String, String)>,
+    /// The repositories whose list was old when the page was read ([`sources::old`]), to read again.
+    old_sources: Vec<String>,
     /// A mod that changes the game's code was added, switched or moved: the next build puts it in.
     code_changed: bool,
     /// The command being run changes the game's code if it succeeds (set by the action, taken by `change`).
@@ -196,7 +204,10 @@ impl Default for Screen {
             showing_versions: false,
             page: 0,
             total: 0,
+            linked: None,
+            revision: Vec::new(),
             source_names: Vec::new(),
+            old_sources: Vec::new(),
             code_changed: false,
             changed_switch: Vec::new(),
             code_pending: false,
@@ -611,6 +622,14 @@ pub fn bind(ui: &MainWindow, root: &Path) {
             }
             return;
         }
+        // (not the player's: it waits for the page itself, and a page never opened reads the list when it is)
+        if action == "new-sources" {
+            if m.get_busy() || screen.guard().identity.is_some() {
+                NEW_SOURCES.set(true);
+                show_new_sources(&ui, &root, &screen);
+            }
+            return;
+        }
         if m.get_busy() && action == "discover" {
             *AFTER_JOB.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((action.to_string(), m.get_section().to_string()));
@@ -687,17 +706,18 @@ static AFTER_JOB: Mutex<Option<(String, String)>> = Mutex::new(None);
 /// Counts the jobs started, so that a background read overtaken by a later job is dropped.
 static JOBS: AtomicU64 = AtomicU64::new(0);
 
-/// Reads Installed (`installed`, or `disk-refresh` after a change on disk) or the catalog (`discover`) without holding
-/// the page: its buttons stay enabled, and whatever the player does meanwhile wins over this read. A change on disk
-/// leaves anything but the plain list alone.
+/// Reads Installed (`installed`, `disk-refresh` after a change on disk, or `new-sources` after its repositories were
+/// read again) or the catalog (`discover`) without holding the page: its buttons stay enabled, and whatever the player
+/// does meanwhile wins over this read. A change on disk or in the repositories leaves anything but the plain list alone.
 fn read_in_background(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>, action: &str) {
     let lang = ui.global::<Locale>().get_language().to_string();
     let profile = crate::modpacks::editing(root).ok();
     let discover = action == "discover";
+    let new_sources = action == "new-sources";
     let mut read = {
         let mut state = screen.guard();
         state.words = Words { lang };
-        if action == "disk-refresh" && !state.plain_installed() {
+        if (new_sources || action == "disk-refresh") && !state.plain_installed() {
             return;
         }
         if state
@@ -749,6 +769,11 @@ fn read_in_background(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>,
         });
         let _ = weak.upgrade_in_event_loop(move |ui| {
             if JOBS.load(Ordering::Acquire) != job {
+                if new_sources {
+                    // (the updates are shown after what the player started)
+                    NEW_SOURCES.set(true);
+                    show_new_sources(&ui, &root, &screen);
+                }
                 return;
             }
             ui.global::<Mods>().set_loading(false);
@@ -772,6 +797,7 @@ fn read_in_background(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>,
                 state.paint(&ui);
             }
             check_gamebanana(&ui, &root, &screen, false);
+            check_sources(&ui, &root, &screen);
         });
     });
 }
@@ -779,8 +805,7 @@ fn read_in_background(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>,
 /// What a read of more results asks for: the builder's next page of the catalog, or GameBanana's.
 enum More {
     Catalog {
-        command: Vec<OsString>,
-        page: usize,
+        request: view::MoreRequest,
         identity: Option<(PathBuf, PathBuf)>,
     },
     Online {
@@ -812,9 +837,8 @@ fn read_more(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>, online: 
                 identity: state.identity.clone(),
             })
         } else {
-            state.more_request().map(|(command, page)| More::Catalog {
-                command,
-                page,
+            state.more_request().map(|request| More::Catalog {
+                request,
                 identity: state.identity.clone(),
             })
         }
@@ -827,18 +851,17 @@ fn read_more(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>, online: 
     let screen = Arc::clone(screen);
     std::thread::spawn(move || {
         enum Read {
-            Catalog(usize, Result<Value>),
+            Catalog(Box<view::MoreRequest>, Result<view::MoreRead>),
             Online(online::Query, u32, Result<online::Listing>),
         }
         let read = match more {
-            More::Catalog {
-                command,
-                page,
-                identity,
-            } => {
+            More::Catalog { request, identity } => {
                 let deadline = std::time::Instant::now() + builder::ACTION_TIMEOUT;
-                let data = builder::run(&root, &command, identity.as_ref(), Some(deadline));
-                Read::Catalog(page, data.map(|(data, _)| data))
+                let read = request.read(|command| {
+                    builder::run(&root, command, identity.as_ref(), Some(deadline))
+                        .map(|(data, _)| data)
+                });
+                Read::Catalog(Box::new(request), read)
             }
             More::Online {
                 query,
@@ -866,7 +889,7 @@ fn read_more(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>, online: 
             }
             let mut state = screen.guard();
             let failed = match read {
-                Read::Catalog(page, data) => state.more_read(page, data),
+                Read::Catalog(request, read) => state.more_read(&request, read),
                 Read::Online(query, page, listing) => state.online_page_read(&query, page, listing),
             };
             m.set_more_failed(failed);
@@ -897,6 +920,117 @@ fn fetch_profile(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>, id: 
                 Err(error) => state.online_profile_failed(id, &error),
             }
             state.paint(&ui);
+        });
+    });
+}
+
+thread_local! {
+    /// The repositories have a newer list than the page shows.
+    static NEW_SOURCES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// [`show_new_sources`] waits for the page to be free, or reads the catalog: one at a time.
+    static SHOWING_SOURCES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The repositories whose list was old when the page was read, read again in the background; the page then shows what
+/// each has now, as it comes in.
+fn check_sources(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>) {
+    let (identity, old) = {
+        let mut state = screen.guard();
+        (
+            state.identity.clone(),
+            std::mem::take(&mut state.old_sources),
+        )
+    };
+    if old.is_empty() {
+        return;
+    }
+    let (screen, weak, root) = (Arc::clone(screen), ui.as_weak(), root.to_owned());
+    std::thread::spawn(move || {
+        sources::refresh(&root, identity.as_ref(), &old, || {
+            let (screen, root) = (Arc::clone(&screen), root.clone());
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                NEW_SOURCES.set(true);
+                show_new_sources(&ui, &root, &screen);
+            });
+        });
+    });
+}
+
+/// The repositories were read again elsewhere (Mod packs): the page, once opened, shows what they have now.
+pub(crate) fn sources_read(ui: &MainWindow) {
+    ui.global::<Mods>().invoke_action("new-sources".into());
+}
+
+/// Something is open over the list, or a read or a job holds it.
+fn list_held(ui: &MainWindow) -> bool {
+    let m = ui.global::<Mods>();
+    m.get_busy()
+        || m.get_loading()
+        || m.get_loading_more()
+        || m.get_review_open()
+        || m.get_sheet_open()
+        || m.get_showing_settings()
+        || m.get_showing_versions()
+        || crate::busy(ui)
+}
+
+/// The list on the page read again after its repositories were ([`NEW_SOURCES`]), once nothing holds it (asked twice a
+/// second until then). The player's place in it is kept, and what the player starts or opens meanwhile wins: the list
+/// is then read again after it.
+fn show_new_sources(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>) {
+    if SHOWING_SOURCES.get() || !NEW_SOURCES.get() {
+        return;
+    }
+    if list_held(ui) {
+        SHOWING_SOURCES.set(true);
+        let (screen, weak, root) = (Arc::clone(screen), ui.as_weak(), root.to_owned());
+        slint::Timer::single_shot(std::time::Duration::from_millis(500), move || {
+            SHOWING_SOURCES.set(false);
+            if let Some(ui) = weak.upgrade() {
+                show_new_sources(&ui, &root, &screen);
+            }
+        });
+        return;
+    }
+    NEW_SOURCES.set(false);
+    let (request, icons, identity) = {
+        let state = screen.guard();
+        (
+            state.catalog_request(),
+            state.icons_shown(),
+            state.identity.clone(),
+        )
+    };
+    let Some(request) = request else {
+        // (Installed: its mods' updates; any other page is left alone)
+        return read_in_background(ui, root, screen, "new-sources");
+    };
+    SHOWING_SOURCES.set(true);
+    let job = JOBS.load(Ordering::Acquire);
+    let (screen, weak, root) = (Arc::clone(screen), ui.as_weak(), root.to_owned());
+    std::thread::spawn(move || {
+        let read = request.read(&icons, |command| {
+            builder::run(&root, command, identity.as_ref(), None).map(|(data, _)| data)
+        });
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            SHOWING_SOURCES.set(false);
+            match read {
+                Err(error) => {
+                    eprintln!("could not read the mods of the repositories again: {error:#}");
+                }
+                Ok(_) if JOBS.load(Ordering::Acquire) != job || list_held(&ui) => {
+                    NEW_SOURCES.set(true);
+                }
+                Ok(read) => {
+                    let mut state = screen.guard();
+                    match state.catalog_read(&request, read) {
+                        Some(true) => state.paint(&ui),
+                        Some(false) => (),
+                        None => NEW_SOURCES.set(true),
+                    }
+                }
+            }
+            show_new_sources(&ui, &root, &screen);
         });
     });
 }

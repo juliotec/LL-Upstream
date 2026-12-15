@@ -516,6 +516,12 @@ case "$1" in
          echo '{"ok":true,"result":[{"url":"https://example.test/repo","name":"Example repo"},{"url":"https://example.test/b","name":"B repo"}]}'
        else echo '{"ok":true,"result":[{"url":"https://example.test/repo","name":"Example repo"}]}'; fi ;;
      order) printf '%s\n' "$@" > "$profile/order"; echo '{"ok":true,"result":[]}' ;;
+     refresh) printf '%s\n' "$3" >> "$profile/refreshed"
+       case "$3" in
+         *down*) printf '{"ok":true,"result":[{"url":"%s","error":"network: no answer"}]}\n' "$3" ;;
+         *gone*) echo '{"ok":false,"error":{"code":"refused","text":"not a configured source"}}'; exit 1 ;;
+         *) printf '{"ok":true,"result":[{"url":"%s","fetched":"2026-12-15T10:00:00Z","error":null}]}\n' "$3" ;;
+       esac ;;
      add) echo '{"ok":true,"result":{"name":"New repo","key":"KEY123","mods":["a/one"]}}' ;;
      *) exit 2 ;;
    esac ;;
@@ -2326,4 +2332,297 @@ fn a_failure_that_races_a_cancel_is_kept() {
             "{stopped:#}"
         );
     }
+}
+
+#[test]
+fn a_repository_read_ten_minutes_ago_is_old() {
+    let now = "2026-12-15T12:00:00Z".parse().unwrap();
+    let list = json!([
+        {"url": "fresh", "fetched": "2026-12-15T11:50:01Z"},
+        {"url": "failed", "fetched": "2026-12-14T12:00:00Z", "error": "network: no answer"},
+        {"url": "old", "fetched": "2026-12-15T11:50:00Z"},
+        {"url": "never", "fetched": null},
+        {"url": "ahead", "fetched": "2026-12-15T12:05:00Z"},
+        {"fetched": null},
+    ]);
+    // (the one that could not be read comes last: it may hang again)
+    assert_eq!(
+        super::sources::old(&list, now),
+        ["old", "never", "ahead", "failed"]
+    );
+    assert!(super::sources::old(&json!(null), now).is_empty());
+}
+
+#[test]
+fn an_old_repository_is_asked_for_once_per_profile() {
+    let claim = |profile: &str| {
+        let who = (profile.into(), "claim-test".into());
+        super::sources::claim(Some(&who), "https://example.test/claim")
+    };
+    assert!(claim("one"));
+    // (it could not be reached: not asked for again at every visit)
+    assert!(!claim("one"));
+    assert!(claim("two"));
+}
+
+#[cfg(unix)]
+#[test]
+fn old_repositories_are_found_with_the_list_and_read_again_one_by_one() {
+    let tmp = fixture();
+    let home = tmp.path();
+    let asked = home.join("profiles/default/refreshed");
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None).unwrap();
+    assert_eq!(screen.old_sources, ["https://example.test/repo"]);
+    let urls = ["https://up", "https://down", "https://gone", "https://up2"]
+        .map(std::borrow::ToOwned::to_owned);
+    // (another profile is chosen meanwhile: nothing is asked for, nor counted as asked for)
+    let (_, builder) = screen.identity.clone().unwrap();
+    let other = (home.join("profiles/p-aabbccdd"), builder);
+    super::sources::refresh(home, Some(&other), &urls, || panic!("another profile's"));
+    assert!(!asked.exists());
+    assert!(super::sources::claim(Some(&other), &urls[0]));
+    // (what each has is told as it comes in; one that is down or no longer in the list does not stop the others)
+    let mut told = Vec::new();
+    super::sources::refresh(home, screen.identity.as_ref(), &urls, || {
+        told.push(fs::read_to_string(&asked).unwrap().lines().count());
+        // (a change to the repositories need not wait for the page)
+        drop(super::sources::changing());
+    });
+    assert_eq!(told, [1, 4]);
+    assert_eq!(
+        fs::read_to_string(&asked).unwrap(),
+        "https://up\nhttps://down\nhttps://gone\nhttps://up2\n"
+    );
+}
+
+/// Discover's results read again, the builder answering each page and `tags` from `pages` and `tags`.
+fn read_again(
+    screen: &Screen,
+    pages: &[serde_json::Value],
+    tags: &[&str],
+) -> super::view::CatalogRead {
+    let request = screen.catalog_request().unwrap();
+    request
+        .read(&screen.icons_shown(), |command| {
+            if command[0] == "source" {
+                return Ok(json!([]));
+            }
+            if command[0] == "tags" {
+                let tags: Vec<_> = tags.iter().map(|t| json!({"name": t})).collect();
+                return Ok(json!({"categories": tags, "tags": []}));
+            }
+            let at = command.iter().position(|w| w == "--page").unwrap();
+            let page: usize = command[at + 1].to_str().unwrap().parse()?;
+            Ok(pages[page].clone())
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_catalog_read_again_keeps_the_players_place() {
+    let row = |id: &str, version: &str| json!({"id": id, "path": null, "categories": ["Tools"], "latest": {"version": version}});
+    let mut screen = Screen {
+        section: Section::Discover,
+        catalog: vec![row("a/one", "1.0"), row("a/two", "1.0")],
+        categories: vec!["All categories".into(), "Tools".into()],
+        total: 2,
+        ..Default::default()
+    };
+    screen.category(1);
+    screen.select(1);
+    let request = screen.catalog_request().unwrap();
+    let pages = [
+        json!({"total": 3, "mods": [row("a/new", "0.1"), row("a/one", "1.0"), row("a/two", "1.1")]}),
+    ];
+    let tags = ["Audio", "Tools"];
+    let read = read_again(&screen, &pages, &tags);
+    assert_eq!(screen.catalog_read(&request, read), Some(true));
+    assert_eq!((screen.rows.len(), screen.total), (3, 3));
+    // (the category is the same one, at its new place)
+    assert_eq!(screen.categories[screen.category], "Tools");
+    assert_eq!(screen.category, 2);
+    assert_eq!(screen.selected()["id"], "a/two");
+    assert_eq!(screen.selected()["latest"]["version"], "1.1");
+    let read = read_again(&screen, &pages, &tags);
+    assert_eq!(screen.catalog_read(&request, read), Some(false));
+    // (the same first page, with more after it now)
+    let mut longer = pages.clone();
+    longer[0]["total"] = json!(4);
+    let read = read_again(&screen, &longer, &tags);
+    assert_eq!(screen.catalog_read(&request, read), Some(true));
+    assert_eq!(screen.more_request().unwrap().page, 1);
+    // (its category is gone: all of them)
+    let read = read_again(&screen, &longer, &["Audio"]);
+    assert_eq!(screen.catalog_read(&request, read), Some(true));
+    assert_eq!((screen.category, screen.categories.len()), (0, 2));
+    // (another search meanwhile: left alone)
+    let read = read_again(&screen, &pages, &tags);
+    screen.query = "other".into();
+    assert_eq!(screen.catalog_read(&request, read), None);
+}
+
+#[test]
+fn every_page_shown_is_read_again_together() {
+    let row = |id: &str| json!({"id": id, "path": null});
+    let ids = |screen: &Screen| -> Vec<String> {
+        let id = |r: &serde_json::Value| r["id"].as_str().unwrap().to_owned();
+        screen.rows.iter().map(id).collect()
+    };
+    // (a mod came out between the two pages: "a/two" is at the end of one and the start of the other)
+    let mut screen = Screen {
+        section: Section::Discover,
+        catalog: ["a/one", "a/two", "a/two", "a/three"].map(row).to_vec(),
+        categories: vec!["All categories".into()],
+        page: 1,
+        total: 5,
+        ..Default::default()
+    };
+    screen.category(0);
+    screen.select(3);
+    let request = screen.catalog_request().unwrap();
+    let pages = [
+        json!({"total": 5, "mods": [row("a/new"), row("a/one")]}),
+        json!({"total": 5, "mods": [row("a/two"), row("a/three")]}),
+    ];
+    let read = read_again(&screen, &pages, &[]);
+    assert_eq!(screen.catalog_read(&request, read), Some(true));
+    assert_eq!(ids(&screen), ["a/new", "a/one", "a/two", "a/three"]);
+    assert_eq!(screen.selected()["id"], "a/three");
+    assert_eq!(screen.more_request().unwrap().page, 2);
+    // (fewer mods than before: one page holds them)
+    let request = screen.catalog_request().unwrap();
+    let read = read_again(&screen, &[json!({"total": 1, "mods": [row("a/one")]})], &[]);
+    assert_eq!(screen.catalog_read(&request, read), Some(true));
+    assert_eq!((ids(&screen).len(), screen.page), (1, 0));
+    assert!(screen.more_request().is_none());
+}
+
+#[test]
+fn pages_of_two_repository_lists_are_never_shown_together() {
+    // (a repository of four mods, two a page; the new list has "a/new" first)
+    let lists = [
+        ["a/one", "a/two", "a/three", "a/four"],
+        ["a/new", "a/one", "a/two", "a/three"],
+    ];
+    let now = std::cell::Cell::new(0);
+    let searches = std::cell::Cell::new(0);
+    // (the list changes just before the search numbered `at`)
+    let builder = |at: usize| {
+        let (now, searches) = (&now, &searches);
+        searches.set(0);
+        move |command: &[std::ffi::OsString]| {
+            if command[0] == "source" {
+                let fetched = ["2026-12-15T10:00:00Z", "2026-12-15T10:10:00Z"][now.get()];
+                return Ok(json!([{"url": "r", "fetched": fetched, "mods": 4}]));
+            }
+            if command[0] == "tags" {
+                return Ok(json!({"categories": [], "tags": []}));
+            }
+            searches.set(searches.get() + 1);
+            if searches.get() == at {
+                now.set(1);
+            }
+            let flag = command.iter().position(|w| w == "--page").unwrap();
+            let page: usize = command[flag + 1].to_str().unwrap().parse()?;
+            let mods: Vec<_> = lists[now.get()][page * 2..][..2]
+                .iter()
+                .map(|id| json!({"id": id, "path": null}))
+                .collect();
+            Ok(json!({"total": 4, "mods": mods}))
+        }
+    };
+    let ids = |screen: &Screen| -> Vec<String> {
+        let id = |r: &serde_json::Value| r["id"].as_str().unwrap().to_owned();
+        screen.rows.iter().map(id).collect()
+    };
+    let first_page = || {
+        now.set(0);
+        let mut screen = Screen {
+            section: Section::Discover,
+            ..Default::default()
+        };
+        let request = screen.catalog_request().unwrap();
+        let read = request.read(&screen.icons_shown(), builder(0)).unwrap();
+        assert_eq!(screen.catalog_read(&request, read), Some(true));
+        assert_eq!(ids(&screen), ["a/one", "a/two"]);
+        screen
+    };
+    // (nothing changed: the next page alone; changed before it or as it is read: both pages again)
+    for (change, asked) in [(0, 1), (1, 3)] {
+        let mut screen = first_page();
+        let request = screen.more_request().unwrap();
+        let read = request.read(builder(change));
+        assert_eq!(searches.get(), asked);
+        assert!(!screen.more_read(&request, read));
+        assert_eq!(ids(&screen), lists[now.get()]);
+        assert_eq!(screen.page, 1);
+        assert!(screen.more_request().is_none());
+    }
+    let mut screen = first_page();
+    now.set(1);
+    let request = screen.more_request().unwrap();
+    let read = request.read(builder(0));
+    assert_eq!(searches.get(), 2);
+    assert!(!screen.more_read(&request, read));
+    assert_eq!(ids(&screen), lists[1]);
+    // (another repository comes in between the two pages of a reread: both are read again)
+    now.set(0);
+    let request = screen.catalog_request().unwrap();
+    let read = request.read(&screen.icons_shown(), builder(2)).unwrap();
+    assert_eq!(searches.get(), 4);
+    assert!(screen.catalog_read(&request, read).is_some());
+    assert_eq!(ids(&screen), lists[1]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_links_page_read_again_still_shows_only_its_mod() {
+    let tmp = fixture();
+    let mut screen = Screen::default();
+    screen
+        .act(tmp.path(), "open-mod", "a/absent", None)
+        .unwrap();
+    assert!(screen.message.contains("a/absent"));
+    let request = screen.catalog_request().unwrap();
+    let like = json!({"id": "a/like", "path": null, "description": "Like a/absent"});
+    let only_like = [json!({"total": 1, "mods": [like]})];
+    let read = read_again(&screen, &only_like, &[]);
+    assert!(screen.catalog_read(&request, read).is_some());
+    assert!(screen.rows.is_empty() && screen.message.contains("a/absent"));
+    // (it came out meanwhile)
+    let both = [json!({"total": 2, "mods": [like, {"id": "a/absent", "path": null}]})];
+    let read = read_again(&screen, &both, &[]);
+    assert_eq!(screen.catalog_read(&request, read), Some(true));
+    assert_eq!(screen.rows.len(), 1);
+    assert_eq!(screen.selected()["id"], "a/absent");
+    assert!(screen.message.is_empty() && screen.more_request().is_none());
+    // (a search of the player's own lists them all)
+    screen.act(tmp.path(), "search", "a", None).unwrap();
+    assert!(screen.linked.is_none() && screen.rows.len() == 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn discover_does_not_wait_for_a_repository_being_read_again() {
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    fs::write(
+        profile.join("sources"),
+        format!("{}\n", super::LONGSHOT_MODS),
+    )
+    .unwrap();
+    let reading = super::sources::changing();
+    let (done, shown) = std::sync::mpsc::channel();
+    let root = home.to_owned();
+    let page = std::thread::spawn(move || {
+        let mut screen = Screen::default();
+        let read = screen.act(&root, "discover", "", None).is_ok();
+        let _ = done.send((read, screen.rows.len()));
+    });
+    let got = shown.recv_timeout(std::time::Duration::from_secs(20));
+    drop(reading);
+    page.join().unwrap();
+    assert_eq!(got, Ok((true, 2)));
 }

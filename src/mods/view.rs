@@ -773,30 +773,45 @@ impl Screen {
         cmd
     }
 
-    /// What the next page of Discover's results asks the builder, and its page, when there are more.
-    pub(super) fn more_request(&self) -> Option<(Vec<OsString>, usize)> {
-        let next = self.page + 1;
-        (self.section == Section::Discover && self.catalog.len() < self.total)
-            .then(|| (self.search_command(next), next))
+    /// What reads the next page of Discover's results, when there are more.
+    pub(super) fn more_request(&self) -> Option<MoreRequest> {
+        let page = self.page + 1;
+        if self.section != Section::Discover || self.catalog.len() >= self.total {
+            return None;
+        }
+        Some(MoreRequest {
+            page,
+            all: self.catalog_pages(page),
+            revision: self.revision.clone(),
+            shown: self.icons_shown(),
+        })
     }
 
     /// The next page of Discover's results, read here (the page waits for it).
     #[cfg(test)]
     pub(super) fn load_more(&mut self, root: &Path) -> Result<()> {
-        let (command, next) = self
+        let request = self
             .more_request()
             .context("There are no more mods to show.")?;
-        let (data, _) = self.run(root, &command)?;
-        self.take_more(next, &data)
+        let read = request.read(|command| self.run(root, command).map(|(data, _)| data));
+        anyhow::ensure!(!self.more_read(&request, read), "{}", self.message);
+        Ok(())
     }
 
     /// A next page read in the background ([`Screen::more_request`]): added, or its failure said. Whether it failed.
-    pub(super) fn more_read(&mut self, page: usize, data: Result<Value>) -> bool {
+    pub(super) fn more_read(&mut self, request: &MoreRequest, read: Result<MoreRead>) -> bool {
         // (the catalog was read again meanwhile)
-        if self.section != Section::Discover || self.page + 1 != page {
+        if self.section != Section::Discover || self.page + 1 != request.page {
             return false;
         }
-        match data.and_then(|data| self.take_more(page, &data)) {
+        let taken = read.and_then(|read| match read {
+            MoreRead::Next(data) => self.take_more(request.page, &data),
+            MoreRead::All(read) => {
+                self.catalog_read(&request.all, read);
+                Ok(())
+            }
+        });
+        match taken {
             Ok(()) => false,
             Err(error) => {
                 self.message = self.say(&error);
@@ -824,6 +839,98 @@ impl Screen {
         self.category(category);
         self.select(selection.min(self.rows.len().saturating_sub(1)));
         Ok(())
+    }
+
+    /// What reads Discover's results again once the repositories were: every page it shows, so that none is left from
+    /// the list before. None on another page.
+    pub(super) fn catalog_request(&self) -> Option<CatalogRequest> {
+        (self.section == Section::Discover
+            && self.catalog_source != CatalogSource::GameBanana
+            && !self.basic)
+            .then(|| self.catalog_pages(self.page))
+    }
+
+    /// What reads Discover's results up to `last`.
+    fn catalog_pages(&self, last: usize) -> CatalogRequest {
+        CatalogRequest {
+            pages: (0..=last).map(|p| self.search_command(p)).collect(),
+            tags: self.tags_command(),
+            linked: self.linked.clone(),
+        }
+    }
+
+    /// The icons [`CatalogRequest::read`] need not read again.
+    pub(super) fn icons_shown(&self) -> std::collections::HashSet<String> {
+        self.catalog_icons.keys().cloned().collect()
+    }
+
+    /// Discover's results read again by `request`: shown in place of those before, the category and the selected mod
+    /// kept. Whether anything changed; none when the page shows something else since `request`.
+    pub(super) fn catalog_read(
+        &mut self,
+        request: &CatalogRequest,
+        read: CatalogRead,
+    ) -> Option<bool> {
+        // (`request` may ask for a page more than is shown)
+        if !self
+            .catalog_request()
+            .is_some_and(|shown| request.extends(&shown))
+        {
+            return None;
+        }
+        self.revision = read.revision;
+        let categories = read
+            .tags
+            .map_or_else(|| self.categories.clone(), |tags| self.categories_of(&tags));
+        if read.rows == self.catalog && read.total == self.total && categories == self.categories {
+            return Some(false);
+        }
+        let selected = self.selected_key();
+        let category = match self.category {
+            0 => 0,
+            i => categories
+                .iter()
+                .skip(1)
+                .position(|c| Some(c) == self.categories.get(i))
+                .map_or(0, |at| at + 1),
+        };
+        // (the link's mod came out meanwhile)
+        if let Some(id) = &self.linked
+            && !read.rows.is_empty()
+            && self.message == super::actions::no_release(id)
+        {
+            self.message.clear();
+        }
+        self.page = read.page;
+        self.total = read.total;
+        self.catalog = read.rows;
+        self.catalog_icons.extend(read.icons);
+        self.categories = categories;
+        self.category(category);
+        self.reselect(selected);
+        Some(true)
+    }
+
+    /// The builder's `tags` of the source Discover shows.
+    fn tags_command(&self) -> Vec<OsString> {
+        let mut command = args(&["tags"]);
+        if let CatalogSource::Repository(url) = &self.catalog_source {
+            command.extend(args(&["--source", url]));
+        }
+        command
+    }
+
+    /// Discover's categories, from the builder's `tags`.
+    fn categories_of(&self, tags: &Value) -> Vec<String> {
+        let available: std::collections::BTreeSet<&str> = ["categories", "tags"]
+            .into_iter()
+            .flat_map(|key| tags[key].as_array().into_iter().flatten())
+            .map(|t| field(t, "name"))
+            .filter(|name| !name.is_empty())
+            .collect();
+        std::iter::once(self.words.t("All categories"))
+            .chain(available.into_iter().map(str::to_owned))
+            .collect()
     }
 
     pub(super) fn load(&mut self, root: &Path, section: Section) -> Result<()> {
@@ -861,6 +968,8 @@ impl Screen {
         self.select(0);
         self.page = 0;
         self.total = 0;
+        self.linked = None;
+        self.revision.clear();
         if self.permissions.is_empty()
             && let Ok((table, _)) = self.run(root, &args(&["permissions"]))
         {
@@ -908,6 +1017,8 @@ impl Screen {
         if matches!(section, Section::Installed | Section::Discover)
             && let Ok((list, _)) = self.run(root, &args(&["source", "list"]))
         {
+            self.old_sources = super::sources::old(&list, chrono::Utc::now());
+            self.revision = super::sources::revision(&list);
             self.source_names = list
                 .as_array()
                 .into_iter()
@@ -950,27 +1061,21 @@ impl Screen {
                 }
                 self.catalog = self.rows.clone();
                 self.load_catalog_icons();
-                self.categories.push(self.words.t("All categories"));
-                let mut available = std::collections::BTreeSet::new();
-                let mut tags_command = args(&["tags"]);
-                if let CatalogSource::Repository(url) = &self.catalog_source {
-                    tags_command.extend(args(&["--source", url]));
-                }
-                if self.catalog_source != CatalogSource::GameBanana
-                    && let Ok((tags, _)) = self.run(root, &tags_command)
+                self.categories = if self.catalog_source != CatalogSource::GameBanana
+                    && let Ok((tags, _)) = self.run(root, &self.tags_command())
                 {
-                    for key in ["categories", "tags"] {
-                        for t in tags[key].as_array().into_iter().flatten() {
-                            available.insert(field(t, "name").to_owned());
-                        }
-                    }
+                    self.categories_of(&tags)
                 } else {
-                    for r in &self.rows {
-                        available.extend(names(&r["categories"]).into_iter().map(str::to_owned));
-                    }
-                }
-                available.remove("");
-                self.categories.extend(available);
+                    let listed: std::collections::BTreeSet<&str> = self
+                        .rows
+                        .iter()
+                        .flat_map(|r| names(&r["categories"]))
+                        .filter(|name| !name.is_empty())
+                        .collect();
+                    std::iter::once(self.words.t("All categories"))
+                        .chain(listed.into_iter().map(str::to_owned))
+                        .collect()
+                };
             }
             Section::Sources => {
                 let bad: Vec<String> = self
@@ -1654,6 +1759,152 @@ impl Screen {
                 self.catalog_icons.insert(path.to_owned(), pixels);
             }
         }
+    }
+}
+
+/// What reads Discover's results again ([`Screen::catalog_request`]).
+#[derive(Clone, PartialEq)]
+pub(super) struct CatalogRequest {
+    pages: Vec<Vec<OsString>>,
+    tags: Vec<OsString>,
+    /// Only the mod of this id: the page shows a link's.
+    linked: Option<String>,
+}
+
+/// Discover's results read again.
+pub(super) struct CatalogRead {
+    rows: Vec<Value>,
+    page: usize,
+    total: usize,
+    /// None when the builder did not say: the categories before it stay.
+    tags: Option<Value>,
+    /// The repositories' lists it was read from.
+    revision: Vec<String>,
+    icons: Vec<(String, slint::SharedPixelBuffer<slint::Rgba8Pixel>)>,
+}
+
+/// What reads Discover's next page ([`Screen::more_request`]).
+pub(super) struct MoreRequest {
+    pub(super) page: usize,
+    /// Every page up to it, for when the repositories have changed since those shown were read.
+    all: CatalogRequest,
+    revision: Vec<String>,
+    shown: std::collections::HashSet<String>,
+}
+
+pub(super) enum MoreRead {
+    Next(Value),
+    All(CatalogRead),
+}
+
+/// The repositories' lists as they are now ([`super::sources::revision`]).
+fn revision(run: &impl Fn(&[OsString]) -> Result<Value>) -> Result<Vec<String>> {
+    run(&args(&["source", "list"])).map(|list| super::sources::revision(&list))
+}
+
+impl MoreRequest {
+    /// The next page alone while the repositories are as they were for the pages shown, else every page again: one from
+    /// another list would repeat a mod or leave one out.
+    pub(super) fn read(&self, run: impl Fn(&[OsString]) -> Result<Value>) -> Result<MoreRead> {
+        if revision(&run)? == self.revision
+            && let Some(next) = self.all.pages.last()
+        {
+            let data = run(next)?;
+            if revision(&run)? == self.revision {
+                return Ok(MoreRead::Next(data));
+            }
+        }
+        self.all.read(&self.shown, run).map(MoreRead::All)
+    }
+}
+
+impl CatalogRequest {
+    /// Whether it asks for what `shown` does, its pages and maybe more.
+    fn extends(&self, shown: &Self) -> bool {
+        self.pages.starts_with(&shown.pages)
+            && self.tags == shown.tags
+            && self.linked == shown.linked
+    }
+
+    /// Asks the builder, and reads the icons that are not among `shown`: off the window's thread. Every page is from the
+    /// same repositories' lists: read again when one changed meanwhile.
+    pub(super) fn read(
+        &self,
+        shown: &std::collections::HashSet<String>,
+        run: impl Fn(&[OsString]) -> Result<Value>,
+    ) -> Result<CatalogRead> {
+        let mut before = revision(&run)?;
+        for _ in 0..3 {
+            let mut read = self.read_pages(&run)?;
+            let after = revision(&run)?;
+            if before == after {
+                read.revision = after;
+                read.icons = read.icons_but(shown);
+                return Ok(read);
+            }
+            before = after;
+        }
+        anyhow::bail!("The repositories kept changing while their mods were read. Try again.")
+    }
+
+    fn read_pages(&self, run: &impl Fn(&[OsString]) -> Result<Value>) -> Result<CatalogRead> {
+        let mut read = CatalogRead {
+            rows: Vec::new(),
+            page: 0,
+            total: 0,
+            tags: None,
+            revision: Vec::new(),
+            icons: Vec::new(),
+        };
+        for (page, command) in self.pages.iter().enumerate() {
+            let data = run(command)?;
+            let rows = data["mods"]
+                .as_array()
+                .context("The builder returned an unreadable mod list.")?;
+            if page > 0 && rows.is_empty() {
+                // (fewer than before)
+                read.total = read.rows.len();
+                break;
+            }
+            read.page = page;
+            read.rows.extend(rows.iter().cloned());
+            read.total = data["total"]
+                .as_u64()
+                .map_or(read.rows.len(), |t| t as usize);
+            if read.rows.len() >= read.total {
+                break;
+            }
+        }
+        if let Some(id) = &self.linked {
+            read.rows.retain(|row| field(row, "id") == id);
+            read.total = read.rows.len();
+        }
+        read.tags = run(&self.tags).ok();
+        Ok(read)
+    }
+}
+
+impl CatalogRead {
+    /// Its mods' icons that are not among `shown`.
+    fn icons_but(
+        &self,
+        shown: &std::collections::HashSet<String>,
+    ) -> Vec<(String, slint::SharedPixelBuffer<slint::Rgba8Pixel>)> {
+        let icons: std::collections::BTreeSet<&str> = self
+            .rows
+            .iter()
+            .filter_map(|row| row["icon"].as_str())
+            .filter(|path| !shown.contains(*path))
+            .collect();
+        icons
+            .into_iter()
+            .filter_map(|path| {
+                Some((
+                    path.to_owned(),
+                    super::online::cached_icon(Path::new(path))?,
+                ))
+            })
+            .collect()
     }
 }
 

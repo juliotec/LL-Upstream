@@ -221,6 +221,10 @@ fn load(ui: &MainWindow, root: &Path, online: bool, refresh: bool) -> Result<()>
         let result = game::packs::command(&root, &profile, &args)
             .and_then(|doc| view::listings(&root, &doc, online));
         let _ = weak.upgrade_in_event_loop(move |ui| {
+            if online && refresh {
+                // (the search read the mods' repositories again too)
+                mods::sources_read(&ui);
+            }
             let p = ui.global::<Packs>();
             if request != p.get_request() {
                 return;
