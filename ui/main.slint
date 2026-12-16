@@ -131,11 +131,12 @@ component Tab inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> danger;
     callback clicked;
-    min-width: caption.preferred-width + (root.ultra-compact ? 8px : root.compact ? 16px : 28px);
+    in property <float> sizing;
+    out property <bool> focused: key.has-focus;
+    min-width: caption.preferred-width + 8px;
+    preferred-width: self.min-width + 20px * root.sizing;
     height: 42px;
     border-radius: 8px;
-    in property <bool> compact;
-    in property <bool> ultra-compact;
     border-color: (Ink.focus-visible && key.has-focus) ? Ink.mustard : transparent;
     border-width: (Ink.focus-visible && key.has-focus) ? 3px : 1px;
     background: root.selected ? Ink.page : root.enabled && key.hovered ? (root.danger ? #8f2424 : Ink.well) : transparent;
@@ -152,15 +153,15 @@ component Tab inherits Rectangle {
         color: root.selected || (root.danger && root.enabled && key.hovered) ? Ink.text : Ink.sand;
         horizontal-alignment: center;
         vertical-alignment: center;
-        font-size: root.ultra-compact ? 12px : 15px;
+        font-size: round(12 + 3 * root.sizing) * 1px;
         font-weight: 550;
     }
 
     if root.icon.width > 0: Image {
         source: root.icon;
         colorize: caption.color;
-        width: root.ultra-compact ? 18px : 24px;
-        height: root.ultra-compact ? 18px : 24px;
+        width: 18px + 6px * root.sizing;
+        height: self.width;
     }
 
     if root.selected: Rectangle {
@@ -177,6 +178,89 @@ component Tab inherits Rectangle {
         cursor: root.enabled ? pointer : default;
         activate => { root.clicked(); }
     }
+}
+
+// Only the tabs scroll. Leave spare space on the left available for dragging the window.
+component TabStrip inherits Rectangle {
+    in property <length> spacing;
+    in property <bool> enabled;
+    // Let padding give way before scrolling, without shortening translated labels.
+    private property <length> arrow-width: row.min-width > root.width ? 24px : 0px;
+    private property <length> fade-width: 22px;
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    height: 42px;
+
+    public function reveal(start: length, size: length) {
+        // Keep the focused tab clear of the fades. At either end scroll-to clamps to the content.
+        let inset = clamp((view.width - size) / 2, 0px, root.fade-width);
+        let offset = clamp(-view.content-x, start + min(size, view.width) - view.width + inset, start - inset);
+        view.scroll-to({ x: offset, y: 0px }, ScrollBehavior.instant);
+    }
+
+    view := Flickable {
+        x: root.width - self.width - root.arrow-width;
+        width: min(row.preferred-width, max(0px, root.width - 2 * root.arrow-width));
+        height: root.height;
+        content-width: max(self.width, row.min-width);
+        content-height: self.height;
+        interactive: root.enabled && root.arrow-width > 0px;
+
+        TouchArea {
+            width: view.content-width;
+            height: view.height;
+            scroll-event(event) => {
+                if !view.interactive || event.delta-x != 0px { return reject; }
+                view.scroll-to({ x: -view.content-x - event.delta-y, y: 0px }, ScrollBehavior.instant);
+                accept
+            }
+            row := HorizontalLayout {
+                spacing: root.spacing;
+                @children
+            }
+        }
+    }
+
+    for direction in [-1, 1]: edge := Rectangle {
+        private property <bool> has-more: direction < 0 ? view.content-x < 0px
+            : view.content-width + view.content-x > view.width;
+        visible: root.arrow-width > 0px;
+        x: direction < 0 ? 0px : root.width - self.width;
+        width: root.arrow-width;
+        height: root.height;
+        border-radius: 6px;
+        background: arrow.enabled && arrow.hovered ? Ink.well : transparent;
+        border-width: Ink.focus-visible && arrow.has-focus ? 2px : 0px;
+        border-color: Ink.mustard;
+        accessible-role: button;
+        accessible-label: direction < 0 ? Locale.t("Scroll tabs left") : Locale.t("Scroll tabs right");
+        accessible-enabled: arrow.enabled;
+        accessible-action-default => { if arrow.enabled { arrow.activate(); } }
+        if edge.has-more: Rectangle {
+            x: direction < 0 ? edge.width : -self.width;
+            width: min(root.fade-width, view.width / 2);
+            height: view.height;
+            background: @linear-gradient(-90deg * direction, Ink.black 0%, Ink.black.with-alpha(0) 100%);
+        }
+        Image {
+            source: direction < 0 ? @image-url("icons/back.svg") : @image-url("icons/chevron-right.svg");
+            colorize: arrow.enabled ? Ink.sand : Ink.line;
+            width: direction < 0 ? 14px : 22px;
+            height: self.width;
+        }
+        arrow := Pressable {
+            enabled: view.interactive && edge.has-more;
+            mouse-focus: false;
+            activate => {
+                view.scroll-to({ x: -view.content-x + direction * view.width * 0.75, y: 0px }, ScrollBehavior.smooth);
+            }
+        }
+    }
+}
+
+component WindowButton inherits Tab {
+    width: 30px + 14px * root.sizing;
 }
 
 component HintKey inherits HorizontalLayout {
@@ -332,6 +416,9 @@ export component MainWindow inherits Window {
             ColourStripe { height: 6px; }
 
             header-bar := Rectangle {
+                // Compact the brand, profile and tabs first. The window buttons shrink last.
+                private property <float> sizing: clamp((root.width - 640px) / 540px, 0, 1);
+                private property <float> button-sizing: clamp((root.width - 440px) / 100px, 0, 1);
                 height: 70px;
                 min-width: 0px;
                 clip: true;
@@ -339,11 +426,11 @@ export component MainWindow inherits Window {
 
                 WindowMoveArea { }
 
-                HorizontalLayout {
+                header-content := HorizontalLayout {
                     min-width: 0px;
-                    padding-left: root.ultra-compact ? 8px : root.narrow ? 12px : 24px;
+                    padding-left: 8px + 16px * header-bar.sizing;
                     padding-right: root.ultra-compact ? 6px : 12px;
-                    spacing: root.ultra-compact ? 2px : 4px;
+                    spacing: 2px + 2px * header-bar.sizing;
                     cross-axis-alignment: center;
 
                     brand := Rectangle {
@@ -360,20 +447,30 @@ export component MainWindow inherits Window {
 
                         brand-content := HorizontalLayout {
                             spacing: root.narrow ? 0px : 8px;
-                            padding-right: root.ultra-compact ? 4px : root.narrow ? 8px : root.width < 1100px ? 20px : 32px;
+                            padding-right: root.narrow ? 4px : 32px * header-bar.sizing;
                             cross-axis-alignment: center;
                             Image {
-                                width: root.ultra-compact ? 30px : 44px;
-                                height: root.ultra-compact ? 30px : 44px;
+                                width: 30px + 14px * header-bar.sizing;
+                                height: self.width;
                                 source: @image-url("../assets/longshot-standalone.svg");
                             }
-                            if !root.narrow: Text {
-                                text: "Longshot Launcher";
-                                color: Ink.text;
-                                font-family: Typography.brand-family;
-                                font-size: root.width < 1000px ? 20px : 23px;
-                                font-weight: Typography.display-weight;
-                                letter-spacing: Typography.display-tracking * self.font-size;
+                            if !root.narrow: VerticalLayout {
+                                width: brand-title.preferred-width;
+                                alignment: center;
+                                brand-title := Text {
+                                    text: "Longshot Launcher";
+                                    color: Ink.text;
+                                    font-family: Typography.brand-family;
+                                    font-size: round(16 + 7 * header-bar.sizing) * 1px;
+                                    font-weight: Typography.display-weight;
+                                    letter-spacing: Typography.display-tracking * self.font-size;
+                                }
+                                Text {
+                                    text: Preferences.version;
+                                    color: Ink.muted;
+                                    font-size: round(11 + 2 * header-bar.sizing) * 1px;
+                                    overflow: elide;
+                                }
                             }
                         }
                         brand-key := Pressable {
@@ -388,12 +485,8 @@ export component MainWindow inherits Window {
                         private property <int> restore: Shell.restore-focus;
                         changed restore => { if Shell.opener == Popup.profile { profile-key.focus(); } }
                         function open-menu() { if root.header-disabled { return; } Shell.anchor-x = self.absolute-position.x; Shell.anchor-y = self.absolute-position.y + self.height; Shell.popup = Popup.profile; }
-                        min-width: root.ultra-compact ? 44px : root.narrow ? 84px : 96px;
-                        preferred-width: root.ultra-compact ? clamp(profile-content.preferred-width, 44px, 56px)
-                            : root.narrow ? clamp(profile-content.preferred-width, 84px, 140px)
-                            : clamp(profile-content.preferred-width, 96px, 320px);
-                        max-width: self.preferred-width;
-                        horizontal-stretch: 0;
+                        width: root.ultra-compact ? 56px
+                            : clamp(profile-content.preferred-width, 96px, clamp(root.width - 860px, 168px, 320px));
                         height: 46px;
                         background: #1a1411;
                         border-radius: 8px;
@@ -405,23 +498,24 @@ export component MainWindow inherits Window {
                         accessible-action-default => { profile-chip.open-menu(); }
 
                         profile-content := HorizontalLayout {
-                            padding-left: root.ultra-compact ? 6px : root.narrow ? 10px : 14px;
-                            padding-right: root.ultra-compact ? 6px : root.narrow ? 10px : 14px;
+                            padding-left: 6px + 8px * header-bar.sizing;
+                            padding-right: 6px + 8px * header-bar.sizing;
                             spacing: root.ultra-compact ? 4px : 7px;
                             cross-axis-alignment: center;
 
                             Avatar {
-                                diameter: root.ultra-compact ? 26px : 32px;
+                                diameter: 26px + 6px * header-bar.sizing;
                                 border-radius: 7px;
                                 initial: Players.initial;
                                 colour: Players.colour;
                                 glyph-weight: 800;
-                                glyph-size: root.ultra-compact ? 14px : 16px;
+                                glyph-size: round(14 + 2 * header-bar.sizing) * 1px;
                             }
 
                             if !root.ultra-compact: profile-name := Text {
                                 text: Players.profile-name;
                                 color: Ink.text;
+                                font-size: round(14 + 2 * header-bar.sizing) * 1px;
                                 font-weight: 750;
                                 overflow: elide;
                             }
@@ -439,39 +533,48 @@ export component MainWindow inherits Window {
                             activate => { profile-chip.open-menu(); }
                         }
                     }
-                    if root.width >= 1120px: HorizontalLayout {
-                        padding-left: 18px;
-                        Text {
-                            text: Preferences.version;
-                            color: Ink.muted;
-                            font-size: 13px;
-                        }
-                    }
-                    Rectangle {
-                        min-width: 0px;
-                        horizontal-stretch: 1;
-                    }
-
-                    for tab in [
-                        { name:"Home", page:root.home-destination },
-                        { name:"Saves", page:Page.saves },
-                        { name:"Versions", page:Page.versions },
-                        { name:"Mods", page:Page.mods },
-                        { name:"Mod packs", page:Page.mod-packs },
-                        { name:"Settings", page:Page.settings }
-                    ]: Tab {
+                    tabs := TabStrip {
+                        private property <int> focused-index: -1;
                         visible: root.show-navigation;
-                        enabled: !root.header-disabled;
-                        compact: root.width < 1180px;
-                        ultra-compact: root.ultra-compact;
-                        label: Locale.t(tab.name);
-                        selected: root.page == tab.page;
-                        // (the page shown: back to its top, in the scope it shows, a pack's included; another: to it)
-                        clicked => {
-                            if root.page == tab.page {
-                                root.tab-again(tab.page);
-                            } else {
-                                root.navigate(tab.page);
+                        enabled: root.show-navigation && !root.header-disabled;
+                        spacing: header-content.spacing;
+                        for tab[index] in [
+                            { name:"Home", page:root.home-destination },
+                            { name:"Saves", page:Page.saves },
+                            { name:"Versions", page:Page.versions },
+                            { name:"Mods", page:Page.mods },
+                            { name:"Mod packs", page:Page.mod-packs },
+                            { name:"Settings", page:Page.settings }
+                        ]: Tab {
+                            enabled: tabs.enabled;
+                            sizing: header-bar.sizing;
+                            label: Locale.t(tab.name);
+                            selected: root.page == tab.page;
+                            private property <{ available: length, start: length, size: length }> bounds: {
+                                available: tabs.width, start: self.x, size: self.width
+                            };
+                            // Resizing must keep the keyboard target visible, even before activation.
+                            changed bounds => {
+                                if self.focused || (tabs.focused-index < 0 && self.selected) {
+                                    tabs.reveal(self.x, self.width);
+                                }
+                            }
+                            changed selected => { if self.selected { tabs.reveal(self.x, self.width); } }
+                            changed focused => {
+                                if self.focused {
+                                    tabs.focused-index = index;
+                                    tabs.reveal(self.x, self.width);
+                                } else if tabs.focused-index == index {
+                                    tabs.focused-index = -1;
+                                }
+                            }
+                            // (the page shown: back to its top, in the scope it shows, a pack's included; another: to it)
+                            clicked => {
+                                if root.page == tab.page {
+                                    root.tab-again(tab.page);
+                                } else {
+                                    root.navigate(tab.page);
+                                }
                             }
                         }
                     }
@@ -485,27 +588,21 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    if !root.tv-mode: Tab {
-                        width: root.ultra-compact ? 28px : 44px;
-                        compact: true;
-                        ultra-compact: root.ultra-compact;
+                    if !root.tv-mode: WindowButton {
+                        sizing: header-bar.button-sizing;
                         label: "−";
                         accessible-label: Locale.t("Minimize");
                         clicked => { root.minimized = true; }
                     }
-                    if !root.tv-mode: Tab {
-                        width: root.ultra-compact ? 28px : 44px;
-                        compact: true;
-                        ultra-compact: root.ultra-compact;
+                    if !root.tv-mode: WindowButton {
+                        sizing: header-bar.button-sizing;
                         icon: root.maximized ? @image-url("icons/restore.svg") : @image-url("icons/maximize.svg");
                         accessible-label: root.maximized ? Locale.t("Restore window") : Locale.t("Maximize");
                         clicked => { root.maximized = !root.maximized; }
                     }
-                    Tab {
-                        compact: true;
+                    WindowButton {
                         danger: true;
-                        ultra-compact: root.ultra-compact;
-                        width: root.ultra-compact ? 28px : 44px;
+                        sizing: header-bar.button-sizing;
                         label: "×";
                         accessible-label: Locale.t("Close");
                         clicked => { root.request-exit(); }

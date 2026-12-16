@@ -373,6 +373,83 @@ mod tests {
         );
     }
 
+    fn header_window(width: u32) -> (MainWindow, Rc<MinimalSoftwareWindow>) {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(TestDisplay(window.clone()))).unwrap();
+        let ui = MainWindow::new().unwrap();
+        window.set_size(slint::PhysicalSize::new(width, 360));
+        let weak = ui.as_weak();
+        ui.on_navigate(move |page| weak.unwrap().set_page(page));
+        ui.show().unwrap();
+        slint::platform::update_timers_and_animations();
+        (ui, window)
+    }
+
+    fn click_header(window: &MinimalSoftwareWindow, x: f32) {
+        let position = slint::LogicalPosition::new(x, 41.);
+        let button = slint::platform::PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    #[test]
+    fn narrowing_header_keeps_the_focused_tab_visible() {
+        let (ui, window) = header_window(1280);
+        // Focus Home, then tab to Settings without changing the selected page.
+        click_header(&window, 638.);
+        for _ in 0..5 {
+            key(&ui, Key::Tab);
+            slint::platform::update_timers_and_animations();
+        }
+        window.set_size(slint::PhysicalSize::new(440, 360));
+        slint::platform::update_timers_and_animations();
+        assert_eq!(ui.get_page(), Page::Home);
+        click_header(&window, 275.);
+        assert_eq!(ui.get_page(), Page::Settings);
+    }
+
+    #[test]
+    fn narrow_header_scrolls_and_follows_controller_navigation() {
+        let (ui, window) = header_window(440);
+        // The German tabs exceed the space between the picker and controls at minimum width.
+        let locale = ui.global::<crate::Locale>();
+        crate::i18n::bind_messages(&locale);
+        locale.set_language("de".into());
+        let repeated = Rc::new(Cell::new(None));
+        let flag = repeated.clone();
+        ui.on_tab_again(move |page| flag.set(Some(page)));
+        let closed = Rc::new(Cell::new(false));
+        let flag = closed.clone();
+        ui.on_request_exit(move || flag.set(true));
+        slint::platform::update_timers_and_animations();
+
+        let scroll = |delta_y| {
+            window.dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(220., 41.),
+                delta_x: 0.,
+                delta_y,
+            })
+        };
+        scroll(-440.);
+        click_header(&window, 265.);
+        assert_eq!(ui.get_page(), Page::Settings);
+        slint::platform::update_timers_and_animations();
+        // Scroll Mod packs out of view so Previous has to reveal it.
+        scroll(440.);
+        dispatch(&ui, Press::Previous);
+        assert_eq!(ui.get_page(), Page::ModPacks);
+        slint::platform::update_timers_and_animations();
+        click_header(&window, 240.);
+        assert_eq!(repeated.take(), Some(Page::ModPacks));
+        dispatch(&ui, Press::Next);
+        dispatch(&ui, Press::Next);
+        slint::platform::update_timers_and_animations();
+        click_header(&window, 145.);
+        assert_eq!(repeated.get(), Some(Page::Home), "Home scrolled into view");
+        click_header(&window, 419.);
+        assert!(closed.get(), "Close stayed at the right edge");
+    }
+
     #[test]
     fn gamepad_operates_the_launcher_and_respects_the_build_lock() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
