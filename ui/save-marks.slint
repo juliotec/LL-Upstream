@@ -29,6 +29,58 @@ component Marks inherits HorizontalLayout {
     }
 }
 
+// Crisp vector heart (full, left-half, or empty outline) so half-hearts never fall back to a missing-glyph
+// tofu box on Windows CJK or other font configurations (#445).
+component HeartMark inherits Rectangle {
+    in property <int> state; // 2 = full, 1 = half/partial, 0 = empty
+    in property <length> size: 15px;
+    width: root.size;
+    height: root.size;
+
+    if root.state == 1: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 16;
+        viewbox-height: 15;
+        commands: "M 8 13.8 C 8 13.8 1.5 9.6 1.5 5.2 C 1.5 2.7 3.3 1 5.4 1 C 6.7 1 7.6 1.7 8 2.6 Z";
+        fill: Ink.russet;
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 16;
+        viewbox-height: 15;
+        commands: "M 8 13.8 C 8 13.8 1.5 9.6 1.5 5.2 C 1.5 2.7 3.3 1 5.4 1 C 6.7 1 7.6 1.7 8 2.6 C 8.4 1.7 9.3 1 10.6 1 C 12.7 1 14.5 2.7 14.5 5.2 C 14.5 9.6 8 13.8 8 13.8 Z";
+        fill: root.state >= 2 ? Ink.russet : transparent;
+        stroke: Ink.russet;
+        stroke-width: 1.2px;
+    }
+}
+
+component HeartStrip inherits Rectangle {
+    in property <[int]> states;
+    in property <length> size: 15px;
+    in property <length> gap: 2px;
+    private property <length> step: root.size + root.gap;
+    private property <length> row-step: root.size + 3px;
+    // Wrap hearts dynamically to the available width (capped at 10 per row) so both the 1280px
+    // Saves sidebar and capacities above 20 hearts (up to 32) fit without horizontal overflow (#445 F1/F2).
+    private property <int> per-row: max(1, min(10, floor((max(root.width, root.size) + root.gap) / root.step)));
+    private property <int> rows: root.states.length > 0 ? floor((root.states.length + root.per-row - 1) / root.per-row) : 0;
+    min-width: root.size;
+    preferred-width: root.states.length > 0 ? min(root.states.length, 10) * root.step - root.gap : 0px;
+    preferred-height: root.rows > 0 ? root.rows * root.size + (root.rows - 1) * 3px : 0px;
+    height: self.preferred-height;
+
+    for state[i] in root.states: HeartMark {
+        x: mod(i, root.per-row) * root.step;
+        y: floor(i / root.per-row) * root.row-step;
+        size: root.size;
+        state: state;
+    }
+}
+
 export component QuestStrip inherits HorizontalLayout {
     in property <SlotRow> slot;
     in property <bool> expanded;
@@ -42,12 +94,10 @@ export component QuestStrip inherits HorizontalLayout {
         if root.expanded: Kicker {
             text: Locale.t("HEARTS") + "  " + root.slot.health;
         }
-        Text {
-            text: root.slot.hearts;
-            color: Ink.russet;
-            font-size: root.expanded ? 21px : 15px;
-            wrap: char-wrap;
-            overflow: elide;
+        HeartStrip {
+            states: root.slot.heart-states;
+            size: root.expanded ? 18px : 13px;
+            accessible-role: text;
             accessible-label: root.slot.health + " " + Locale.t("hearts");
         }
     }

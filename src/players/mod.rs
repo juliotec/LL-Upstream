@@ -270,15 +270,12 @@ fn refresh_slots(ui: &MainWindow, home: &Path, with_thumbnails: bool) -> Result<
                 health_fraction: caption
                     .health
                     .map_or(0., |(now, max)| now as f32 / max as f32),
-                hearts: caption
-                    .health
-                    .map(|(now, max)| {
-                        "♥".repeat((now / 4) as usize)
-                            + if now % 4 == 0 { "" } else { "◐" }
-                            + &"♡".repeat((max.div_ceil(4) - now.div_ceil(4)) as usize)
-                    })
-                    .unwrap_or_default()
-                    .into(),
+                heart_states: ModelRc::new(VecModel::from(
+                    caption
+                        .health
+                        .map(|(now, max)| heart_states(now, max))
+                        .unwrap_or_default(),
+                )),
                 medals_have: caption
                     .medals
                     .as_deref()
@@ -328,6 +325,23 @@ fn refresh_slots(ui: &MainWindow, home: &Path, with_thumbnails: bool) -> Result<
     players.set_slot_index(index.map_or(-1, |i| i as i32));
     players.set_slots(model(slots));
     Ok(())
+}
+
+/// Per-container heart states (`2` = full, `1` = partial/half, `0` = empty) for vector heart
+/// rendering in `ui/save-marks.slint` (#445).
+pub(crate) fn heart_states(now: u32, max: u32) -> Vec<i32> {
+    let total = max.div_ceil(4) as usize;
+    let clamped = now.min(max);
+    let full = (clamped / 4) as usize;
+    let partial = usize::from(clamped % 4 != 0);
+    let empty = total.saturating_sub(full + partial);
+    let mut out = Vec::with_capacity(total);
+    out.resize(full, 2);
+    if partial > 0 {
+        out.push(1);
+    }
+    out.resize(full + partial + empty, 0);
+    out
 }
 
 fn load_small_picture(dir: &Path, slot: &mut SlotRow) -> bool {

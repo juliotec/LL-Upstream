@@ -842,3 +842,17 @@ fn backup_works_before_the_first_pack_save() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn heart_states_cover_full_half_and_empty_containers() {
+    // 6.5 / 10 hearts (exact case from #445): 6 full, 1 half, 3 empty.
+    assert_eq!(heart_states(26, 40), vec![2, 2, 2, 2, 2, 2, 1, 0, 0, 0]);
+    // Quarter heart (0.25 / 3) renders as partial + 2 empty.
+    assert_eq!(heart_states(1, 12), vec![1, 0, 0]);
+    // Full 20 hearts.
+    assert_eq!(heart_states(80, 80), vec![2; 20]);
+    // Zero health.
+    assert_eq!(heart_states(0, 12), vec![0, 0, 0]);
+    // Clamped if now > max.
+    assert_eq!(heart_states(20, 12), vec![2, 2, 2]);
+}

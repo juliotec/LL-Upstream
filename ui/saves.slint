@@ -59,7 +59,9 @@ component SaveItem inherits ListCard {
     in property <bool> active;
     callback picked();
     callback progress(); // its progress and details
-    height: 108px;
+    // Keep the 108px baseline for standard saves while allowing cards with wrapped >20-heart
+    // rows and two-line titles to grow without clipping (#445 F2).
+    height: max(108px, row.preferred-height);
     hovered: key.hovered;
     keyboard-focused: Ink.focus-visible && key.has-focus;
     accessible-role: button;
@@ -69,8 +71,8 @@ component SaveItem inherits ListCard {
 
     row := HorizontalLayout {
         x: 0px;
+        y: (root.height - self.preferred-height) / 2;
         width: root.width;
-        height: root.height;
         padding: 9px;
         spacing: 16px;
         cross-axis-alignment: center;

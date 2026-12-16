@@ -24,7 +24,9 @@ export struct SlotRow {
     location: string,
     scene: string,
     health: string,
-    hearts: string,
+    // Per-container heart fill state (2 = full, 1 = half/partial, 0 = empty) so QuestStrip draws vector hearts
+    // instead of relying on font fallback for U+25D0 (#445).
+    heart-states: [int],
     health-fraction: float,
     medals: [bool],
     stones: [bool],
