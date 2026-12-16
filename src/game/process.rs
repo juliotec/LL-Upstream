@@ -126,51 +126,7 @@ impl Context {
         command.current_dir(exe.parent().context("Builder has no version folder")?);
         for (key, _) in std::env::vars_os() {
             let key_text = key.to_string_lossy().to_ascii_uppercase();
-            let private = ["LONGSHOT_", "A64_", "RX_"]
-                .iter()
-                .any(|prefix| key_text.starts_with(prefix));
-            let retained = matches!(
-                key_text.as_str(),
-                "LONGSHOT_SHADER_STORE"
-                    | "LONGSHOT_LAUNCHER_TRUST"
-                    | "LONGSHOT_LAUNCHER_NO_CDN"
-                    | "LONGSHOT_LAUNCHER_NO_MIRROR"
-            );
-            let linux_game_switch = play
-                && cfg!(unix)
-                && (key_text.starts_with("LONGSHOT_")
-                    && !matches!(
-                        key_text.as_str(),
-                        "LONGSHOT_NFC_DIR" | "LONGSHOT_SHADER_STORE"
-                    )
-                    || key_text.starts_with("PYTHON")
-                    || key_text == "LD_LIBRARY_PATH");
-            if linux_game_switch
-                || !play && private && !retained
-                || matches!(
-                    key_text.as_str(),
-                    "APPIMAGE"
-                        | "APPDIR"
-                        | "TARGET_APPIMAGE"
-                        | "OWD"
-                        | "ARGV0"
-                        | "HOS_PROFILE"
-                        | "HOS_SAVE_DIR"
-                        | "HOS_START_SLOT"
-                        | "HOS_OPTIONS_FILE"
-                        | "HOS_MODS"
-                        | "HOS_MODS_LIST"
-                        | "LONGSHOT_ROOT"
-                        | "LONGSHOT_OBJ_STORE"
-                        | "LONGSHOT_LIFT_STORE"
-                        | "LONGSHOT_TOOLS"
-                        | "LONGSHOT_SYSROOT"
-                        | "LONGSHOT_PROFILE"
-                        | "LONGSHOT_MODPACK"
-                        | "LONGSHOT_STARTED_BY"
-                        | "LONGSHOT_PORTABLE_DATA"
-                )
-            {
+            if should_strip_inherited_env(&key_text, play) {
                 command.env_remove(&key);
             }
         }
@@ -526,6 +482,55 @@ pub(super) fn run(
     )
 }
 
+/// Whether an inherited environment variable (already ASCII-uppercased) must be stripped before
+/// invoking the builder. `RX_MARCH` is retained for both explicit builds (`!play`) and `play`
+/// (which can trigger an automatic rebuild before launching the game) so `longshot-builder` can
+/// target non-AVX2 CPUs such as `x86-64-v2` (#439).
+fn should_strip_inherited_env(key_text: &str, play: bool) -> bool {
+    let private = ["LONGSHOT_", "A64_", "RX_"]
+        .iter()
+        .any(|prefix| key_text.starts_with(prefix));
+    let retained = matches!(
+        key_text,
+        "LONGSHOT_SHADER_STORE"
+            | "LONGSHOT_LAUNCHER_TRUST"
+            | "LONGSHOT_LAUNCHER_NO_CDN"
+            | "LONGSHOT_LAUNCHER_NO_MIRROR"
+            | "RX_MARCH"
+    );
+    let linux_game_switch = play
+        && cfg!(unix)
+        && (key_text.starts_with("LONGSHOT_")
+            && !matches!(key_text, "LONGSHOT_NFC_DIR" | "LONGSHOT_SHADER_STORE")
+            || key_text.starts_with("PYTHON")
+            || key_text == "LD_LIBRARY_PATH");
+    linux_game_switch
+        || (!play && private && !retained)
+        || matches!(
+            key_text,
+            "APPIMAGE"
+                | "APPDIR"
+                | "TARGET_APPIMAGE"
+                | "OWD"
+                | "ARGV0"
+                | "HOS_PROFILE"
+                | "HOS_SAVE_DIR"
+                | "HOS_START_SLOT"
+                | "HOS_OPTIONS_FILE"
+                | "HOS_MODS"
+                | "HOS_MODS_LIST"
+                | "LONGSHOT_ROOT"
+                | "LONGSHOT_OBJ_STORE"
+                | "LONGSHOT_LIFT_STORE"
+                | "LONGSHOT_TOOLS"
+                | "LONGSHOT_SYSROOT"
+                | "LONGSHOT_PROFILE"
+                | "LONGSHOT_MODPACK"
+                | "LONGSHOT_STARTED_BY"
+                | "LONGSHOT_PORTABLE_DATA"
+        )
+}
+
 /// Host utilities must use the host libraries when called from an AppImage.
 pub(super) fn restore_host_environment(command: &mut Command) {
     if std::env::var_os("APPIMAGE").is_some() {
@@ -863,6 +868,26 @@ mod tests {
             temp.path().canonicalize()?
         );
         Ok(())
+    }
+
+    #[test]
+    fn rx_march_is_retained_for_builds_and_play_rebuilds() {
+        assert!(
+            !should_strip_inherited_env("RX_MARCH", false),
+            "RX_MARCH must pass through to longshot-builder during explicit builds (#439)"
+        );
+        assert!(
+            !should_strip_inherited_env("RX_MARCH", true),
+            "RX_MARCH must also pass through to longshot-builder play for automatic rebuilds (#439)"
+        );
+        assert!(
+            should_strip_inherited_env("RX_VK_TEST", false),
+            "other RX_* vars remain stripped during builds"
+        );
+        assert!(
+            !should_strip_inherited_env("RX_VK_TEST", true),
+            "runtime RX_* vars remain allowed during play"
+        );
     }
 
     #[cfg(unix)]
