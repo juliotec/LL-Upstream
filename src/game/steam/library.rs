@@ -41,7 +41,21 @@ fn homes() -> Vec<PathBuf> {
     ]
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_LIBRARY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_library(path: Option<PathBuf>) -> Option<PathBuf> {
+    TEST_LIBRARY.with(|slot| slot.replace(path))
+}
+
 pub(super) fn library() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = TEST_LIBRARY.with(|slot| slot.borrow().clone()) {
+        return Some(path);
+    }
     homes().iter().find_map(|root| account_library(root))
 }
 
@@ -547,13 +561,38 @@ pub(super) fn retarget_executable(
     profile: &Path,
     home: &Path,
 ) -> Result<bool> {
-    let (exe, options) = launcher_command(target_builder, profile, home)?;
+    retarget_tile(
+        path,
+        title,
+        id,
+        builder,
+        profile,
+        target_builder,
+        profile,
+        home,
+    )
+}
+
+/// Retarget an existing launcher-owned tile in place from `(old_builder, old_profile)` to
+/// `(target_builder, target_profile)`, preserving its Steam app ID (#456 F1).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn retarget_tile(
+    path: &Path,
+    title: &str,
+    id: u32,
+    old_builder: &Path,
+    old_profile: &Path,
+    target_builder: &Path,
+    target_profile: &Path,
+    home: &Path,
+) -> Result<bool> {
+    let (exe, options) = launcher_command(target_builder, target_profile, home)?;
     let path = fs::canonicalize(path)?;
     let before = read(&path, 16 << 20).context("Could not read Steam’s library.")?;
     let entries = Shortcuts::open(&path).context("Could not identify Steam’s shortcuts.")?;
     ensure!(
         entries
-            .owned_in(home, builder, profile, title)
+            .owned_in(home, old_builder, old_profile, title)
             .contains(&(title.to_owned(), id)),
         "The Steam shortcut changed; try again."
     );
@@ -563,7 +602,7 @@ pub(super) fn retarget_executable(
     if tile.exe == exe && tile.options == options {
         return Ok(false);
     }
-    prepare_retarget(home, &path, title, builder, profile, id)?;
+    prepare_retarget(home, &path, title, old_builder, old_profile, id)?;
     let mut note = path.as_os_str().to_owned();
     note.push(".longshot-builder");
     let note = Path::new(&note);

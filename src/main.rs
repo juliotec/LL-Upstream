@@ -223,7 +223,7 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
     // The copy a move made: the originals go now, before anything here writes to the copies.
     let moved = folders::relocate::finish_at_start(&root);
     diagnostics::start(&root, false);
-    folders::resume_move(&root)?;
+    let move_warnings = folders::resume_move(&root)?;
     renderer::choose();
     let ui = match MainWindow::new() {
         Ok(ui) => ui,
@@ -239,8 +239,15 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
     renderer::log_choice();
     slint::set_xdg_app_id("longshot-launcher")?;
     notice(&ui, update::recover_after_lock());
-    if let Some(message) = moved {
-        ui.set_notice(message.into());
+    let mut startup_notices: Vec<String> = moved.into_iter().collect();
+    if !move_warnings.is_empty() {
+        startup_notices.push(format!(
+            "The new folder is active. {}",
+            move_warnings.join(" ")
+        ));
+    }
+    if !startup_notices.is_empty() {
+        ui.set_notice(startup_notices.join(" ").into());
     }
     notice(
         &ui,
@@ -768,7 +775,9 @@ fn run(show_error_dialog: &mut bool) -> Result<()> {
             }
             diagnostics::start(&root, true);
             if let Some(_guard) = home::acquire(&root)? {
-                folders::resume_move(&root)?;
+                if !folders::resume_move(&root)?.is_empty() {
+                    diagnostics::event("Pending folder move finished with Steam shortcut warnings");
+                }
                 // A damaged earlier launcher's file must not stop every shortcut: the window shows these errors.
                 if let Err(e) = game::registry::prepare(&root, home::is_portable(&root)) {
                     diagnostics::event("Preparing the library failed");

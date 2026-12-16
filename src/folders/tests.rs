@@ -570,6 +570,225 @@ fn resume_publication_on_either_side_of_directory_and_link_switches() -> Result<
     Ok(())
 }
 
+/// A changed or deleted Steam shortcut must not abort move publication and leave MOVE_RECEIPT
+/// stranded on disk across restarts (#456).
+#[test]
+fn stale_steam_shortcut_does_not_strand_interrupted_move() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = &tree::absolute(temp.path())?;
+    let old = root.join("old");
+    let new = root.join("new");
+    stub(&old.join("profiles/default/test"), b"save")?;
+    fs::create_dir(&new)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".longshot-move-")
+        .tempdir_in(&new)?;
+    let entries = [Entry {
+        old: old.join("profiles"),
+        new: new.join("profiles"),
+        version: false,
+    }];
+    stub(&stage.path().join("0/default/test"), b"save")?;
+    home::patch_settings(root, &json!({"dataFolder": old}))?;
+    // Record a Steam shortcut pointing at a missing/changed shortcuts.vdf so ShortcutMove::retarget fails.
+    let stale_shortcut = json!({
+        "library": root.join("missing-steam/shortcuts.vdf"),
+        "profile": old.join("profiles/default"),
+        "title": "Longshot",
+        "id": 12345u32,
+        "from": old.join("versions/v1"),
+        "to": new.join("versions/v1"),
+        "new_profile": new.join("profiles/default")
+    });
+    home::write_json(
+        &root.join(MOVE_RECEIPT),
+        &json!({
+            "key": "dataFolder",
+            "before": old,
+            "after": new,
+            "destinations": [new.join("profiles")],
+            "publication": {
+                "stage": stage.path(),
+                "entries": entries,
+                "caches": [],
+                "shortcuts": [stale_shortcut],
+                "old_data": old,
+                "destination": new
+            }
+        }),
+    )?;
+    let warnings = resume_move(root)?;
+    assert!(!warnings.is_empty());
+    assert!(!root.join(MOVE_RECEIPT).exists());
+    assert_eq!(home::settings(root)?["dataFolder"], json!(new));
+    assert_eq!(fs::read(new.join("profiles/default/test"))?, b"save");
+    Ok(())
+}
+
+/// F3: When the destination directory was already published before restart and the active Steam
+/// library's tile was edited, recovery consumes MOVE_RECEIPT, returns the warning, and leaves
+/// the edited Steam shortcuts file untouched (#456).
+#[test]
+fn recovery_after_published_destination_leaves_changed_active_steam_tile_untouched() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = &tree::absolute(temp.path())?;
+    let old = root.join("old");
+    let new = root.join("new");
+    stub(&old.join("profiles/default/test"), b"save")?;
+    // Destination is already published (directory rename already happened before restart).
+    stub(&new.join("profiles/default/test"), b"save")?;
+    let stage = tempfile::Builder::new()
+        .prefix(".longshot-move-")
+        .tempdir_in(&new)?;
+    let entries = [Entry {
+        old: old.join("profiles"),
+        new: new.join("profiles"),
+        version: false,
+    }];
+    let steam_vdf = root.join("steam/userdata/12345/config/shortcuts.vdf");
+    fs::create_dir_all(steam_vdf.parent().unwrap())?;
+    let id = crate::game::steam_test_support::add_custom_tile(
+        &steam_vdf,
+        "Longshot",
+        "\"C:\\Custom\\edited.exe\"",
+        "--custom-flag",
+    )?;
+    let before = fs::read(&steam_vdf)?;
+    let _guard = crate::game::steam_test_support::use_test_library(&steam_vdf);
+    home::patch_settings(root, &json!({"dataFolder": old}))?;
+    let shortcut = json!({
+        "library": steam_vdf,
+        "profile": old.join("profiles/default"),
+        "title": "Longshot",
+        "id": id,
+        "from": old.join("versions/v1"),
+        "to": new.join("versions/v1"),
+        "new_profile": new.join("profiles/default")
+    });
+    home::write_json(
+        &root.join(MOVE_RECEIPT),
+        &json!({
+            "key": "dataFolder",
+            "before": old,
+            "after": new,
+            "destinations": [new.join("profiles")],
+            "publication": {
+                "stage": stage.path(),
+                "entries": entries,
+                "caches": [],
+                "shortcuts": [shortcut],
+                "old_data": old,
+                "destination": new
+            }
+        }),
+    )?;
+    let warnings = resume_move(root)?;
+    assert!(!warnings.is_empty());
+    assert!(!root.join(MOVE_RECEIPT).exists());
+    assert_eq!(home::settings(root)?["dataFolder"], json!(new));
+    assert_eq!(
+        fs::read(&steam_vdf)?,
+        before,
+        "edited Steam shortcut must be left byte-for-byte untouched"
+    );
+    Ok(())
+}
+
+/// F1: A valid, unchanged Steam shortcut in the active library is retargeted in place during
+/// data-folder move completion, preserving its Steam ID (#456).
+#[test]
+fn valid_steam_tile_is_retargeted_in_place_during_data_move() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = &tree::absolute(temp.path())?;
+    let old = root.join("old");
+    let new = root.join("new");
+    let old_version = old.join("versions/v1");
+    let new_version = new.join("versions/v1");
+    let old_profile = old.join("profiles/default");
+    let new_profile = new.join("profiles/default");
+    stub(&old_profile.join("profile.json"), br#"{"name":"Default"}"#)?;
+    stub(&old_version.join("longshot-builder.exe"), b"builder")?;
+    stub(&old_version.join("longshot-builder"), b"builder")?;
+    fs::create_dir(&new)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".longshot-move-")
+        .tempdir_in(&new)?;
+    stub(
+        &stage.path().join("0/default/profile.json"),
+        br#"{"name":"Default"}"#,
+    )?;
+    stub(&stage.path().join("1/v1/longshot-builder.exe"), b"builder")?;
+    stub(&stage.path().join("1/v1/longshot-builder"), b"builder")?;
+    let entries = [
+        Entry {
+            old: old.join("profiles"),
+            new: new.join("profiles"),
+            version: false,
+        },
+        Entry {
+            old: old.join("versions"),
+            new: new.join("versions"),
+            version: false,
+        },
+    ];
+    let steam_vdf = root.join("steam/userdata/12345/config/shortcuts.vdf");
+    fs::create_dir_all(steam_vdf.parent().unwrap())?;
+    let id = crate::game::steam_test_support::add_launcher_tile(
+        &steam_vdf,
+        root,
+        &old_version,
+        &old_profile,
+        "Longshot",
+    )?;
+    let _guard = crate::game::steam_test_support::use_test_library(&steam_vdf);
+    home::patch_settings(root, &json!({"dataFolder": old}))?;
+    let shortcut = json!({
+        "library": steam_vdf,
+        "profile": old_profile,
+        "title": "Longshot",
+        "id": id,
+        "from": old_version,
+        "to": new_version,
+        "new_profile": new_profile
+    });
+    home::write_json(
+        &root.join(MOVE_RECEIPT),
+        &json!({
+            "key": "dataFolder",
+            "before": old,
+            "after": new,
+            "destinations": [new.join("profiles"), new.join("versions")],
+            "publication": {
+                "stage": stage.path(),
+                "entries": entries,
+                "caches": [],
+                "shortcuts": [shortcut],
+                "old_data": old,
+                "destination": new
+            }
+        }),
+    )?;
+    let warnings = resume_move(root)?;
+    assert!(
+        warnings.is_empty(),
+        "valid unchanged Steam tile must retarget cleanly with no warnings: {warnings:?}"
+    );
+    assert!(!root.join(MOVE_RECEIPT).exists());
+    assert_eq!(home::settings(root)?["dataFolder"], json!(new));
+    assert_eq!(
+        crate::game::steam_test_support::tile_owned_in(
+            &steam_vdf,
+            root,
+            &new_version,
+            &new_profile,
+            "Longshot",
+        ),
+        Some(id),
+        "retargeted Steam tile must preserve its Steam app ID and point at the moved version/profile"
+    );
+    Ok(())
+}
+
 /// A folder chosen in Settings is saved, and a saved one read, in its plain spelling: a verbatim one
 /// (`\\?\X:\...`, as `fs::canonicalize` gives it on Windows) went to longshot-builder as its cache, and
 /// clang found no header from it (#297).

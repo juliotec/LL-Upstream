@@ -31,6 +31,8 @@ mod source;
 mod stable_source;
 pub(crate) use stable_source::link_stable_source;
 mod steam;
+#[cfg(test)]
+pub(crate) use steam::test_support as steam_test_support;
 pub(crate) use steam::{ShortcutMove, shortcuts_to_move, shortcuts_to_move_data};
 mod upscaler;
 mod versions;

@@ -138,16 +138,20 @@ pub(super) fn shortcut(
         let title = format!("{base} · {}", installed.id);
         library.available_title(&title)
     };
-    write_shortcut(ctx, version, &title, remove, cancel, notify)
+    write_shortcut(ctx, version, &title, remove, None, cancel, notify)
 }
 
 /// The tile `title` of this version and profile written (or `remove`d) by the launcher itself: it starts the
 /// launcher, which plays through the builder (no builder command writes Steam's library).
+/// When `retarget` is `Some((id, old_builder, old_profile))`, the caller has already verified ownership
+/// of that existing tile under the previous version/profile so its launch options are updated in place
+/// while preserving its Steam ID (#456 F1).
 fn write_shortcut(
     ctx: &Context,
     version: &Path,
     title: &str,
     remove: bool,
+    retarget: Option<(u32, &Path, &Path)>,
     cancel: &Cancel,
     notify: &mut dyn FnMut(&str, Option<f32>),
 ) -> Result<String> {
@@ -158,11 +162,15 @@ fn write_shortcut(
     let builder = version.join(executable());
     let game = super::info::resolve_folder(ctx, version, &ctx.profile);
     let game = game.as_deref();
-    let existing = library::Shortcuts::open(&path)
-        .context("Could not read Steam’s shortcuts. Its library was left untouched.")?
-        .owned_in(&ctx.home, &builder, &ctx.profile, title)
-        .into_iter()
-        .find(|(name, _)| name == title);
+    let existing = if let Some((id, _, _)) = retarget {
+        Some((title.to_owned(), id))
+    } else {
+        library::Shortcuts::open(&path)
+            .context("Could not read Steam’s shortcuts. Its library was left untouched.")?
+            .owned_in(&ctx.home, &builder, &ctx.profile, title)
+            .into_iter()
+            .find(|(name, _)| name == title)
+    };
     let profile = profile_key(&ctx.profile);
     let version_name = version_key(version);
     let tile = |app| access::Tile {
@@ -184,8 +192,20 @@ fn write_shortcut(
             "removed"
         }
         (false, Some((_, id))) => {
-            let changed =
-                library::use_launcher(&path, title, id, &builder, &ctx.profile, &ctx.home)?;
+            let changed = if let Some((_, old_builder, old_profile)) = retarget {
+                library::retarget_tile(
+                    &path,
+                    title,
+                    id,
+                    old_builder,
+                    old_profile,
+                    &builder,
+                    &ctx.profile,
+                    &ctx.home,
+                )?
+            } else {
+                library::use_launcher(&path, title, id, &builder, &ctx.profile, &ctx.home)?
+            };
             if let Some(game) = game {
                 let _ = steam_art(ctx, &builder, game);
             }
@@ -741,21 +761,26 @@ impl ShortcutMove {
             "The signed-in Steam account changed."
         );
         let original = if forward { &self.from } else { &self.to };
+        let original_builder = original.join(executable());
         library::prepare_retarget(
             home,
             &self.library,
             &self.title,
-            &original.join(executable()),
+            &original_builder,
             old_profile,
             self.id,
         )?;
         let mut ctx = Context::load(home)?;
         ctx.profile = new_profile.clone();
+        // Pass the already-verified Steam tile ID and prior target/profile so write_shortcut updates
+        // the existing tile in place instead of looking it up under the new profile and failing in
+        // add_tile (#456 F1).
         write_shortcut(
             &ctx,
             target,
             &self.title,
             false,
+            Some((self.id, &original_builder, old_profile)),
             &Cancel::default(),
             &mut |_, _| {},
         )?;
@@ -765,6 +790,58 @@ impl ShortcutMove {
             self.title
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    pub(crate) struct LibraryGuard(Option<std::path::PathBuf>);
+    impl Drop for LibraryGuard {
+        fn drop(&mut self) {
+            library::set_test_library(self.0.take());
+        }
+    }
+
+    pub(crate) fn use_test_library(path: &Path) -> LibraryGuard {
+        LibraryGuard(library::set_test_library(Some(path.to_path_buf())))
+    }
+
+    pub(crate) fn add_launcher_tile(
+        library_path: &Path,
+        home: &Path,
+        version: &Path,
+        profile: &Path,
+        title: &str,
+    ) -> Result<u32> {
+        let builder = version.join(executable());
+        let (exe, options) = library::launcher_command(&builder, profile, home)?;
+        library::add_tile(library_path, title, &exe, &options)
+    }
+
+    pub(crate) fn add_custom_tile(
+        library_path: &Path,
+        title: &str,
+        exe: &str,
+        options: &str,
+    ) -> Result<u32> {
+        library::add_tile(library_path, title, exe, options)
+    }
+
+    pub(crate) fn tile_owned_in(
+        library_path: &Path,
+        home: &Path,
+        version: &Path,
+        profile: &Path,
+        title: &str,
+    ) -> Option<u32> {
+        let builder = version.join(executable());
+        library::Shortcuts::open(library_path)?
+            .owned_in(home, &builder, profile, title)
+            .into_iter()
+            .find(|(name, _)| name == title)
+            .map(|(_, id)| id)
     }
 }
 

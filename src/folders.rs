@@ -122,9 +122,6 @@ impl Publication {
                 game::record_moved_version(root, &entry.new)?;
             }
         }
-        for shortcut in &self.shortcuts {
-            shortcut.retarget(root, true)?;
-        }
         for cache in &self.caches {
             mod_store::repoint(cache, &self.old_data, &self.destination)?;
         }
@@ -133,10 +130,11 @@ impl Publication {
 }
 
 /// Finish the recorded publication while keeping every original directory intact.
-pub(crate) fn resume_move(root: &Path) -> Result<()> {
+/// Returns any non-fatal Steam shortcut warnings so startup callers can inform the player (#456 F2).
+pub(crate) fn resume_move(root: &Path) -> Result<Vec<String>> {
     let receipt = root.join(MOVE_RECEIPT);
     if !tree::exists(&receipt)? {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let _lease = game::move_lease(root)?;
     ensure!(
@@ -146,7 +144,7 @@ pub(crate) fn resume_move(root: &Path) -> Result<()> {
     finish_move(root, &receipt, true)
 }
 
-fn finish_move(root: &Path, receipt: &Path, recovering: bool) -> Result<()> {
+fn finish_move(root: &Path, receipt: &Path, recovering: bool) -> Result<Vec<String>> {
     let change = home::read_json(receipt)?;
     let key = change["key"]
         .as_str()
@@ -197,11 +195,22 @@ fn finish_move(root: &Path, receipt: &Path, recovering: bool) -> Result<()> {
         home::write_json(&legacy, &change["registryAfter"])?;
     }
     save_selection(root, key, &change["after"])?;
+    // Retarget Steam shortcuts after save_selection commits the new folder so instance_id
+    // resolves the moved version's real registered ID rather than creating a temporary ID under
+    // the old dataFolder (#456 F1). Failures stay non-fatal so MOVE_RECEIPT is still cleared.
+    let mut warnings = Vec::new();
+    if let Some(publication) = &publication {
+        for shortcut in &publication.shortcuts {
+            if let Err(error) = shortcut.retarget(root, true) {
+                warnings.push(format!("{error:#}"));
+            }
+        }
+    }
     fs::remove_file(receipt)?;
     if let Some(publication) = publication {
         let _ = fs::remove_dir(publication.stage); // Only remove an empty stage.
     }
-    Ok(())
+    Ok(warnings)
 }
 
 /// Replace any earlier entry for the same folder and append the plain-spelling path
@@ -936,7 +945,7 @@ impl Change {
                 home::display(&stage_path)
             )
         })?;
-        finish_move(&self.root, &receipt, false).context(
+        let shortcut_warnings = finish_move(&self.root, &receipt, false).context(
             "Restart the launcher to finish the pending folder move. Original data has been kept.",
         )?;
         // Windows refuses to rename a folder while a file below it is open, so the builder locks held
@@ -954,13 +963,15 @@ impl Change {
                 Err(e) => retained.push(format!("{} ({e:#})", home::display(old))),
             }
         }
-        Ok(if retained.is_empty() {
+        let mut notes = Vec::new();
+        if !retained.is_empty() {
+            notes.push(format!("Original data was kept: {}", retained.join(", ")));
+        }
+        notes.extend(shortcut_warnings);
+        Ok(if notes.is_empty() {
             format!("Data moved to {}.", home::display(&self.to))
         } else {
-            format!(
-                "The new folder is active. Original data was kept: {}",
-                retained.join(", ")
-            )
+            format!("The new folder is active. {}", notes.join(" "))
         })
     }
 }
