@@ -110,7 +110,6 @@ fn rearranged() -> (Report, View) {
     let r = Report {
         file: String::new(),
         revision: String::new(),
-        chapters: vec!["One".into(), "Two".into(), "Three".into()],
         kinds: kinds(),
         rewards: rewards(),
         areas: story_areas(),
@@ -236,9 +235,8 @@ fn the_games_answer_reads_with_its_named_ids_and_texts() {
 }
 
 #[test]
-fn show_picks_what_is_possible_what_remains_or_everything_up_to_the_current_chapter() {
+fn show_picks_what_is_possible_what_remains_whatever_its_chapter_or_everything() {
     let (r, v) = rearranged();
-    assert_eq!(v.current, 1);
     let names = |show, zone| -> Vec<String> {
         v.lines(&r, show, zone, Some("LakeHylia"), "", "en")
             .iter()
@@ -258,10 +256,11 @@ fn show_picks_what_is_possible_what_remains_or_everything_up_to_the_current_chap
             "Lake chest",
             "Bomb bag chest",
             "Old man",
+            "Late chest",
             "Forest heart",
             "Grave chest"
         ],
-        "not the late chest (chapter 2), not the chest already done"
+        "the late chest too (chapter 2: what is left is, whatever its chapter, as in the game), not the chest done"
     );
     let all = names(Show::All, None);
     assert!(all.contains(&"Late chest".to_string()) && all.contains(&"Forest chest".to_string()));
@@ -288,8 +287,61 @@ fn show_picks_what_is_possible_what_remains_or_everything_up_to_the_current_chap
     assert_eq!(possible[..2], ["Cross", "Bomb bag chest"]);
     assert_eq!(
         names(Show::Remaining, Some("HyruleField")),
-        ["Cross", "Third", "Bomb bag chest", "Old man"],
+        ["Cross", "Third", "Bomb bag chest", "Old man", "Late chest"],
         "one zone, the story still on top"
+    );
+}
+
+/// A line a magic bean must be planted for, whatever its way (a Gold Skulltula on the plant's platform), shows on
+/// Remaining once the bean is planted, as in the game: until then the bean's own line shows, not a place the player
+/// cannot reach yet. All still lists it. Read from the game's answer, as `save-progress` sends `test` and `needs_tests`.
+#[test]
+fn a_line_waiting_for_a_bean_not_yet_planted_shows_once_it_is() {
+    let answer = |bean: &str| {
+        json!({
+            "file": "x", "revision": "r", "places": {"HyruleField": "Hyrule Field"},
+            "kinds": [{"key": "bean", "name": "Magic beans"}, {"key": "skulltula", "name": "Gold Skulltulas"}],
+            "rewards": [{"key": "other", "name": "Everything else"}],
+            "areas": [{"key": "HyruleField", "name": "Hyrule Field"}],
+            "words": {"adult_only": [], "child_only": [], "adult_has": [], "adult": ["adult"], "child": ["child"], "or": ["or"]},
+            "lines": [
+                {"id": "bean.field.patch", "chapter": 0, "place": "Field", "area": "HyruleField", "kind": "bean",
+                 "reward": "other", "name": "Bean patch", "state": bean,
+                 "test": "bool BeanSoil 0/bool BeanSoil_Grown 0"},
+                {"id": "skulltula.field.platform", "chapter": 0, "place": "Field", "area": "HyruleField",
+                 "kind": "skulltula", "reward": "other", "name": "On the platform", "state": "locked",
+                 "needs_tests": [[["bool IsGet.Item_Hookshot 0"], ["bool BeanSoil_Grown 0"]]]},
+                {"id": "skulltula.field.either", "chapter": 0, "place": "Field", "area": "HyruleField",
+                 "kind": "skulltula", "reward": "other", "name": "Bean or Longshot", "state": "locked",
+                 "needs_tests": [[["bool BeanSoil 0"]], [["bool IsGet.Item_Longshot 0"]]]},
+            ],
+        })
+    };
+    let names = |bean: &str, show| -> Vec<String> {
+        let r = report(answer(bean)).unwrap();
+        View::new(&r)
+            .lines(&r, show, None, None, "", "en")
+            .iter()
+            .map(|l| l.name.to_string())
+            .collect()
+    };
+    let left = names("available", Show::Remaining);
+    assert!(left.contains(&"Bean patch".to_string()), "{left:?}");
+    assert!(
+        !left.contains(&"On the platform".to_string()),
+        "the bean not planted: {left:?}"
+    );
+    assert!(
+        left.contains(&"Bean or Longshot".to_string()),
+        "a way without a bean: {left:?}"
+    );
+    assert!(
+        names("available", Show::All).contains(&"On the platform".to_string()),
+        "All lists every line"
+    );
+    assert!(
+        names("done", Show::Remaining).contains(&"On the platform".to_string()),
+        "planted: it shows"
     );
 }
 
@@ -374,7 +426,6 @@ fn a_reward_kind_unticked_leaves_its_lines_out_but_not_the_zone_counts() {
     let r = Report {
         file: String::new(),
         revision: String::new(),
-        chapters: vec!["One".into()],
         places: Default::default(),
         kinds: kinds(),
         rewards: rewards(),

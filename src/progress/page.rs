@@ -797,7 +797,8 @@ pub(super) fn show(ui: &MainWindow, s: &State) {
     );
 }
 
-/// What the list shows: what can be done now, what remains up to the current chapter, or everything.
+/// What the list shows: what can be done now, what remains (whatever its chapter, as the game's Left: a line behind a
+/// magic bean not yet planted waits for it), or everything. The story shows its next two lines on the first two.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Show {
     Possible,
@@ -815,13 +816,15 @@ impl Show {
     }
 }
 
-/// What the save has done and allows, line by line, and the current chapter (the first whose story is not done).
+/// What the save has done and allows, line by line.
 pub(super) struct View {
     pub done: Vec<bool>,
     pub feasible: Vec<bool>,
     pub done_count: usize,
     pub feasible_count: usize,
-    pub current: usize,
+    /// The lines that wait on a magic bean not yet planted: Remaining shows them not, the bean's own line instead (none
+    /// is feasible, so Possible shows them not either; All shows every line).
+    waits: Vec<bool>,
     /// The reward kinds the list leaves out (their keys); the counts of the areas ignore it.
     pub hidden: Vec<String>,
 }
@@ -830,15 +833,6 @@ impl View {
     pub fn new(r: &Report) -> Self {
         let done: Vec<bool> = r.lines.iter().map(Line::done).collect();
         let feasible: Vec<bool> = r.lines.iter().map(Line::feasible).collect();
-        let chapters = r.chapters.len();
-        let current = (0..chapters)
-            .find(|&i| {
-                r.lines
-                    .iter()
-                    .zip(&done)
-                    .any(|(x, &d)| x.chapter == i && x.place == "Story" && !d)
-            })
-            .unwrap_or(chapters.saturating_sub(1));
         let done_count = done.iter().filter(|d| **d).count();
         let feasible_count = done
             .iter()
@@ -846,21 +840,13 @@ impl View {
             .filter(|(d, f)| !**d && **f)
             .count();
         View {
+            waits: waits_for_bean(&r.lines, &done),
             done,
             feasible,
             done_count,
             feasible_count,
-            current,
             hidden: vec![],
         }
-    }
-
-    /// Whether line `k` is in reach of the list: up to the current chapter, or any with "All"; what is feasible now is
-    /// whatever its chapter, so an area's count and its list agree (what remains stops at the current chapter).
-    fn in_scope(&self, show: Show, k: usize, x: &Line) -> bool {
-        show == Show::All
-            || x.chapter <= self.current
-            || (show == Show::Possible && !self.done[k] && self.feasible[k])
     }
 
     /// The lines to show. First the story (at most its next two lines, feasible ones first), then zone by zone (the
@@ -888,7 +874,7 @@ impl View {
         };
         let wanted = |k: usize| match show {
             Show::All => true,
-            Show::Remaining => !self.done[k],
+            Show::Remaining => !self.done[k] && !self.waits[k],
             Show::Possible => !self.done[k] && self.feasible[k],
         };
         // the story as the rest: what the choice keeps; all of it with All (above all the areas only: not over one
@@ -898,7 +884,6 @@ impl View {
                 let x = &r.lines[k];
                 x.place == "Story"
                     && !(show == Show::All && zone.is_some())
-                    && self.in_scope(show, k, x)
                     && wanted(k)
                     && found(x)
             })
@@ -912,7 +897,6 @@ impl View {
             .filter(|&k| {
                 let x = &r.lines[k];
                 x.place != "Story"
-                    && self.in_scope(show, k, x)
                     && zone.is_none_or(|z| x.area == z)
                     && r.rewards
                         .get(r.reward(x))
@@ -1024,4 +1008,40 @@ impl View {
         }
         out
     }
+}
+
+/// The lines a magic bean must be planted for whatever their way, not done, with no way's bean planted: the game's
+/// waitsForBean (game/mods/progress/src/view.ts, beanGates). A bean line's test is the requirement the lines it grows a
+/// plant for name; a way needs a bean when one of its requirements is only bean tests. A way has at most one such
+/// requirement (no line of the catalogue's needs two beans on one way), so the first is the way's, as in the game.
+fn waits_for_bean(lines: &[Line], done: &[bool]) -> Vec<bool> {
+    let bean_of: HashMap<&str, usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.kind == "bean")
+        .flat_map(|(i, l)| {
+            l.test
+                .split('/')
+                .filter(|t| !t.is_empty())
+                .map(move |t| (t, i))
+        })
+        .collect();
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            if done[i] || l.kind == "bean" || l.needs_tests.is_empty() {
+                return false;
+            }
+            let beans = |way: &Vec<Vec<String>>| {
+                way.iter()
+                    .find(|req| {
+                        !req.is_empty() && req.iter().all(|t| bean_of.contains_key(t.as_str()))
+                    })
+                    .map(|req| req.iter().map(|t| bean_of[t.as_str()]).collect::<Vec<_>>())
+            };
+            let ways: Option<Vec<Vec<usize>>> = l.needs_tests.iter().map(beans).collect();
+            ways.is_some_and(|ways| !ways.iter().any(|b| b.iter().any(|&b| done[b])))
+        })
+        .collect()
 }

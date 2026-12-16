@@ -42,6 +42,10 @@ pub(crate) struct Line {
     state: String,
     /// Whether the game knows what to write for it.
     pub can_mark: bool,
+    /// Its test as the catalogue writes it (a bean line's: the requirement the lines it grows a plant for name).
+    test: String,
+    /// What it takes as the catalogue writes it: ways (one is enough), each requirements (all), each a choice of tests.
+    needs_tests: Vec<Vec<Vec<String>>>,
 }
 
 /// A kind of line or of reward as the game names it: its key (a line's `kind` or `reward`) and its name in the
@@ -75,7 +79,7 @@ fn has(list: &[String], x: &str) -> bool {
     list.contains(&x)
 }
 
-/// A slot's progress: the chapters' and places' names in the language asked, the kinds of lines in the order an area
+/// A slot's progress: the places' names in the language asked, the kinds of lines in the order an area
 /// shows them and the kinds of reward in the order the filter lists them (the last takes what no other fits), and
 /// every line in the catalogue's order.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -86,7 +90,6 @@ pub(crate) struct Report {
     /// whose save changed since, or is another uid's (none from a game before marks took it: too old).
     #[serde(default)]
     pub revision: String,
-    pub chapters: Vec<String>,
     pub places: HashMap<String, String>,
     /// (none from a game before its lists were in the answer: [`report`] tells it as too old)
     #[serde(default)]
