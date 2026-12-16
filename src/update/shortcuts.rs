@@ -49,6 +49,13 @@ fn with_link<T>(task: impl FnOnce(IShellLinkW) -> windows::core::Result<T>) -> R
     }
 }
 
+/// Use ordinary paths at the Windows Shell boundary when they can name the same file.
+/// Verbatim `\\?\` paths from `fs::canonicalize` are rejected by Shell APIs such as
+/// `IShellLinkW::SetPath`, `IPersistFile`, `ExtractIconExW`, and `SHChangeNotify`.
+fn shell_path(path: &Path) -> HSTRING {
+    HSTRING::from(crate::fsx::plain(path).as_os_str())
+}
+
 pub(super) fn write(
     path: &Path,
     target: &Path,
@@ -58,14 +65,9 @@ pub(super) fn write(
     icon: i32,
 ) -> Result<()> {
     fs::create_dir_all(path.parent().context("Missing shortcut directory.")?)?;
-    let file = HSTRING::from(path.as_os_str());
-    let folder = HSTRING::from(
-        target
-            .parent()
-            .context("Missing launcher directory.")?
-            .as_os_str(),
-    );
-    let exe = HSTRING::from(target.as_os_str());
+    let file = shell_path(path);
+    let folder = shell_path(target.parent().context("Missing launcher directory.")?);
+    let exe = shell_path(target);
     with_link(|shell| unsafe {
         shell.SetPath(&exe)?;
         shell.SetWorkingDirectory(&folder)?;
@@ -114,7 +116,7 @@ fn icon_of(shell: &IShellLinkW) -> windows::core::Result<(PathBuf, i32)> {
 }
 
 fn link_target(path: &Path) -> Result<PathBuf> {
-    let file = HSTRING::from(path.as_os_str());
+    let file = shell_path(path);
     with_link(|shell| unsafe {
         shell.cast::<IPersistFile>()?.Load(&file, STGM_READ)?;
         target_of(&shell)
@@ -164,7 +166,7 @@ fn desktop_icon_index(exe: &Path) -> i32 {
     let mut icon = HICON::default();
     unsafe {
         ExtractIconExW(
-            &HSTRING::from(exe.as_os_str()),
+            &shell_path(exe),
             HERO_ICON_RESOURCE,
             Some(&mut icon),
             None,
@@ -230,7 +232,7 @@ fn refresh_game_link(
     if !path.is_file() {
         return Ok(());
     }
-    let file = HSTRING::from(path.as_os_str());
+    let file = shell_path(path);
     let belongs_to_launcher =
         |p: &Path| same_file(p, exe) || previous.is_some_and(|old| same_file(p, old));
     let changed = with_link(|shell| unsafe {
@@ -258,7 +260,7 @@ fn refresh_game_link(
             return Ok(false);
         }
         // Update the existing Shell link so its working directory, hotkey and other fields survive.
-        let exe = HSTRING::from(exe.as_os_str());
+        let exe = shell_path(exe);
         if !targets_current {
             shell.SetPath(&exe)?;
         }
@@ -320,7 +322,7 @@ pub(super) fn refresh_icons(exe: &Path, launcher_link: &Path) {
     let links = owned_links(exe, candidates);
     unsafe {
         for path in std::iter::once(exe).chain(links.iter().map(PathBuf::as_path)) {
-            let path = HSTRING::from(path.as_os_str());
+            let path = shell_path(path);
             SHChangeNotify(
                 SHCNE_UPDATEITEM,
                 SHCNF_PATHW,
@@ -345,7 +347,7 @@ mod tests {
         with_link(|shell| unsafe {
             shell
                 .cast::<IPersistFile>()?
-                .Load(&HSTRING::from(path.as_os_str()), STGM_READ)?;
+                .Load(&shell_path(path), STGM_READ)?;
             icon_of(&shell)
         })
     }
@@ -502,6 +504,38 @@ mod tests {
         refresh_game_link(&link, &restored, Some(&previous), true)?;
         assert_eq!(read_icon(&link)?, (restored.clone(), 0));
         assert!(owns(&link, &restored)?);
+        Ok(())
+    }
+
+    #[test]
+    fn canonicalized_verbatim_paths_retarget_game_shortcuts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let canonical_dir = fs::canonicalize(dir.path())?;
+        let link = canonical_dir.join("Longshot.lnk");
+        let previous = dir.path().join("previous.exe");
+        fs::write(&previous, b"previous fixture")?;
+        let canonical_previous = fs::canonicalize(&previous)?;
+        // Use the test executable so ExtractIconExW verifies the embedded hero icon resource
+        // rather than falling back to index 0 on a dummy file.
+        let exe = env::current_exe()?;
+        let canonical_portable = fs::canonicalize(&exe)?;
+        for path in [&link, &canonical_previous, &canonical_portable] {
+            assert!(
+                path.to_string_lossy().starts_with(r"\\?\"),
+                "expected fs::canonicalize on Windows to produce a verbatim path: {path:?}"
+            );
+        }
+        // Portable conversion passes canonicalized (`\\?\`) paths into shortcut retargeting.
+        write_game(&link, &canonical_previous, true)?;
+        refresh_game_link(&link, &canonical_portable, Some(&canonical_previous), true)?;
+        assert!(owns(&link, &canonical_portable)?);
+        assert_eq!(
+            read_icon(&link)?,
+            (
+                crate::fsx::plain(&canonical_portable).into_owned(),
+                HERO_ICON_RESOURCE
+            )
+        );
         Ok(())
     }
 
