@@ -153,6 +153,34 @@ These folders are relative to the builder cache root. The launcher names it to e
 | `tools/`, `sources/`, `runtimes/` | Tools, unpacked sources and optional vendor upscaler files |
 | `mods/` | The builder's mod store. Where the launcher manages it, files live under the data root |
 
+## Clearing shaders and pipelines
+
+In **Settings → Storage → Shader caches**, choose **Clear** beside a location or **Clear all** for the selected drive.
+Choose **All drives** first to include locations on other drives. Check the paths and estimated space before confirming.
+If a cache folder spans mounted filesystems, the selected drive includes only the files on that volume.
+If the compiled shaders and their preparation records are on different drives, select **All drives**
+and use **Clear** beside that cache. The launcher stops a single-drive clear before deleting any files in this case.
+An older store that standalone games may still use is listed without a Clear button and stays in place.
+
+The default clears compiled shaders, pipeline caches and local pipeline history. It also removes the builder's preparation
+records for every tonemapper in the selected caches. The next launch can take longer. The pipeline database shipped with
+each installed version stays in its game data. Clearing a cache leaves this database, the original game, saves and mods alone.
+
+Close running games and builds before clearing caches. If a preparation record cannot be read, release the file
+and reopen Storage. If cleanup stops after removing a shader index, the launcher keeps a small recovery marker
+in its home folder so the same pack can be reviewed and cleared on retry. Replacing the pack invalidates the marker.
+
+The review shows options when the corresponding files are present.
+
+- **Keep learned pipelines** keeps the local pipeline descriptions, draw history, states and compute lists for the next preparation.
+- **Clear texture classification history** removes the game's record of ASTC texture types.
+- **Clear Longshot’s GPU driver cache** includes recognized driver files belonging to Longshot. On Windows this covers
+  matching AMD Vulkan archives for registered game executables and recognized NVIDIA GLCache and Intel ShaderCache
+  files inside the game's AppContainer. On Linux it covers the builder's dedicated NVIDIA GLCache and the default
+  Mesa shader database used by drivers such as Intel ANV and AMD RADV, including portable installs. Shared Intel
+  and NVIDIA folders, other applications' AMD archives and custom driver cache locations are left alone.
+  This does not change the driver's cache limit.
+
 ## Existing locations and imported files
 
 - A previous Linux install can still use `~/.cache/longshot/launcher/work/`, including `longshot-builder/` below it. Earlier standalone builders can use `~/.cache/longshot-builder/`. On Windows, older caches include `%LOCALAPPDATA%\LongshotLauncher\work\` and `%LOCALAPPDATA%\Longshot\Builder\`. Storage also checks retained custom cache locations.

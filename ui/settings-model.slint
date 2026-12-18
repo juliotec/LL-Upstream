@@ -76,7 +76,8 @@ export global Preferences {
     in property <[DiskGroup]> disk-groups;
     in property <string> storage-total;
     in property <[string]> drive-options;
-    in property <int> drive-index;
+    in-out property <int> drive-index;
+    in-out property <string> drive-value;
     in property <string> drive-free;
     callback choose-drive(int);
     in property <bool> keep-build-files;
@@ -126,6 +127,14 @@ export global Preferences {
     callback review-removal(bool);
     callback remove-reviewed();
     callback clear-cache(string, string);
+    in property <bool> can-clear-shaders;
+    in property <bool> shader-learning;
+    in property <bool> shader-textures;
+    in property <bool> shader-driver;
+    in property <string> shader-size;
+    in property <string> shader-paths;
+    callback begin-shader-review(string);
+    callback preview-shaders(bool, bool, bool);
     // (Windows) the player's DLSS 5 files (src/preferences/dlss5.rs): shown with an NVIDIA RTX GPU or none found
     in property <bool> dlss5-shown;
     in property <[Dlss5Row]> dlss5-rows;

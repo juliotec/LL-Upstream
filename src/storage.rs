@@ -9,6 +9,10 @@ pub(crate) use reclaim::bind as bind_cleanup_review;
 mod shaders;
 pub use drives::Snapshot;
 pub(crate) use drives::volume;
+pub(crate) use shaders::{Options as ShaderOptions, Plan as ShaderPlan, Review as ShaderReview};
+
+pub(crate) const SPLIT_PREPARATION: &str =
+    "Select All drives to clear shaders whose preparation records are on another drive.";
 
 use crate::{DiskGroup, DiskPart, home};
 use anyhow::{Context, Result, bail, ensure};
@@ -102,6 +106,10 @@ pub struct Row {
 }
 
 impl Row {
+    pub(crate) fn can_clear_shaders(&self) -> bool {
+        self.cache == Some(shaders::ACTION)
+    }
+
     pub fn view(self) -> DiskPart {
         DiskPart {
             label: self.label.into(),
@@ -194,24 +202,34 @@ pub fn measure(root: &Path) -> Result<Snapshot> {
             caches.push(store);
         }
     }
+    let mut shaders = ShaderPlan::default();
     for cache in caches {
-        let bytes = cache.files().ok().and_then(|files| {
-            files.into_iter().try_fold(0_u64, |bytes, file| {
-                let size = measured.size(&file.canonicalize().ok()?).ok()?;
-                Some(bytes.saturating_add(size))
-            })
-        });
-        if bytes != Some(0) {
-            rows.push(Row {
-                drive: volume(&cache.path),
-                path: cache.path,
-                label: cache.label,
-                group: "Shader caches",
-                bytes,
-                cache: bytes.filter(|_| !cache.shared).map(|_| shaders::ACTION),
-                removable_version: false,
-                unfinished: false,
-            });
+        let row = |drive, bytes, action| Row {
+            drive,
+            path: cache.path.clone(),
+            label: cache.label.clone(),
+            group: "Shader caches",
+            bytes,
+            cache: action,
+            removable_version: false,
+            unfinished: false,
+        };
+        match shaders.measure(root, &cache, &mut measured) {
+            Ok(sizes) => {
+                for (drive, size) in sizes {
+                    // A second name for the same file may add no bytes. Both
+                    // names still need to appear to reclaim the file.
+                    if size != 0 || !cache.shared {
+                        rows.push(row(
+                            Some(drive),
+                            Some(size),
+                            (!cache.shared).then_some(shaders::ACTION),
+                        ));
+                    }
+                }
+            }
+            Err(error) if error.is::<shaders::ReceiptScan>() => return Err(error),
+            Err(_) => rows.push(row(volume(&cache.path), None, None)),
         }
     }
     let previous = reclaim::previous_plan(root)?;
@@ -532,7 +550,7 @@ pub fn measure(root: &Path) -> Result<Snapshot> {
         row.removable_version = version && removable_versions.contains(&row.path);
         row.unfinished = version && unfinished_versions.contains(&row.path);
     }
-    Ok(Snapshot::new(root, rows, previous))
+    Ok(Snapshot::new(root, rows, previous, shaders))
 }
 
 fn standalone_shader_store() -> Option<PathBuf> {
@@ -1074,16 +1092,18 @@ fn hold_locks(work: &Path) -> Result<Vec<home::FileLease>> {
     Ok(locks)
 }
 
+pub fn clear_shaders(root: &Path, plan: &ShaderPlan, options: ShaderOptions) -> Result<()> {
+    let _lease = crate::game::move_lease(root)?;
+    crate::players::ensure_shader_idle()?;
+    let work = home::work(root, &home::settings(root)?);
+    let _locks = hold_locks(&work)?;
+    let store = home::shader_store(&work.join("longshot-builder"))?;
+    let active = Some(store.as_path()).filter(|path| *path != Path::new("0"));
+    shaders::clear_reviewed(root, &work, active, plan, options)
+}
+
 pub fn clear(root: &Path, subdir: &str, measured_path: &Path) -> Result<()> {
     let _lease = crate::game::move_lease(root)?;
-    if subdir == shaders::ACTION {
-        crate::players::ensure_shader_idle()?;
-        let work = home::work(root, &home::settings(root)?);
-        let _locks = hold_locks(&work)?;
-        let store = home::shader_store(&work.join("longshot-builder"))?;
-        let active = Some(store.as_path()).filter(|path| *path != Path::new("0"));
-        return shaders::clear(root, &work, active, measured_path);
-    }
     let Some(part) = CACHES.iter().find(|part| part.subdir == subdir) else {
         bail!("This folder is not a rebuildable cache.")
     };

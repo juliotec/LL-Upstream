@@ -626,7 +626,7 @@ fn set_launchable(file: &fs::File) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn set_launchable(_file: &fs::File) -> Result<()> {
     Ok(())
 }

@@ -89,8 +89,7 @@ def compare_builder(longshot):
     dev_runtime = read(longshot, "builder/crates/build-driver/src/dev_runtime.rs")
     shaders = read(ROOT, "src/storage/shaders.rs")
     expected_caches = re.findall(r'"([^"]+)"', rust_array(dev_runtime, "SHARED"))
-    # The builder seeds this notes file to prepare shaders. Storage cleanup preserves it.
-    expected_caches.remove("longshot_pipelines.bin")
+    # Include the local notes file. The shipped database stays with the installed version.
     check("Removable shader cache names", sorted(re.findall(r'"([^"]+)"', rust_array(shaders, "GAME_FILES"))),
           sorted(expected_caches))
     # (the play files: `<prefix><n><suffix>`, a number between, as the builder names them and the launcher matches them)

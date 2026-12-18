@@ -45,7 +45,7 @@ pub(super) const RETIRED_STAMP: &str = ".longshot_romfs.cleanup";
 
 fn legacy_shader_cache(name: &str) -> bool {
     storage::shaders::GAME_FILES.contains(&name)
-        || matches!(name, "longshot_pipelines.bin" | "mkw_vk_pipelines.bin")
+        || name == "mkw_vk_pipelines.bin"
         || ["longshot_vk_pipelines_play_", "mkw_vk_pipelines_play_"]
             .iter()
             .any(|prefix| {
@@ -95,20 +95,9 @@ impl Scan {
         {
             return Ok(());
         }
-        let Some(identity) = storage::file_identity(&actual, meta) else {
-            return Ok(());
-        };
-        self.plan.files.insert(
-            actual,
-            File {
-                category: self.category,
-                group: group.to_owned(),
-                lock: lock.map(Path::to_path_buf),
-                identity,
-                len: meta.len(),
-                modified: meta.modified()?,
-            },
-        );
+        if let Some(file) = File::capture(&actual, meta, self.category, group, lock)? {
+            self.plan.files.insert(actual, file);
+        }
         Ok(())
     }
 

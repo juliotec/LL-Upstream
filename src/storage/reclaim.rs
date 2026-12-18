@@ -21,9 +21,31 @@ pub(super) struct File {
     pub(super) category: &'static str,
     group: PathBuf,
     lock: Option<PathBuf>,
-    identity: (u64, u64, u64),
-    len: u64,
-    modified: SystemTime,
+    pub(super) identity: (u64, u64, u64),
+    pub(super) len: u64,
+    pub(super) modified: SystemTime,
+}
+
+impl File {
+    pub(super) fn capture(
+        path: &Path,
+        meta: &fs::Metadata,
+        category: &'static str,
+        group: &Path,
+        lock: Option<&Path>,
+    ) -> Result<Option<Self>> {
+        let Some(identity) = super::file_identity(path, meta) else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            category,
+            group: group.to_owned(),
+            lock: lock.map(Path::to_path_buf),
+            identity,
+            len: meta.len(),
+            modified: meta.modified()?,
+        }))
+    }
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -271,7 +293,7 @@ fn unchanged(meta: &fs::Metadata, identity: Option<(u64, u64, u64)>, file: &File
 /// files: reading only the attributes keeps the antivirus from scanning each one, and
 /// checking the path through the handle replaces a check of every folder above every file.
 #[cfg(windows)]
-fn remove_reviewed(path: &Path, file: &File) -> Result<()> {
+pub(super) fn remove_reviewed(path: &Path, file: &File) -> Result<()> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
@@ -418,7 +440,7 @@ fn remove_legacy(handle: &fs::File) -> std::io::Result<()> {
 
 /// On Linux a check of each folder above the file is cheap, and the file goes by its path.
 #[cfg(not(windows))]
-fn remove_reviewed(path: &Path, file: &File) -> Result<()> {
+pub(super) fn remove_reviewed(path: &Path, file: &File) -> Result<()> {
     ensure!(direct(path), "A file changed. Review the cleanup again.");
     let meta = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

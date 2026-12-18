@@ -788,7 +788,7 @@ impl Screen {
     }
 
     /// The next page of Discover's results, read here (the page waits for it).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn load_more(&mut self, root: &Path) -> Result<()> {
         let request = self
             .more_request()

@@ -705,9 +705,12 @@ mod tests {
             let base = system_data_folder()?;
             let root = resolve()?;
             assert_eq!(root, base.join("LongshotLauncher"));
+            if case != "fresh" {
+                fs::create_dir_all(root.join("work/longshot-builder"))?;
+            }
             if case == "existing" {
                 fs::create_dir_all(root.join("profiles/default"))?;
-                fs::create_dir_all(root.join("work/longshot-builder"))?;
+                fs::write(root.join("work/longshot-builder/old"), b"keep")?;
             }
             let _guard = acquire(&root)?.context("Fixture is already running")?;
             let settings = settings(&root)?;
@@ -720,7 +723,7 @@ mod tests {
             assert_eq!(work(&root, &settings), cache);
         } else {
             let temp = tempfile::tempdir()?;
-            for case in ["fresh", "existing"] {
+            for case in ["fresh", "empty", "existing"] {
                 let output = std::process::Command::new(std::env::current_exe()?)
                     .args(["--exact", "home::tests::windows_keeps_the_stable_control_folder_and_separates_fresh_data_and_cache"])
                     .env(CHILD, case)

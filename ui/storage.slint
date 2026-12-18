@@ -68,9 +68,27 @@ component CategoryButton inherits Rectangle {
 }
 
 export global StorageReview {
-    out property <bool> can-clean: !Preferences.cleaning && !Game.busy && !Game.playing;
+    out property <bool> can-clean: !Preferences.measuring-storage && !Preferences.cleaning && !Game.busy && !Game.playing;
     in-out property <string> pending-cache;
     in-out property <string> pending-path;
+    out property <bool> shaders: pending-cache == "shader-cache";
+    in-out property <bool> keep-learning;
+    in-out property <bool> textures;
+    in-out property <bool> driver;
+    public function preview() {
+        Preferences.preview-shaders(self.keep-learning, self.textures, self.driver);
+    }
+    public function prepare(cache: string, path: string) {
+        self.pending-path = path;
+        self.pending-cache = cache;
+        if self.shaders {
+            Preferences.begin-shader-review(path);
+            self.keep-learning = false;
+            self.textures = false;
+            self.driver = false;
+            self.preview();
+        }
+    }
     in-out property <bool> reviewing;
     out property <bool> reclaiming: Preferences.reclaim-list != "";
     in-out property <bool> remove-profiles;
@@ -119,7 +137,7 @@ export component StorageSection inherits Rectangle {
                     title-size: 30px;
                     value-size: 16px;
                     value: Preferences.storage-total;
-                    note: Preferences.drive-free;
+                    note: Preferences.drive-index < 0 ? "" : Preferences.drive-free;
                 }
                 actions := FlexboxLayout {
                     width: min(header.width, header.action-width);
@@ -156,13 +174,15 @@ export component StorageSection inherits Rectangle {
                 cross-axis-alignment: center;
                 spacing: 8px;
                 Note {
-                    text: Locale.t("Review space used by Longshot on each drive.");
+                    text: Preferences.drive-index < 0 ? Preferences.drive-free
+                        : Locale.t("Review space used by Longshot on each drive.");
                     horizontal-stretch: 1;
                 }
                 if Preferences.drive-options.length > 0: Dropdown {
                     max-width: Ink.form-control-width;
                     model: Preferences.drive-options;
-                    current-index: Preferences.drive-index;
+                    current-index <=> Preferences.drive-index;
+                    current-value <=> Preferences.drive-value;
                     selected => { Preferences.choose-drive(self.current-index); }
                 }
             }
@@ -234,6 +254,11 @@ export component StorageSection inherits Rectangle {
                     Rectangle {
                         horizontal-stretch: 1;
                     }
+                    if root.group == "Shader caches" && Preferences.can-clear-shaders: GameAction {
+                        text: Locale.t("Clear all");
+                        enabled: StorageReview.can-clean;
+                        clicked => { StorageReview.prepare("shader-cache", ""); }
+                    }
                     if root.group == "Previous launcher": GameAction {
                         text: Locale.t("Clean all");
                         enabled: Preferences.previous-files-available && StorageReview.can-clean;
@@ -251,7 +276,7 @@ export component StorageSection inherits Rectangle {
                         "Your profiles, mods, saves, backups, NFC tags and launcher logs.") + (root.group == "Build tools" ? " " + Locale.t("Managed by versions") + "." : "");
                 }
 
-                if root.selected.size == "0 B": Note {
+                if root.selected.parts.length == 0: Note {
                     text: Locale.t("No files in this category.");
                 }
                 if root.selected.parts.length > 0: VerticalLayout {
@@ -310,7 +335,7 @@ export component StorageSection inherits Rectangle {
                             if item.cache != "" && root.group != "Previous launcher": GameAction {
                                 text: item.cache == "shader-cache" ? Locale.t("Clear") : Locale.t("Remove");
                                 enabled: StorageReview.can-clean;
-                                clicked => { StorageReview.pending-cache = item.cache; StorageReview.pending-path = item.path; }
+                                clicked => { StorageReview.prepare(item.cache, item.path); }
                             }
                         }
                     }
@@ -341,7 +366,7 @@ export component StorageReviewDialog inherits ModalLayer {
 
         body := DialogBody {
             DialogTitle {
-                text: StorageReview.reclaiming && Preferences.reclaim-previous ? Locale.t("Remove previous launcher files?") : StorageReview.reclaiming ? Locale.t("Clean up build files?") : StorageReview.reviewing ? Locale.t("Remove launcher data") : Preferences.gc-review != "" ? Locale.t("Remove unused mod files?") : StorageReview.pending-cache == "shader-cache" ? Locale.t("Clear shader cache?") : Locale.t("Remove cache?");
+                text: StorageReview.reclaiming && Preferences.reclaim-previous ? Locale.t("Remove previous launcher files?") : StorageReview.reclaiming ? Locale.t("Clean up build files?") : StorageReview.reviewing ? Locale.t("Remove launcher data") : Preferences.gc-review != "" ? Locale.t("Remove unused mod files?") : StorageReview.shaders && StorageReview.pending-path == "" ? Locale.t("Clear all listed shader caches?") : StorageReview.shaders ? Locale.t("Clear shader cache?") : Locale.t("Remove cache?");
             }
 
             PageList {
@@ -362,6 +387,32 @@ export component StorageReviewDialog inherits ModalLayer {
                         text: StorageReview.reclaiming && Preferences.reclaim-previous ? (Preferences.reclaim-folder != "" ? Preferences.reclaim-folder + "\n" : "") + Locale.t("Only the listed generated files will be removed. The previous launcher may need to rebuild them. Saves, mods and original game files are kept.") : StorageReview.reclaiming ? Locale.t("Restoring a previous version or playing a game used only by the stable launcher may require rebuilding it. Older tools may need to download again. Your current installed versions, saves, mods and original game files are kept.") : StorageReview.reviewing ? Locale.t("Review the folders below. Finish running builds and close Longshot before removing data.") : Preferences.gc-review != "" ? Preferences.gc-review : StorageReview.pending-cache == "shader-cache" ? Locale.t("Longshot will prepare these shaders again the next time it needs them.") : Locale.t("The next build or play may take longer.");
                     }
 
+                    if StorageReview.shaders: VerticalLayout {
+                        spacing: 6px;
+                        if Preferences.shader-learning: CheckBox {
+                            text: Locale.t("Keep learned pipelines");
+                            checked <=> StorageReview.keep-learning;
+                            toggled => { StorageReview.preview(); }
+                        }
+                        if Preferences.shader-textures: CheckBox {
+                            text: Locale.t("Clear texture classification history");
+                            checked <=> StorageReview.textures;
+                            toggled => { StorageReview.preview(); }
+                        }
+                        if Preferences.shader-driver: CheckBox {
+                            text: Locale.t("Clear Longshot’s GPU driver cache");
+                            checked <=> StorageReview.driver;
+                            toggled => { StorageReview.preview(); }
+                        }
+                        Label {
+                            text: Locale.t("Estimated space to free") + " · " + (Preferences.shader-size == "" ? "0 B" : Preferences.shader-size);
+                            color: Ink.sand;
+                        }
+                        if Preferences.shader-paths != "": Note {
+                            text: Preferences.shader-paths;
+                            wrap: char-wrap;
+                        }
+                    }
                     if StorageReview.reviewing: CheckBox {
                         text: Locale.t("Permanently delete profiles, saves and existing backups. No final backup will be made.");
                         checked: StorageReview.remove-profiles;
@@ -377,7 +428,7 @@ export component StorageReviewDialog inherits ModalLayer {
                             toggled => { Preferences.toggle-reclaim(index, self.checked); }
                         }
                     }
-                    if !StorageReview.reclaiming || Preferences.reclaim-categories.length == 0: Note {
+                    if !StorageReview.shaders && (!StorageReview.reclaiming || Preferences.reclaim-categories.length == 0): Note {
                         text: StorageReview.reclaiming ? Preferences.reclaim-list : StorageReview.reviewing ? Preferences.removal-list : Locale.display-path(StorageReview.pending-path);
                         wrap: char-wrap;
                     }
@@ -408,7 +459,7 @@ export component StorageReviewDialog inherits ModalLayer {
                 remove := DialogAction {
                     label: StorageReview.reclaiming ? Locale.t("Clean up") : StorageReview.reviewing ? Locale.t("Remove listed data") : Preferences.gc-review != "" ? Locale.t("Remove unused") : StorageReview.pending-cache == "shader-cache" ? Locale.t("Clear cache") : Locale.t("Remove cache");
                     danger: true;
-                    enabled: StorageReview.can-clean && (!StorageReview.reviewing || Preferences.removal-list != "") && (!StorageReview.reclaiming || Preferences.reclaim-selected);
+                    enabled: StorageReview.can-clean && (!StorageReview.shaders || Preferences.shader-size != "") && (!StorageReview.reviewing || Preferences.removal-list != "") && (!StorageReview.reclaiming || Preferences.reclaim-selected);
                     clicked => {
                         if StorageReview.reclaiming {
                             Preferences.reclaim-build-files(true, "", "");

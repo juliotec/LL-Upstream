@@ -6,11 +6,14 @@ use std::{
 };
 
 pub(crate) fn volume(path: &Path) -> Option<PathBuf> {
-    let path = fs::canonicalize(path).ok()?;
+    canonical_volume(&fs::canonicalize(path).ok()?)
+}
+
+pub(super) fn canonical_volume(path: &Path) -> Option<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let dev = fs::metadata(&path).ok()?.dev();
+        let dev = fs::metadata(path).ok()?.dev();
         path.ancestors()
             .take_while(|p| fs::metadata(p).is_ok_and(|m| m.dev() == dev))
             .last()
@@ -42,9 +45,15 @@ pub struct Snapshot {
     pub(super) previous: super::reclaim::Plan,
     pub(super) rows: Vec<Row>,
     drives: Vec<Drive>,
+    shaders: super::ShaderPlan,
 }
 impl Snapshot {
-    pub(super) fn new(home: &Path, rows: Vec<Row>, previous: super::reclaim::Plan) -> Self {
+    pub(super) fn new(
+        home: &Path,
+        rows: Vec<Row>,
+        previous: super::reclaim::Plan,
+        shaders: super::ShaderPlan,
+    ) -> Self {
         let mut paths: BTreeSet<_> = rows.iter().filter_map(|r| r.drive.clone()).collect();
         if let Some(system) = volume(home) {
             paths.insert(system);
@@ -72,18 +81,45 @@ impl Snapshot {
         Self {
             rows,
             drives,
+            shaders,
             previous,
         }
+    }
+    // Remeasuring after a failed cleanup must not widen a retry to all
+    // drives. Usage can reorder the dropdown, so follow the volume root.
+    // Only an existing All drives selection can carry over as zero. None
+    // requires an explicit choice, even if a single different drive remains.
+    pub(crate) fn refreshed_index(&self, previous: Option<&Self>, index: i32) -> Option<usize> {
+        let index = usize::try_from(index).ok()?;
+        if index == 0 {
+            return Some(0);
+        }
+        let old = previous?.drives.get(index - 1)?;
+        self.drives
+            .iter()
+            .position(|d| d.root == old.root)
+            .map(|i| i + 1)
+    }
+
+    pub(crate) fn shader_plan(&self, index: usize, folder: &str) -> super::ShaderPlan {
+        let drive = match index {
+            0 => None,
+            n => match self.drives.get(n - 1) {
+                Some(d) => Some(d.root.as_path()),
+                None => return Default::default(),
+            },
+        };
+        self.shaders.scoped(&self.selected(index), drive, folder)
     }
     pub fn has_previous_files(&self) -> bool {
         !self.previous.files.is_empty()
     }
 
-    pub fn choices(&self) -> Vec<String> {
-        if self.drives.len() <= 1 {
+    pub fn choices(&self, index: Option<usize>) -> Vec<String> {
+        if self.drives.len() <= 1 && index == Some(0) {
             return vec![];
         }
-        std::iter::once("All drives".to_owned())
+        std::iter::once(crate::i18n::now("All drives"))
             .chain(self.drives.iter().map(|d| match d.free {
                 Some(free) => format!(
                     "{} · {} used · {} free",
@@ -96,12 +132,36 @@ impl Snapshot {
             .collect()
     }
     pub fn selected(&self, index: usize) -> Vec<Row> {
-        let drive = index.checked_sub(1).and_then(|i| self.drives.get(i));
-        self.rows
-            .iter()
-            .filter(|r| drive.is_none_or(|d| r.drive.as_ref() == Some(&d.root)))
-            .cloned()
-            .collect()
+        let drive = match index {
+            0 => None,
+            n => match self.drives.get(n - 1) {
+                Some(d) => Some(d),
+                None => return Vec::new(),
+            },
+        };
+        let mut rows = Vec::<Row>::new();
+        for row in &self.rows {
+            if drive.is_some_and(|d| row.drive.as_ref() != Some(&d.root)) {
+                continue;
+            }
+            // Measurement emits consecutive rows per volume. All drives has
+            // one action per folder, even when it contains a nested mount.
+            if drive.is_none()
+                && row.group == "Shader caches"
+                && let Some(previous) = rows.last_mut()
+                && previous.path == row.path
+                && previous.group == row.group
+            {
+                previous.bytes = previous
+                    .bytes
+                    .zip(row.bytes)
+                    .map(|(a, b)| a.saturating_add(b));
+                previous.drive = None;
+            } else {
+                rows.push(row.clone());
+            }
+        }
+        rows
     }
     pub fn free_label(&self, index: usize) -> String {
         let drive = if self.drives.len() == 1 {
@@ -138,6 +198,7 @@ mod tests {
             cache: None,
         };
         let view = Snapshot {
+            shaders: Default::default(),
             previous: Default::default(),
             rows: vec![row("first", 3), row("second", 9)],
             drives: vec![
@@ -159,5 +220,44 @@ mod tests {
         assert_eq!(view.selected(2)[0].bytes, Some(9));
         assert_eq!(view.free_label(1), "12 B free");
         assert_eq!(view.free_label(0), "Across 2 drives");
+        assert_eq!(view.refreshed_index(Some(&view), 1), Some(1));
+        let refreshed = Snapshot::new(
+            Path::new(""),
+            view.rows.clone(),
+            Default::default(),
+            Default::default(),
+        );
+        assert_eq!(refreshed.refreshed_index(Some(&view), 0), Some(0));
+        assert_eq!(refreshed.refreshed_index(Some(&view), 1), Some(2));
+        assert_eq!(refreshed.refreshed_index(Some(&view), 2), Some(1));
+    }
+
+    #[test]
+    fn a_missing_drive_requires_a_new_selection_even_with_one_drive_left() {
+        let snapshot = |names: &[&str]| Snapshot {
+            shaders: Default::default(),
+            previous: Default::default(),
+            rows: Vec::new(),
+            drives: names
+                .iter()
+                .map(|&name| Drive {
+                    root: name.into(),
+                    name: name.into(),
+                    used: 0,
+                    free: None,
+                })
+                .collect(),
+        };
+        let before = snapshot(&["removed", "kept"]);
+        let remaining = snapshot(&["kept"]);
+        let missing = remaining.refreshed_index(Some(&before), 1);
+        assert_eq!(missing, None);
+        assert_eq!(remaining.choices(missing).len(), 2);
+        assert_eq!(remaining.refreshed_index(Some(&before), 2), Some(1));
+        assert_eq!(remaining.refreshed_index(Some(&before), 0), Some(0));
+        assert_eq!(remaining.refreshed_index(Some(&remaining), -1), None);
+        assert_eq!(remaining.refreshed_index(None, 1), None);
+        let others = snapshot(&["kept", "new"]);
+        assert_eq!(others.refreshed_index(Some(&before), 1), None);
     }
 }

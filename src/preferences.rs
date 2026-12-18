@@ -55,16 +55,51 @@ fn refreshed_toggles(
     current
 }
 
-fn show_storage(ui: &MainWindow, view: &crate::storage::Snapshot, index: usize) {
+fn hide_storage_rows(ui: &MainWindow) {
     let prefs = ui.global::<Preferences>();
+    prefs.set_can_clear_shaders(false);
+    prefs.set_previous_files_available(false);
+    prefs.set_disk_groups(Default::default());
+    prefs.set_storage_total(Default::default());
+}
+
+fn show_storage(ui: &MainWindow, view: &crate::storage::Snapshot, index: Option<usize>) {
+    let prefs = ui.global::<Preferences>();
+    let choices: ModelRc<SharedString> =
+        model(view.choices(index).into_iter().map(Into::into).collect());
+    prefs.set_drive_options(choices.clone());
+    let Some(index) = index else {
+        hide_storage_rows(ui);
+        prefs.set_drive_index(-1);
+        prefs.set_drive_value(i18n::now("Select a drive").into());
+        prefs.set_drive_free(i18n::now("Selected drive unavailable").into());
+        return;
+    };
+    prefs.set_drive_index(index as i32);
+    prefs.set_drive_value(choices.row_data(index).unwrap_or_default());
     let rows = view.selected(index);
+    prefs.set_can_clear_shaders(rows.iter().any(|r| r.can_clear_shaders()));
     let (total, groups) = crate::storage::groups(&rows);
     prefs.set_storage_total(total.into());
     prefs.set_previous_files_available(view.has_previous_files());
-    prefs.set_drive_index(index as i32);
-    prefs.set_drive_options(model(view.choices().into_iter().map(Into::into).collect()));
     prefs.set_drive_free(view.free_label(index).into());
     prefs.set_disk_groups(model(groups));
+}
+
+// A cleanup can fail after unlinking some files. Always measure again before
+// another review and keep the original error visible after the refresh.
+fn reload_storage(root: &Path, cleanup: Result<()>) -> (Option<crate::storage::Snapshot>, String) {
+    let mut status = cleanup.err().map(|e| format!("{e:#}")).unwrap_or_default();
+    match crate::storage::measure(root) {
+        Ok(view) => (Some(view), status),
+        Err(error) => {
+            if !status.is_empty() {
+                status.push('\n');
+            }
+            status.push_str(&format!("{error:#}"));
+            (None, status)
+        }
+    }
 }
 
 pub fn refresh(ui: &MainWindow, root: &Path) -> Result<()> {
@@ -492,37 +527,81 @@ pub fn bind(ui: &MainWindow, root: &Path) -> Result<()> {
             && let Ok(cache) = cached.lock()
             && let Some(view) = cache.as_ref()
         {
-            show_storage(&ui, view, index.max(0) as usize);
+            show_storage(&ui, view, usize::try_from(index).ok());
+            let prefs = ui.global::<Preferences>();
+            if index == 0 && prefs.get_status().as_str() == crate::storage::SPLIT_PREPARATION {
+                prefs.set_status(Default::default());
+            }
         }
     });
-    let measuring = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    p.on_measure(move || {
+    let reviewed = std::rc::Rc::new(std::cell::RefCell::new(
+        crate::storage::ShaderReview::default(),
+    ));
+    let opening = reviewed.clone();
+    let measured = snapshot.clone();
+    let panel = ui.as_weak();
+    p.on_begin_shader_review(move |folder| {
+        let Some(ui) = panel.upgrade() else { return };
+        let prefs = ui.global::<Preferences>();
+        let plan = measured
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .zip(usize::try_from(prefs.get_drive_index()).ok())
+            .map(|(view, index)| view.shader_plan(index, folder.as_str()))
+            .unwrap_or_default();
+        let (learning, astc, gpu) = opening.borrow_mut().begin(plan);
+        prefs.set_shader_learning(learning);
+        prefs.set_shader_textures(astc);
+        prefs.set_shader_driver(gpu);
+    });
+    let preview = reviewed.clone();
+    let panel = ui.as_weak();
+    p.on_preview_shaders(move |keep_learning, textures, driver| {
+        let Some(ui) = panel.upgrade() else { return };
+        let prefs = ui.global::<Preferences>();
+        let (size, paths) = preview.borrow_mut().preview(crate::storage::ShaderOptions {
+            keep_learning,
+            textures,
+            driver,
+        });
+        prefs.set_shader_paths(paths.into());
+        prefs.set_shader_size(size.into());
+    });
+    let measure = move |previous: Result<()>| {
         let Some(ui) = weak.upgrade() else { return };
-        if measuring.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        let prefs = ui.global::<Preferences>();
+        if prefs.get_measuring_storage() || prefs.get_cleaning() {
             return;
         }
-        let prefs = ui.global::<Preferences>();
         prefs.set_measuring_storage(true);
         prefs.set_status(crate::i18n::now("Measuring folders…").into());
-        let (weak, path, measuring) = (weak.clone(), path.clone(), measuring.clone());
+        let (weak, path) = (weak.clone(), path.clone());
         let snapshot = snapshot.clone();
         std::thread::spawn(move || {
-            let result = crate::storage::measure(&path);
+            let (view, status) = reload_storage(&path, previous);
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                measuring.store(false, std::sync::atomic::Ordering::Release);
                 let p = ui.global::<Preferences>();
-                p.set_measuring_storage(false);
-                match result {
-                    Ok(view) => {
-                        show_storage(&ui, &view, 0);
-                        *snapshot.lock().unwrap_or_else(|e| e.into_inner()) = Some(view);
-                        p.set_status("".into());
-                    }
-                    Err(error) => p.set_status(format!("{error:#}").into()),
+                if let Some(view) = &view {
+                    let index = view.refreshed_index(
+                        snapshot.lock().unwrap_or_else(|e| e.into_inner()).as_ref(),
+                        p.get_drive_index(),
+                    );
+                    show_storage(&ui, view, index);
+                } else {
+                    hide_storage_rows(&ui);
+                    p.set_drive_options(Default::default());
+                    p.set_drive_value(Default::default());
+                    p.set_drive_free(Default::default());
                 }
+                *snapshot.lock().unwrap_or_else(|e| e.into_inner()) = view;
+                p.set_status(status.into());
+                p.set_measuring_storage(false);
             });
         });
-    });
+    };
+    let after_clear = measure.clone();
+    p.on_measure(move || measure(Ok(())));
     let (weak, path) = (ui.as_weak(), root.to_owned());
     p.on_clear_cache(move |cache, folder| {
         let Some(ui) = weak.upgrade() else { return };
@@ -530,19 +609,33 @@ pub fn bind(ui: &MainWindow, root: &Path) -> Result<()> {
             return;
         }
         let prefs = ui.global::<Preferences>();
+        if prefs.get_measuring_storage() || prefs.get_cleaning() {
+            return;
+        }
+        let shaders = if cache == "shader-cache" {
+            if prefs.get_drive_index() < 0 {
+                return;
+            }
+            let Some(plan) = reviewed.take().finish() else {
+                return;
+            };
+            Some(plan)
+        } else {
+            None
+        };
         prefs.set_cleaning(true);
         prefs.set_status(crate::i18n::now("Clearing cache…").into());
-        let (weak, path) = (ui.as_weak(), path.clone());
+        let (weak, path, after_clear) = (ui.as_weak(), path.clone(), after_clear.clone());
         let (cache, folder) = (cache.to_string(), PathBuf::from(folder.as_str()));
         std::thread::spawn(move || {
-            let result = crate::storage::clear(&path, &cache, &folder);
+            let result = match shaders {
+                Some((plan, options)) => crate::storage::clear_shaders(&path, &plan, options),
+                None => crate::storage::clear(&path, &cache, &folder),
+            };
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let prefs = ui.global::<Preferences>();
                 prefs.set_cleaning(false);
-                match result {
-                    Ok(()) => prefs.invoke_measure(),
-                    Err(error) => prefs.set_status(format!("{error:#}").into()),
-                }
+                after_clear(result);
             });
         });
     });
@@ -552,6 +645,31 @@ pub fn bind(ui: &MainWindow, root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_clear_refreshes_the_review_and_preserves_the_error() -> Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        fs::create_dir_all(root.join("profiles"))?;
+        let shaders = root.join("work/longshot-builder/shaders");
+        let dir = shaders.join("Stamp/0123456789abcdef");
+        fs::create_dir_all(&dir)?;
+        let first = dir.join("longshot_programs.bin");
+        fs::write(&first, b"program")?;
+        fs::write(dir.join("longshot_vk_pipelines.bin"), b"")?;
+        let folder = shaders.canonicalize()?;
+        let folder = folder.to_str().unwrap();
+        let before = crate::storage::measure(root)?.shader_plan(0, folder);
+        assert_eq!(before.summary().0, "7 B");
+        fs::remove_file(first)?;
+        let (view, status) = reload_storage(root, Err(anyhow::anyhow!("second file busy")));
+        assert_eq!(status, "second file busy");
+        let retry = view.unwrap().shader_plan(0, folder);
+        assert_eq!(retry.summary().0, "0 B");
+        assert!(!retry.summary().1.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn longshotvr_is_on_until_the_player_turns_it_off() {
