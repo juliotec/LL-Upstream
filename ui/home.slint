@@ -108,6 +108,8 @@ component Selector inherits Rectangle {
                 text: root.value;
                 color: Ink.text;
                 font-size: 16px;
+                wrap: root.opens == Popup.version ? word-wrap : no-wrap;
+                max-lines: 2;
                 overflow: elide;
             }
         }
@@ -281,7 +283,7 @@ export component HomePage inherits Rectangle {
     changed shown-menu => {
         if shown-menu == Popup.version || shown-menu == Popup.save || shown-menu == Popup.pack {
             Shell.anchor-x = shown-menu == Popup.version ? version-picker.absolute-position.x : shown-menu == Popup.pack ? pack-picker.absolute-position.x : save-picker.absolute-position.x;
-            Shell.anchor-y = version-picker.absolute-position.y + version-picker.height;
+            Shell.anchor-y = shown-menu == Popup.version ? version-picker.absolute-position.y + version-picker.height : pack-picker.absolute-position.y + pack-picker.height;
         }
     }
     changed focus-request => { launch.focus(); }
@@ -367,26 +369,39 @@ export component HomePage inherits Rectangle {
                     text: Shell.crash-message != "" ? Locale.t("The game\ncrashed.") : Game.playing ? Locale.t("Now playing.") : root.updating ? Locale.t("Update\nready.") : root.installed ? Locale.t("Ready\nto play.") : Locale.t("Build your\ngame.");
                 }
 
-                HorizontalLayout {
-                    spacing: 13px;
-                    padding-top: root.short-window ? 12px : 18px;
-                    padding-bottom: root.short-window ? 4px : 8px;
+                pickers := Rectangle {
+                    private property <bool> stacked: self.width < 600px;
+                    private property <length> gap: 13px;
+                    private property <length> top: root.short-window ? 12px : 18px;
                     max-width: 615px;
+                    height: save-picker.y + save-picker.height + (root.short-window ? 4px : 8px);
 
                     version-picker := Selector {
+                        x: 0px;
+                        y: pickers.top;
+                        width: pickers.stacked ? pickers.width : (pickers.width - 2 * pickers.gap) / 3;
+                        height: max(64px, self.preferred-height);
                         opens: Popup.version;
                         label: Locale.t("VERSION");
-                        value: Game.selected >= 0 ? Game.version-rows[Game.selected].track + " · " + Game.current-tag + Game.version-rows[Game.selected].copy-suffix : Locale.t("Choose version");
+                        value: Game.selected >= 0 ? Game.version-label(Game.version-rows[Game.selected]) : Locale.t("Choose version");
                         clicked => { Shell.popup = Popup.version; }
                     }
 
                     pack-picker := Selector {
+                        x: pickers.stacked ? 0px : version-picker.width + pickers.gap;
+                        y: pickers.stacked ? version-picker.y + version-picker.height + pickers.gap : version-picker.y;
+                        width: (pickers.width - self.x - pickers.gap) / 2;
+                        height: pickers.stacked ? 64px : version-picker.height;
                         opens: Popup.pack;
                         label: Locale.t("MOD PACK");
                         value: Packs.playing == "" ? Locale.t("None") : Packs.playing;
                         clicked => { Shell.popup = Popup.pack; }
                     }
                     save-picker := Selector {
+                        x: pack-picker.x + pack-picker.width + pickers.gap;
+                        y: pack-picker.y;
+                        width: pack-picker.width;
+                        height: pack-picker.height;
                         opens: Popup.save;
                         show-save-picture: Players.slot-index >= 0 && Players.slot-index < Players.slots.length;
                         thumbnail: Players.slots[Players.slot-index].thumbnail;

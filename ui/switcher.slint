@@ -218,7 +218,7 @@ export component Switcher inherits Rectangle {
                     }
                     if Shell.popup == Popup.version: VerticalLayout {
                         for version[i] in Game.version-rows: Choice {
-                            title: version.track + " · " + version.tag + version.copy-suffix;
+                            title: Game.version-label(version);
                             description: version.pack-reason == "" ? version.status : version.pack-reason;
                             enabled: version.pack-reason == "";
                             active: Game.selected == i;

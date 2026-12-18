@@ -333,7 +333,7 @@ pub(crate) fn heart_states(now: u32, max: u32) -> Vec<i32> {
     let total = max.div_ceil(4) as usize;
     let clamped = now.min(max);
     let full = (clamped / 4) as usize;
-    let partial = usize::from(clamped % 4 != 0);
+    let partial = usize::from(!clamped.is_multiple_of(4));
     let empty = total.saturating_sub(full + partial);
     let mut out = Vec::with_capacity(total);
     out.resize(full, 2);

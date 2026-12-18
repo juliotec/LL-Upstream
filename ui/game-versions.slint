@@ -398,7 +398,6 @@ export component VersionsPage inherits Rectangle {
                     font-size: 28px;
                 }
 
-                // (a pull request's or a main build's commit, small, under "PR #2822" or "Main")
                 if root.inspected >= 0 && root.entry.subtitle != "": Note {
                     text: root.entry.subtitle;
                     font-size: 13px;

@@ -73,8 +73,8 @@ export component VersionEntry inherits ListCard {
                         color: Ink.text;
                         font-weight: 750;
                         font-size: 15px;
-                        wrap: root.compact ? word-wrap : no-wrap;
-                        max-lines: root.compact ? 2 : 1;
+                        wrap: word-wrap;
+                        max-lines: 2;
                         overflow: elide;
                     }
                     if root.active: ActiveStar {}
@@ -122,7 +122,7 @@ export component VersionEntry inherits ListCard {
 
         if !root.compact: VersionCell {
             height: root.height;
-            width: 186px;
+            width: min(186px, root.width / 5);
             heading: root.header;
             heading-text: Locale.t("STATUS");
             if !root.header: Text {
@@ -134,6 +134,8 @@ export component VersionEntry inherits ListCard {
                 text: root.entry.update == "" ? root.status-text : root.status-text + "\n" + root.entry.update;
                 color: root.entry.update == "" ? Ink.sage : Ink.gold;
                 font-size: 13px;
+                wrap: word-wrap;
+                max-lines: 3;
                 vertical-alignment: center;
                 overflow: elide;
             }

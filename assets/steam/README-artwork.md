@@ -10,15 +10,13 @@ capsules back in would cut the glyph out of a picture of itself, so the script r
   scales with premultiplied alpha, and a capsule with an alpha channel renders its dark edges wrong
 - `capsulep_600x900.png` — the portrait tile (Gaming Mode on the Deck)
 - `hero_1920x620.png` — the hero strip
-- `logo_998x323.png` — the logo slot (the one slot that keeps real transparency)
+- `logo_998x323.png` — the separate logo for custom banners
 
-**Two older revisions are carried on purpose**, in `previous/` and `older/`: the hero and logo the launcher shipped
-before this change (byte-identical to the copies `main` carries, the release in the field) and the hero and logo the
-Rust port shipped (`5932797e`). `artwork()` compares a grid slot's bytes against all three of its own revisions
-before it removes anything, so a tile written by an installed release gives up its hero and logo to a build's own
-banner instead of holding them forever. A file matching none of them belongs to the player or to Steam and is never
-touched. When the artwork changes again, move what was in `previous/` down to `older/` and copy the release in the
-field's hero and logo into `previous/`; the three tests in `game::steam::hero_art` name each pair.
+Both shortcuts prefer the build’s `longshot_hero.png` and fall back to the bundled hero. The launcher shortcut uses the default version’s build. Each game shortcut uses the build it starts. Both images already include the logo, so the launcher writes a transparent pixel to the logo slot to keep Steam from drawing the shortcut title over the artwork. A custom logo keeps its slot.
+
+The launcher recognizes the current hero and logo and two older revisions in `previous/` and `older/`. It stages each replacement in Steam’s grid folder and checks the original bytes again before replacing the file. If the write fails, Steam keeps the previous image. Files that match none of the shipped revisions stay in place.
+
+When the artwork changes again, move the contents of `previous/` to `older/` and copy the current release’s hero and logo into `previous/`. The upgrade tests in `game::steam::hero_art` cover all three pairs.
 
 **The mark comes from one master.** `scripts/make_artwork.py` draws the glyph from
 `assets/longshot.png` (the same file the game build composes its banner from) and sets `LONGSHOT` under it

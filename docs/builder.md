@@ -121,12 +121,16 @@ older one) shows nothing.
 
 ## Steam tiles
 
-**Settings → Add Longshot Launcher to Steam** adds or removes one tile, "Longshot Launcher", that opens the launcher
-normally (no `--play`), with the launcher's Steam artwork. The checkbox shows whether that tile is in the signed-in
-account's library. A tile for a moved launcher is written again for its new place.
+**Settings → Launcher → Steam** adds or removes a shortcut that opens the launcher without starting the game. The launcher shortcut uses the default version’s `longshot_hero.png`. Each game shortcut uses its own build’s banner. Both fall back to the bundled banner if the build has no usable image.
 
+If you add the launcher before building the game, the launcher checks for a generated banner at startup and when you open Settings. It replaces only the bundled banner.
 
-The launcher writes Steam's `shortcuts.vdf` itself (no builder command). Each tile starts the launcher,
-`--play <version> --profile <folder> --launcher-home <folder>`, and keeps its Steam id when it changes. Tiles an
-earlier launcher pointed at a builder are moved to the launcher when the launcher next writes or checks its shortcuts
-(each time its window opens), keeping their id, art, controller layout and play time.
+Both banners include the Longshot logo. The launcher puts a transparent PNG in Steam’s logo slot so Steam won’t draw the shortcut title or a second logo over the banner. Custom artwork stays in place.
+
+New game shortcuts use the version tag, such as `Longshot · v4.1.0`. Nightlies use the build number and main builds use the short commit ID. Pull request builds include the revision, as in `Longshot · Pull request #2822 · 7d5f9718`, so different revisions keep separate artwork in Steam. Existing shortcuts keep their names when the game updates because Steam uses the name to identify the shortcut.
+
+Steam keeps artwork when you remove a shortcut. If you install the same release twice, the launcher gives the second copy a numbered name such as `Longshot · v4.1.0 (2)` so the copies keep separate artwork. Adding the same installation again for the same profile reuses its previous name when available.
+
+The launcher assigns an icon only when creating a shortcut. To restore a missing icon from an older release, remove the shortcut and add it again. The launcher keeps existing `.ico` files in Steam’s grid folder.
+
+The launcher writes Steam’s `shortcuts.vdf` itself. Game shortcuts start the launcher with `--play <version> --profile <folder> --launcher-home <folder>`. When the launcher finds an older game shortcut that starts the builder directly, it updates the target and keeps the Steam ID, artwork, controller layout and play time.

@@ -70,6 +70,9 @@ export global Game {
     in property <int> last-build-seconds: -1;
     in property <int> last-rebuild-seconds: -1;
     in-out property <[VersionRow]> version-rows;
+    public pure function version-label(row: VersionRow) -> string {
+        return row.title + (row.subtitle == "" ? "" : " · " + row.subtitle) + row.copy-suffix;
+    }
     in-out property <bool> first-run;
     in-out property <string> build-space;
     in-out property <string> first-build-space;

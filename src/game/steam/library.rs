@@ -5,6 +5,7 @@
 use crate::home;
 use anyhow::{Context, Result, ensure};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -136,18 +137,25 @@ struct Claim {
     app: u32,
 }
 
+#[derive(Default)]
 pub(super) struct Shortcuts {
     tiles: Vec<Tile>,
     claims: Vec<Claim>,
+    reservations: BTreeMap<String, String>,
+}
+
+// A title reservation survives removal. Its two fields cannot be mistaken for
+// the four-field relocation record that establishes ownership of a live shortcut.
+fn reservation(line: &str) -> Option<(&str, &str)> {
+    let (title, value) = line.split_once('\t')?;
+    let owner = value.strip_prefix("instance:")?;
+    (!owner.is_empty() && !owner.contains('\t')).then_some((title, owner))
 }
 
 impl Shortcuts {
     pub fn open(library: &Path) -> Option<Self> {
         if !library.try_exists().ok()? {
-            return Some(Self {
-                tiles: vec![],
-                claims: vec![],
-            });
+            return Some(Self::default());
         }
         let library = fs::canonicalize(library).ok()?;
         let tiles = tiles(&read(&library, 16 << 20)?)?;
@@ -159,6 +167,11 @@ impl Shortcuts {
         } else {
             String::new()
         };
+        let reservations = records
+            .lines()
+            .filter_map(reservation)
+            .map(|(title, owner)| (title.to_owned(), owner.to_owned()))
+            .collect();
         let claims = records
             .lines()
             .filter_map(|line| {
@@ -180,7 +193,11 @@ impl Shortcuts {
                 })
             })
             .collect();
-        Some(Self { tiles, claims })
+        Some(Self {
+            tiles,
+            claims,
+            reservations,
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -294,9 +311,28 @@ impl Shortcuts {
             .map(|t| (t.exe.clone(), t.app))
     }
 
-    /// The builder relocates by title. A new installation must never borrow a
-    /// title Steam already has or the builder still claims for another installation.
-    pub fn available_title(&self, base: &str) -> String {
+    /// Steam keeps artwork after removal. Only the same installation and profile
+    /// can reuse a reserved title. A renamed live shortcut still needs its original title.
+    pub fn available_title(&self, base: &str, owner: &str) -> String {
+        let taken = |name: &str| {
+            self.tiles.iter().any(|tile| tile.name == name)
+                || self.claims.iter().any(|claim| {
+                    claim.name == name && self.tiles.iter().any(|tile| tile.app == claim.app)
+                })
+        };
+        // An unrelated shortcut may have occupied the base title on the first add.
+        for (title, saved) in &self.reservations {
+            if saved != owner {
+                continue;
+            }
+            let numbered = title.strip_suffix(')').and_then(|s| s.rsplit_once(" ("));
+            if (title == base
+                || numbered.is_some_and(|(name, n)| name == base && n.parse::<u32>().is_ok()))
+                && !taken(title)
+            {
+                return title.clone();
+            }
+        }
         (1..)
             .map(|n| {
                 if n == 1 {
@@ -305,10 +341,7 @@ impl Shortcuts {
                     format!("{base} ({n})")
                 }
             })
-            .find(|candidate| {
-                !self.tiles.iter().any(|t| &t.name == candidate)
-                    && !self.claims.iter().any(|c| &c.name == candidate)
-            })
+            .find(|candidate| !self.reservations.contains_key(candidate) && !taken(candidate))
             .expect("finite shortcut collection")
     }
 }
@@ -709,12 +742,41 @@ fn back_up(path: &Path) {
     }
 }
 
+/// Steam reads an unquoted .ico path. A previous shortcut may have left a custom icon here.
+fn install_icon(path: &Path, id: u32) -> Result<String> {
+    let grid = path
+        .parent()
+        .context("Missing Steam configuration folder.")?
+        .join("grid");
+    let icon = grid.join(format!("{id}_icon.ico"));
+    let value = crate::fsx::plain(&icon)
+        .to_str()
+        .context("Steam requires a Unicode path.")?
+        .to_owned();
+    if !icon.try_exists()? {
+        fs::create_dir_all(&grid)?;
+        let mut temp = tempfile::NamedTempFile::new_in(&grid)?;
+        temp.write_all(include_bytes!("../../../assets/longshot-hero.ico"))?;
+        temp.persist_noclobber(&icon).map_err(|e| e.error)?;
+    }
+    ensure!(crate::players::is_file(&icon), "Invalid Steam icon file.");
+    Ok(value)
+}
+
 /// A new tile `title` starting `exe` with `options` (as launcher_command makes them) added to the library at `path`,
 /// claimed in the relocation note: its id. `title` must be free (Shortcuts::available_title).
-pub(super) fn add_tile(path: &Path, title: &str, exe: &str, options: &str) -> Result<u32> {
+pub(super) fn add_tile(
+    path: &Path,
+    title: &str,
+    exe: &str,
+    options: &str,
+    owner: Option<&str>,
+) -> Result<u32> {
     use super::vdf::{Map, Value};
     ensure!(
-        !title.contains(['\t', '\r', '\n']) && !exe.contains(['\t', '\r', '\n']),
+        !title.contains(['\t', '\r', '\n'])
+            && !exe.contains(['\t', '\r', '\n'])
+            && owner.is_none_or(|s| !s.contains(['\t', '\r', '\n'])),
         "The shortcut name or location cannot be recorded in Steam's relocation note."
     );
     let path = if path.try_exists()? {
@@ -736,6 +798,14 @@ pub(super) fn add_tile(path: &Path, title: &str, exe: &str, options: &str) -> Re
             .any(|(_, v)| matches!(v, Value::Map(t) if t.str("AppName") == title)),
         "Steam already has a game called {title}."
     );
+    let (note, prior) = read_note(&path)?;
+    ensure!(
+        !prior
+            .lines()
+            .filter_map(reservation)
+            .any(|(name, saved)| name == title && Some(saved) != owner),
+        "Another installation reserved this Steam shortcut title. Please retry."
+    );
     let id = app_id(exe, title);
     // The first free key, not the count: two tiles under one key would lose one when read back.
     let key = (0..)
@@ -748,6 +818,10 @@ pub(super) fn add_tile(path: &Path, title: &str, exe: &str, options: &str) -> Re
         .transpose()?
         .unwrap_or_default();
     let s = |v: &str| Value::Str(v.to_owned());
+    let icon = install_icon(&path, id).unwrap_or_else(|error| {
+        eprintln!("Steam shortcut icon: {error}");
+        String::new()
+    });
     shortcuts.0.push((
         key,
         Value::Map(Map(vec![
@@ -755,7 +829,7 @@ pub(super) fn add_tile(path: &Path, title: &str, exe: &str, options: &str) -> Re
             ("AppName".into(), s(title)),
             ("Exe".into(), s(exe)),
             ("StartDir".into(), s(&start_dir)),
-            ("icon".into(), s("")),
+            ("icon".into(), Value::Str(icon)),
             ("ShortcutPath".into(), s("")),
             ("LaunchOptions".into(), s(options)),
             ("IsHidden".into(), Value::Int(0)),
@@ -771,14 +845,20 @@ pub(super) fn add_tile(path: &Path, title: &str, exe: &str, options: &str) -> Re
             ("tags".into(), Value::Map(Map::default())),
         ])),
     ));
-    let (note, prior) = read_note(&path)?;
     let mut records: String = prior
         .lines()
         .filter(|line| line.split('\t').next() != Some(title))
         .map(|line| format!("{line}\n"))
         .collect();
     records.push_str(&format!("{title}\t{exe}\t{}\t{exe}\n", id as i32));
-    // The note first: a crash between leaves a claim that costs nothing, never a tile no note claims.
+    if let Some(owner) = owner {
+        records.push_str(&format!("{title}\tinstance:{owner}\n"));
+    }
+    ensure!(
+        records.len() <= 1 << 20,
+        "The Steam relocation note is too large."
+    );
+    // Publish the note first so a crash cannot leave an unclaimed shortcut.
     let prior_bytes = note.exists().then_some(prior.as_bytes());
     publish(&note, prior_bytes, records.as_bytes())?;
     back_up(&path);
@@ -792,7 +872,7 @@ pub(super) fn add_tile(path: &Path, title: &str, exe: &str, options: &str) -> Re
     Ok(id)
 }
 
-/// Our tile `title` (`id`) taken out of the library at `path` and its note (its art stays in the grid folder).
+/// Remove the shortcut and its live claim. Keep the title reservation alongside its artwork.
 pub(super) fn remove_tile(path: &Path, title: &str, id: u32) -> Result<()> {
     use super::vdf::Value;
     let path = fs::canonicalize(path)?;
@@ -995,6 +1075,101 @@ mod tests {
     }
 
     #[test]
+    fn copies_of_one_release_keep_their_steam_ids_after_removal() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path();
+        let path = home.join("shortcuts.vdf");
+        let profile = home.join("profiles/default");
+        let a = home.join("versions/a");
+        let b = home.join("versions/b");
+        for folder in [&a, &b] {
+            crate::game::fake_listed_version(folder, "v4.1.0")?;
+        }
+        let add = |folder: &Path| -> Result<_> {
+            let library = Shortcuts::open(&path).unwrap();
+            let version = crate::game::versions::selected(home, Some(folder))?;
+            let (title, owner) =
+                super::super::game_title_and_owner(&library, "Longshot", &version, &profile);
+            let builder = folder.join(crate::game::process::executable());
+            let (exe, options) = launcher_command(&builder, &profile, home)?;
+            let id = add_tile(&path, &title, &exe, &options, Some(&owner))?;
+            Ok((title, id))
+        };
+        let first = add(&a)?;
+        assert_eq!(first.0, "Longshot · v4.1.0");
+        remove_tile(&path, &first.0, first.1)?;
+        let removed = Shortcuts::open(&path).unwrap();
+        assert!(removed.is_empty() && removed.claims.is_empty());
+        assert!(add_tile(&path, &first.0, "launcher", "--play second", Some("second")).is_err());
+        let second = add(&b)?;
+        assert_ne!(first.1, second.1);
+        assert_eq!(second.0, "Longshot · v4.1.0 (2)");
+
+        // Steam removes the second copy without touching the relocation note.
+        fs::write(&path, shortcuts(&[]))?;
+        assert_eq!(add(&b)?, second);
+        assert_eq!(add(&a)?, first);
+        Ok(())
+    }
+
+    #[test]
+    fn a_numbered_shortcut_keeps_its_id_when_the_base_title_becomes_free() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("shortcuts.vdf");
+        let base = "Longshot · v4.1.0";
+        fs::write(&path, shortcuts(&[(base, "other", 42, "")]))?;
+        let title = Shortcuts::open(&path)
+            .unwrap()
+            .available_title(base, "game");
+        let id = add_tile(&path, &title, "launcher", "--play game", Some("game"))?;
+        fs::write(&path, shortcuts(&[]))?;
+        let available = Shortcuts::open(&path)
+            .unwrap()
+            .available_title(base, "game");
+        assert_eq!(available, title);
+        assert_eq!(app_id("launcher", &available), id);
+        Ok(())
+    }
+
+    #[test]
+    fn removing_a_shortcut_in_steam_frees_its_title_for_reuse() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("shortcuts.vdf");
+        let base = "Longshot · v4.1.0";
+        // Start with an older launcher’s four-field claim, which has no reservation.
+        let id = add_tile(&path, base, "launcher", "--play game", None)?;
+        for _ in 0..2 {
+            // Steam removes the shortcut without updating Longshot's relocation note.
+            fs::write(&path, shortcuts(&[]))?;
+            let title = Shortcuts::open(&path)
+                .unwrap()
+                .available_title(base, "game");
+            assert_eq!(title, base);
+            assert_eq!(
+                add_tile(&path, &title, "launcher", "--play game", Some("game"))?,
+                id
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn renaming_a_shortcut_in_steam_keeps_both_titles_reserved() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("shortcuts.vdf");
+        let base = "Longshot · v4.1.0";
+        let id = add_tile(&path, base, "launcher", "--play game", Some("game"))?;
+        fs::write(
+            &path,
+            shortcuts(&[("Custom", "launcher", id, "--play game")]),
+        )?;
+        let library = Shortcuts::open(&path).unwrap();
+        assert_eq!(library.available_title(base, "game"), format!("{base} (2)"));
+        assert_eq!(library.available_title("Custom", "game"), "Custom (2)");
+        Ok(())
+    }
+
+    #[test]
     fn instances_in_the_same_profile_own_distinct_steam_shortcuts() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let old = tmp.path().join("old/Longshot");
@@ -1043,7 +1218,10 @@ mod tests {
             shortcuts.owned(&old, &different, "Longshot (Renamed)"),
             [(other_profile.into(), profile_id)]
         );
-        assert_eq!(shortcuts.available_title(title), format!("{title} (2)"));
+        assert_eq!(
+            shortcuts.available_title(title, "other"),
+            format!("{title} (2)")
+        );
         Ok(())
     }
 
@@ -1301,6 +1479,36 @@ mod tests {
     }
 
     #[test]
+    fn game_and_launcher_shortcuts_use_the_hero_icon_and_preserve_custom_art() -> Result<()> {
+        use super::super::vdf::parse;
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("shortcuts.vdf");
+        let exe = "launcher";
+        let game = add_tile(&path, "Longshot", exe, "--play game", None)?;
+        let launcher = add_tile(&path, "Longshot Launcher", exe, "", None)?;
+        let original = fs::read(&path)?;
+        let mut root = parse(&original)?;
+        let entries = root.map_mut("shortcuts");
+        for (key, id) in [("0", game), ("1", launcher)] {
+            let icon = Path::new(entries.map_mut(key).str("icon"));
+            assert_eq!(
+                icon.file_name().unwrap().to_str().unwrap(),
+                format!("{id}_icon.ico")
+            );
+            assert_eq!(
+                fs::read(icon)?,
+                include_bytes!("../../../assets/longshot-hero.ico").as_slice()
+            );
+        }
+        let icon = PathBuf::from(entries.map_mut("0").str("icon"));
+        fs::write(&icon, b"custom")?;
+        remove_tile(&path, "Longshot", game)?;
+        assert_eq!(add_tile(&path, "Longshot", exe, "--play game", None)?, game);
+        assert_eq!(fs::read(icon)?, b"custom");
+        Ok(())
+    }
+
+    #[test]
     fn a_new_tile_starts_the_launcher_and_comes_out_again() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path();
@@ -1312,7 +1520,7 @@ mod tests {
         let external = ("Other", "/custom/game", 42, "custom --option");
         fs::write(&vdf, shortcuts(&[external]))?;
         let (exe, options) = launcher_command(&builder, &profile, root)?;
-        let id = add_tile(&vdf, "Longshot · a", &exe, &options)?;
+        let id = add_tile(&vdf, "Longshot · a", &exe, &options, None)?;
         assert_eq!(id, app_id(&exe, "Longshot · a"));
         let library = Shortcuts::open(&vdf).unwrap();
         assert_eq!(library.tiles.len(), 2);
@@ -1329,10 +1537,10 @@ mod tests {
             [("Longshot · a".into(), id)]
         );
         assert!(
-            add_tile(&vdf, "Longshot · a", &exe, &options).is_err(),
+            add_tile(&vdf, "Longshot · a", &exe, &options, None).is_err(),
             "a name taken"
         );
-        let launcher = add_tile(&vdf, "Longshot Launcher", &exe, "")?;
+        let launcher = add_tile(&vdf, "Longshot Launcher", &exe, "", None)?;
         let library = Shortcuts::open(&vdf).unwrap();
         assert_eq!(
             library.claimed("Longshot Launcher"),

@@ -117,23 +117,41 @@ mod windowed;
 mod wizard;
 pub use actions::bind;
 
-/// A version's title and the small line under it: a nightly's number and commit; a pull request's "PR #2822" and a
-/// main build's "Main", each with its commit underneath; a stable release's tag. `t` translates.
-fn version_title(tag: &str, t: impl Fn(&str) -> String) -> (String, String) {
-    let commit = || tag.rsplit('-').next().unwrap_or_default().to_owned();
-    match channel::Channel::of(tag) {
-        channel::Channel::PullRequest => match channel::tag_pr(tag) {
-            Some(number) => (t("PR #{0}").replace("{0}", &number.to_string()), commit()),
-            None => (tag.to_owned(), String::new()),
-        },
-        channel::Channel::Main => (t("Main"), commit()),
-        _ => match tag.strip_prefix("nightly-").and_then(|s| s.split_once('-')) {
-            Some((build, revision)) => (
-                format!("{} {build} · {revision}", t("Nightly")),
-                String::new(),
-            ),
-            None => (tag.to_owned(), String::new()),
-        },
+struct VersionLabel<'a> {
+    channel: channel::Channel,
+    name: String,
+    revision: &'a str,
+}
+
+fn version_label(tag: &str, t: impl Fn(&str) -> String) -> VersionLabel<'_> {
+    use channel::Channel;
+    let channel = Channel::of(tag);
+    let (_, rest) = tag.split_once('-').unwrap_or_default();
+    let (name, revision) = match (channel, rest.split_once('-')) {
+        (Channel::Nightly, Some((build, revision))) => {
+            (format!("{} {build}", t("Nightly")), revision)
+        }
+        (Channel::PullRequest, Some((number, revision))) => (
+            t("Pull request #{0}").replace("{0}", number.trim_start_matches('0')),
+            revision,
+        ),
+        (Channel::Main, _) if !rest.is_empty() => (t("Main"), rest),
+        _ => (tag.to_owned(), ""),
+    };
+    VersionLabel {
+        channel,
+        name,
+        revision,
+    }
+}
+
+impl VersionLabel<'_> {
+    fn into_title(self) -> (String, String) {
+        if self.channel == channel::Channel::Nightly {
+            (format!("{} · {}", self.name, self.revision), String::new())
+        } else {
+            (self.name, self.revision.to_owned())
+        }
     }
 }
 
@@ -539,8 +557,12 @@ fn refresh_rows(ui: &MainWindow, home_dir: &Path) {
                     SharedString::default()
                 };
                 let inspected = details.is_some_and(|v| v.folder == version.folder);
-                let pull = channel::tag_pr(&version.tag).and_then(|_| pull_notes.get(&version.tag));
-                let (title, subtitle) = version_title(&version.tag, t);
+                let label = version_label(&version.tag, t);
+                let pull = pull_notes
+                    .get(&version.tag)
+                    .filter(|_| label.channel == channel::Channel::PullRequest);
+                let track = label.channel.label();
+                let (title, subtitle) = label.into_title();
                 crate::VersionRow {
                     benchmark: usage.benchmark,
                     vr: usage.set,
@@ -588,7 +610,7 @@ fn refresh_rows(ui: &MainWindow, home_dir: &Path) {
                     title: title.into(),
                     subtitle: subtitle.into(),
                     tag: version.tag.as_str().into(),
-                    track: channel(&version.tag).into(),
+                    track: track.into(),
                     status: status.into(),
                     size: sizes
                         .get(&version.folder)
@@ -838,18 +860,26 @@ mod tag_tests {
     #[test]
     fn a_pull_request_and_a_main_build_are_titled_by_what_they_are_with_the_commit_under() {
         let t = |key: &str| key.to_owned();
-        let title = |tag: &str| super::version_title(tag, t);
+        let title = |tag: &str| super::version_label(tag, t).into_title();
         assert_eq!(
             title("pr-2822-7d5f9718"),
-            ("PR #2822".into(), "7d5f9718".into())
+            ("Pull request #2822".into(), "7d5f9718".into())
         );
+        assert_eq!(title("pr-02822-7d5f9718"), title("pr-2822-7d5f9718"));
         assert_eq!(title("main-7d5f9718"), ("Main".into(), "7d5f9718".into()));
         assert_eq!(
             title("nightly-70-1a2b3c4d"),
             ("Nightly 70 · 1a2b3c4d".into(), String::new())
         );
+        assert_eq!(
+            title("nightly-70-1a2b3c4d-dirty"),
+            ("Nightly 70 · 1a2b3c4d-dirty".into(), String::new())
+        );
         assert_eq!(title("v3.1.0"), ("v3.1.0".into(), String::new()));
-        // (a tag that only looks like one: as it is)
+        assert_eq!(
+            title("nightly-x-1a2b3c4d"),
+            ("nightly-x-1a2b3c4d".into(), String::new())
+        );
         assert_eq!(title("pr-222"), ("pr-222".into(), String::new()));
         let german = |key: &str| {
             if key == "Main" {
@@ -859,7 +889,7 @@ mod tag_tests {
             }
         };
         assert_eq!(
-            super::version_title("main-7d5f9718", german).0,
+            super::version_label("main-7d5f9718", german).into_title().0,
             "Hauptzweig"
         );
     }
