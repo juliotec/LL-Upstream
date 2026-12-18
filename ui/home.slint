@@ -18,6 +18,7 @@ import { Players } from "players.slint";
 import { SavePicture } from "saves.slint";
 import { Updates } from "updates.slint";
 import { GraphicsDriver } from "graphics-driver.slint";
+import { ResizableBar } from "resizable-bar.slint";
 
 import { Shell, Popup, NewsPost } from "shell-model.slint";
 export { Shell, Popup }
@@ -330,10 +331,25 @@ export component HomePage inherits Rectangle {
             secondary => { GraphicsDriver.dismiss-banner(); }
             primary => { GraphicsDriver.open = true; }
         }
+        bar-banner := Banner {
+            visible: ResizableBar.offered && !ResizableBar.dismissed;
+            x: left.inset;
+            y: driver-banner.visible ? driver-banner.y + driver-banner.height + 8px
+                : banner.visible ? banner.y + banner.height + 8px : Ink.page-top(root.width);
+            width: left.width - 2 * left.inset;
+            kicker: Locale.t("RESIZABLE BAR");
+            text: Locale.t("Resizable BAR is off, which significantly hurts performance in Longshot and other games. If your PC supports it, you can turn it on in the BIOS.");
+            secondary-label: Locale.t("Dismiss");
+            primary-label: Locale.t("Learn more");
+            secondary => { ResizableBar.dismiss-banner(); }
+            primary => { Shell.open-post("https://longshot.magicbean.dev/help/resizable-bar/"); }
+        }
         available := ScrollView {
             private property <length> inset: Ink.page-top(root.width);
             x: left.inset;
-            y: driver-banner.visible ? driver-banner.y + driver-banner.height : banner.visible ? banner.y + banner.height : 0px;
+            y: bar-banner.visible ? bar-banner.y + bar-banner.height
+                : driver-banner.visible ? driver-banner.y + driver-banner.height
+                : banner.visible ? banner.y + banner.height : 0px;
             width: left.width - 2 * left.inset;
             height: max(0px, facts.y - self.y);
             end-padding: 0px;

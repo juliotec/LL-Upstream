@@ -12,6 +12,7 @@ use std::{path::PathBuf, thread};
 
 #[cfg(target_os = "linux")]
 mod linux;
+mod resizable_bar;
 #[cfg(any(windows, test))]
 mod windows;
 
@@ -45,6 +46,9 @@ struct Gpu {
     /// "Mesa 25.0.7-0ubuntu0.24.04.2", or "570.153.02" for NVIDIA's own driver. Only Linux asks.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     info: String,
+    /// What the Resizable BAR banner reads (`resizable_bar`): a separate card, and whether the processor reaches only
+    /// a small window of its memory.
+    bar: resizable_bar::Card,
 }
 
 /// One part of the instructions. The text is translated by the dialog.
@@ -66,21 +70,30 @@ struct Report {
     steps: Vec<Step>,
 }
 
-/// Every GPU the Vulkan loader hands the game: none when there is no loader.
+/// A debug build's made-up driver for the driver banner (`LONGSHOT_FAKE_GRAPHICS_DRIVER`): the Resizable BAR banner
+/// still reads the real cards.
+#[cfg(all(debug_assertions, target_os = "linux"))]
+fn fake_drivers() -> Option<Vec<Gpu>> {
+    // "Mesa 24.0" or "NVIDIA 535.183.01".
+    let fake = std::env::var_os("LONGSHOT_FAKE_GRAPHICS_DRIVER")?;
+    let fake = fake.to_string_lossy();
+    let nvidia = fake.strip_prefix("NVIDIA ");
+    Some(vec![Gpu {
+        vendor: 0,
+        device: 0,
+        nvidia_proprietary: nvidia.is_some(),
+        info: nvidia.unwrap_or(&fake).to_owned(),
+        bar: resizable_bar::Card::default(),
+    }])
+}
+#[cfg(not(all(debug_assertions, target_os = "linux")))]
+fn fake_drivers() -> Option<Vec<Gpu>> {
+    None
+}
+
+/// Every GPU the Vulkan loader hands the game: none when there is no loader. One enumeration serves both banners.
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 fn gpus() -> Vec<Gpu> {
-    #[cfg(all(debug_assertions, target_os = "linux"))]
-    if let Some(fake) = std::env::var_os("LONGSHOT_FAKE_GRAPHICS_DRIVER") {
-        // "Mesa 24.0" or "NVIDIA 535.183.01".
-        let fake = fake.to_string_lossy();
-        let nvidia = fake.strip_prefix("NVIDIA ");
-        return vec![Gpu {
-            vendor: 0,
-            device: 0,
-            nvidia_proprietary: nvidia.is_some(),
-            info: nvidia.unwrap_or(&fake).to_owned(),
-        }];
-    }
     // The loader is optional. No device or window is created; the instance outlives every handle read.
     unsafe {
         let Ok(entry) = Entry::load() else {
@@ -103,7 +116,16 @@ fn gpus() -> Vec<Gpu> {
             {
                 continue;
             }
+            let memory = instance.get_physical_device_memory_properties(device);
             found.push(Gpu {
+                bar: resizable_bar::Card::new(
+                    props.device_type,
+                    props.api_version,
+                    props.vendor_id,
+                    props.device_id,
+                    memory.memory_heaps_as_slice(),
+                    memory.memory_types_as_slice(),
+                ),
                 vendor: props.vendor_id,
                 device: props.device_id,
                 nvidia_proprietary: driver.driver_id == vk::DriverId::NVIDIA_PROPRIETARY,
@@ -172,11 +194,18 @@ pub fn bind(ui: &MainWindow, root: PathBuf) {
         }
         let _ = home::patch_settings(&settings_root, &json!({ DISMISSED: keys }));
     });
+    resizable_bar::bind(ui, root.clone());
     let weak = ui.as_weak();
     thread::spawn(move || {
+        let gpus = gpus();
+        resizable_bar::offer(
+            &weak,
+            &root,
+            &gpus.iter().map(|g| g.bar.clone()).collect::<Vec<_>>(),
+        );
         let dismissed = dismissed(&root);
         let dismissed: Vec<&str> = dismissed.iter().map(String::as_str).collect();
-        let Some(report) = find(&gpus(), &dismissed) else {
+        let Some(report) = find(fake_drivers().as_deref().unwrap_or(&gpus), &dismissed) else {
             return;
         };
         let _ = slint::invoke_from_event_loop(move || {

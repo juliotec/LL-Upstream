@@ -2113,6 +2113,8 @@
   "Install your system's updates, then restart your PC. That is usually enough.": "システムのアップデートをインストールしてから、PC を再起動してください。通常はこれで十分です。",
   "Learn more": "詳しく見る",
   "{0} is out of date. A newer one fixes crashes and stutter in games.": "{0} は古くなっています。新しいバージョンでは、ゲームのクラッシュやカクつきが修正されます。",
+  "RESIZABLE BAR": "RESIZABLE BAR",
+  "Resizable BAR is off, which significantly hurts performance in Longshot and other games. If your PC supports it, you can turn it on in the BIOS.": "Resizable BAR がオフになっているため、Longshot やほかのゲームのパフォーマンスが大きく下がります。PC が対応していれば、BIOS でオンにできます。",
   "STILL OLD? GET A NEWER DRIVER": "まだ古い場合は、新しいドライバーを入手",
   "The launcher runs in Flatpak, which brings its own Mesa. Update it, then restart the launcher.": "ランチャーは Flatpak で動作しており、専用の Mesa が含まれています。更新してから、ランチャーを再起動してください。",
   "To stop using it later:": "あとで使うのをやめるには:",

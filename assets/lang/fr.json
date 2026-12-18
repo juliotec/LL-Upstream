@@ -2207,6 +2207,8 @@
   "Install your system's updates, then restart your PC. That is usually enough.": "Installez les mises à jour de votre système, puis redémarrez le PC. C'est généralement suffisant.",
   "Learn more": "En savoir plus",
   "{0} is out of date. A newer one fixes crashes and stutter in games.": "{0} est obsolète. Une version plus récente corrige des plantages et des saccades dans les jeux.",
+  "RESIZABLE BAR": "RESIZABLE BAR",
+  "Resizable BAR is off, which significantly hurts performance in Longshot and other games. If your PC supports it, you can turn it on in the BIOS.": "Resizable BAR est désactivé, ce qui réduit fortement les performances de Longshot et d'autres jeux. Si votre PC le prend en charge, vous pouvez l'activer dans le BIOS.",
   "STILL OLD? GET A NEWER DRIVER": "TOUJOURS ANCIEN ? OBTENEZ UN PILOTE PLUS RÉCENT",
   "The launcher runs in Flatpak, which brings its own Mesa. Update it, then restart the launcher.": "Le lanceur s'exécute dans Flatpak, qui apporte son propre Mesa. Mettez-le à jour, puis redémarrez le lanceur.",
   "To stop using it later:": "Pour arrêter de l'utiliser plus tard :",

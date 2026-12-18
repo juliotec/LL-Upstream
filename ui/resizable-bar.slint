@@ -1,0 +1,13 @@
+// The graphics card's Resizable BAR (Smart Access Memory) is off: the processor reaches only a 256 MB window of its
+// memory, and Longshot can run much slower.
+export global ResizableBar {
+    // Which card it is, "1002:73df", which a dismissal remembers.
+    in property <string> key;
+    in property <bool> offered;
+    in-out property <bool> dismissed;
+    callback dismiss();
+    public function dismiss-banner() {
+        dismissed = true;
+        dismiss();
+    }
+}

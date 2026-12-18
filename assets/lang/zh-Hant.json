@@ -2113,6 +2113,8 @@
   "Install your system's updates, then restart your PC. That is usually enough.": "安裝系統更新，然後重新啟動電腦。通常這樣就夠了。",
   "Learn more": "瞭解更多",
   "{0} is out of date. A newer one fixes crashes and stutter in games.": "{0} 已過時。較新的版本可修正遊戲中的當機和卡頓。",
+  "RESIZABLE BAR": "RESIZABLE BAR",
+  "Resizable BAR is off, which significantly hurts performance in Longshot and other games. If your PC supports it, you can turn it on in the BIOS.": "Resizable BAR 已關閉，會明顯降低 Longshot 和其他遊戲的效能。如果電腦支援，可以在 BIOS 中開啟它。",
   "STILL OLD? GET A NEWER DRIVER": "仍然太舊？取得較新的驅動程式",
   "The launcher runs in Flatpak, which brings its own Mesa. Update it, then restart the launcher.": "啟動器正在 Flatpak 中執行，它自帶 Mesa。請更新它，然後重新啟動啟動器。",
   "To stop using it later:": "之後要停止使用：",

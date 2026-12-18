@@ -205,6 +205,7 @@ mod tests {
             device: 1,
             nvidia_proprietary: false,
             info: String::new(),
+            bar: Default::default(),
         }
     }
     fn adapter(vendor: Vendor, date: NaiveDate) -> Adapter {
