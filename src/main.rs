@@ -272,7 +272,7 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
     }
     let downloads = game::bind(&ui, root.clone());
     update::bind(&ui, root.clone());
-    window_events::bind(&ui, root.clone());
+    let window_geometry = window_events::bind(&ui, root.clone());
     mods::bind(&ui, &root);
     modpacks::bind(&ui, &root);
     logbook::bind(&ui, &root);
@@ -381,26 +381,7 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
             _ => ui.invoke_navigate(Page::Home),
         }
     }));
-    let weak = ui.as_weak();
-    ui.window().on_close_requested(move || {
-        let Some(ui) = weak.upgrade() else { return CloseRequestResponse::HideWindow };
-        if ui.get_page() == Page::Launch { ui.global::<Game>().set_show_log(false); }
-        if busy(&ui) {
-            let game = ui.global::<Game>();
-            if game.get_busy() && game.get_step() == GameStep::Building {
-                ui.set_close_after_stop(true);
-                ui.set_asking_to_stop(true);
-            } else {
-                busy_notice(&ui, crate::i18n::now("An operation is in progress. Let it finish or cancel it before closing the launcher."));
-            }
-            CloseRequestResponse::KeepWindowShown
-        } else if ui.global::<Game>().get_playing() && let error = ui.global::<Game>().invoke_stop_launch_preparation() && !error.is_empty() {
-            ui.set_notice(error);
-            CloseRequestResponse::KeepWindowShown
-        } else {
-            CloseRequestResponse::HideWindow
-        }
-    });
+    bind_close_requested(&ui, window_geometry.clone());
     ui.global::<Game>().on_confirm_stop(with_window!(ui, |ui| {
         ui.set_close_after_stop(false);
         ui.set_asking_to_stop(true);
@@ -464,16 +445,61 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
     let tv = controller::tv_mode();
     ui.set_tv_mode(tv);
     ui.window().set_fullscreen(tv);
+    window_geometry.restore(&ui);
     if ui.get_page() == Page::Home {
         focus_home_at_start(&ui, has_window_size);
     }
     let result = ui.run();
+    // Flush any pending window geometry when exit bypassed on_close_requested (e.g. updater
+    // calling quit_event_loop) before releasing the instance lock (#382 F8).
+    window_geometry.flush_pending();
     drop(downloads);
     result?;
     drop(ui);
     diagnostics::event("Launcher closed");
     drop(instance);
     update::restart_if_needed()
+}
+
+/// Installs the production `on_close_requested` handler so both the live window and unit tests
+/// exercise the exact same busy-check and window-geometry flush path (#382 F11).
+pub(crate) fn bind_close_requested(
+    ui: &MainWindow,
+    close_geometry: window_events::WindowGeometryTracker,
+) {
+    let weak = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        let Some(ui) = weak.upgrade() else {
+            return CloseRequestResponse::HideWindow;
+        };
+        if ui.get_page() == Page::Launch {
+            ui.global::<Game>().set_show_log(false);
+        }
+        if busy(&ui) {
+            let game = ui.global::<Game>();
+            if game.get_busy() && game.get_step() == GameStep::Building {
+                ui.set_close_after_stop(true);
+                ui.set_asking_to_stop(true);
+            } else {
+                busy_notice(
+                    &ui,
+                    crate::i18n::now(
+                        "An operation is in progress. Let it finish or cancel it before closing the launcher.",
+                    ),
+                );
+            }
+            CloseRequestResponse::KeepWindowShown
+        } else if ui.global::<Game>().get_playing()
+            && let error = ui.global::<Game>().invoke_stop_launch_preparation()
+            && !error.is_empty()
+        {
+            ui.set_notice(error);
+            CloseRequestResponse::KeepWindowShown
+        } else {
+            close_geometry.flush(&ui);
+            CloseRequestResponse::HideWindow
+        }
+    });
 }
 
 /// Moves the focus to Home's main button, once the window has its size. Slint scrolls a focused control into view: in the

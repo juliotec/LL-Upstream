@@ -4,7 +4,9 @@ A release AppImage also exercises the interactive install and portable choices.
 """
 
 from contextlib import contextmanager
+import ctypes
 import filecmp
+import functools
 import hashlib
 import json
 import os
@@ -253,6 +255,99 @@ esac
     assert all(" install " not in line and " allow " not in line for line in calls.read_text().splitlines())
 
 
+def window_bounds(env, window):
+    geometry = dict(line.split("=", 1) for line in
+                    x(env, "getwindowgeometry", "--shell", window).splitlines())
+    return tuple(int(geometry[key]) for key in ("X", "Y", "WIDTH", "HEIGHT"))
+
+
+class ConfigureEvent(ctypes.Structure):
+    """Xlib's XConfigureEvent, padded to the size of its XEvent union."""
+    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+                ("display", ctypes.c_void_p), ("event", ctypes.c_ulong), ("window", ctypes.c_ulong),
+                ("x", ctypes.c_int), ("y", ctypes.c_int), ("width", ctypes.c_int),
+                ("height", ctypes.c_int), ("border_width", ctypes.c_int), ("above", ctypes.c_ulong),
+                ("override_redirect", ctypes.c_int), ("pad", ctypes.c_long * 24)]
+
+
+@functools.cache
+def x_display(name):
+    """Xlib and a connection kept until this script ends. Xvfb resets once its last client leaves, and a
+    launcher started at that moment cannot connect."""
+    xlib = ctypes.CDLL("libX11.so.6")
+    xlib.XOpenDisplay.argtypes, xlib.XOpenDisplay.restype = [ctypes.c_char_p], ctypes.c_void_p
+    xlib.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long,
+                                ctypes.POINTER(ConfigureEvent)]
+    xlib.XFlush.argtypes = [ctypes.c_void_p]
+    display = xlib.XOpenDisplay(os.fsencode(name))
+    assert display, "Cannot open the test display"
+    return xlib, display
+
+
+def move_like_window_manager(env, window, left, top):
+    """Moves a window and tells it so, as ICCCM asks of a window manager: Xvfb has none, and winit
+    reports a move only from that message."""
+    x(env, "windowmove", "--sync", window, str(left), str(top))
+    _, _, width, height = window_bounds(env, window)
+    xlib, display = x_display(env["DISPLAY"])
+    configure_notify, structure_notify_mask = 22, 1 << 17
+    event = ConfigureEvent(type=configure_notify, event=int(window), window=int(window),
+                           x=left, y=top, width=width, height=height)
+    assert xlib.XSendEvent(display, int(window), 0, structure_notify_mask, ctypes.byref(event))
+    xlib.XFlush(display)
+
+
+def exercise_geometry(executable, directory, env, settings):
+    """A moved and resized window reopens where it was, even when closed before the delayed save."""
+    bounds = (90, 70, 1000, 620)
+    left, top, width, height = map(str, bounds)
+    opening = (20, 10, 1100, 700)
+    stored = json.loads(settings.read_text())
+    stored["window"] = dict(zip(("x", "y", "width", "height"), opening))
+    settings.write_text(json.dumps(stored))
+
+    with launch_download(executable, env, directory) as app:
+        window = wait_until(lambda: next(iter(visible_windows(env)), None), "window to move")
+        # The launcher follows the window once it has applied the bounds it opens with.
+        wait_until(lambda: window_bounds(env, window) == opening, "the opening bounds")
+        # Let startup's background work end: closing during it can lose the click or crash a graphics driver.
+        time.sleep(1.5)
+        # Stopped, the launcher finds the move, the resize and the click on Close queued together,
+        # so it closes before the 500 ms save delay however slow this machine is.
+        pid = int(x(env, "getwindowpid", window))
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            x(env, "windowmove", window, left, top, "windowsize", window, width, height)
+            wait_until(lambda: window_bounds(env, window) == bounds, "the new bounds")
+            x(env, "mousemove", "--window", window, str(bounds[2] - 32), "32", "click", "1")
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        assert app.wait(timeout=15) == 0
+
+    def saved_bounds():
+        saved = json.loads(settings.read_text())["window"]
+        return tuple(saved[key] for key in ("x", "y", "width", "height"))
+
+    assert saved_bounds() == bounds, "Closing did not save the new bounds"
+
+    with launch_download(executable, env, directory) as app:
+        window = wait_until(lambda: next(iter(visible_windows(env)), None), "relaunched window")
+        wait_until(lambda: window_bounds(env, window) == bounds, "the restored bounds")
+        time.sleep(1)
+        assert window_bounds(env, window) == bounds, "The restored window moved again"
+        # Left open, the launcher saves a move on its own, then a resize: neither waits for the close.
+        live = (60, 40, *bounds[2:])
+        move_like_window_manager(env, window, *live[:2])
+        wait_until(lambda: saved_bounds() == live, "the move to be saved while open", timeout=10)
+        live = (*live[:2], 1060, 660)
+        x(env, "windowsize", window, *map(str, live[2:]))
+        wait_until(lambda: saved_bounds() == live, "the resize to be saved while open", timeout=10)
+        assert app.poll() is None and visible_windows(env) == [window]
+        x(env, "mousemove", "--window", window, str(live[2] - 32), "32", "click", "1")
+        assert app.wait(timeout=15) == 0
+    assert saved_bounds() == live
+
+
 def exercise(executable, directory, *, upgrading=False):
     root = directory / "launcher"
     root.mkdir()
@@ -290,6 +385,7 @@ def exercise(executable, directory, *, upgrading=False):
                            env=headless, check=True, timeout=30)
     assert check.stdout.strip().startswith("LongshotLauncher "), check.stdout
 
+    x_display(env["DISPLAY"])
     with subprocess.Popen([executable], env=env, cwd=directory) as app:
         try:
             deadline = time.monotonic() + 30
@@ -362,6 +458,8 @@ def exercise(executable, directory, *, upgrading=False):
         finally:
             if app.poll() is None:
                 app.kill()
+    if not upgrading:
+        exercise_geometry(executable, directory, env, settings)
 
 
 if __name__ == "__main__":
@@ -393,4 +491,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="longshot-stable-upgrade-") as temporary:
         exercise(executable, Path(temporary), upgrading=True)
     print("Verified stable mods and saves migrate on upgrade and external saves stay untouched on a fresh install.")
-    print("Passed headless self-check, native window, single instance, first-run navigation, profile initialization, untouched external data and close.")
+    print("Passed headless self-check, native window, single instance, first-run navigation, profile initialization, untouched external data, close and restored window bounds.")

@@ -275,6 +275,7 @@ pub fn bind(ui: &crate::MainWindow, root: &Path) {
 
     let reviewed = Rc::new(RefCell::new(None));
     let stored = Rc::clone(&reviewed);
+    let cleanup_root = root.to_owned();
     let (weak, root) = (ui.as_weak(), root.to_owned());
     ui.global::<Preferences>()
         .on_review_removal(move |profiles| {
@@ -303,8 +304,14 @@ pub fn bind(ui: &crate::MainWindow, root: &Path) {
         prefs.set_cleaning(true);
         prefs.set_status(crate::i18n::now("Removing the listed launcher data…").into());
         let weak = ui.as_weak();
+        let settings_path = cleanup_root.join(crate::home::SETTINGS_FILE);
         std::thread::spawn(move || {
             let result = plan.execute();
+            // Even if cleanup fails on a later item after deleting launcher-settings.json,
+            // suppress geometry writes so closing the launcher never recreates deleted preferences (#382 F1).
+            if result.is_ok() || !settings_path.exists() {
+                crate::window_events::suppress_geometry_persistence();
+            }
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let prefs = ui.global::<Preferences>();
                 prefs.set_cleaning(false);
