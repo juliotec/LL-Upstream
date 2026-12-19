@@ -70,23 +70,52 @@ fn data_store(cache: &Path, data: &Path) -> Result<PathBuf> {
     Ok(target)
 }
 
+/// Whether `path` holds the builder's own list of sources, in its format: `{"v": 1, "sources": [{"url", "kind",
+/// "name", ...}]}`, with a source in it. A file of that name alone, or an empty list, says nothing.
+fn has_builder_sources(path: &Path) -> bool {
+    let file = path.join("sources.json");
+    if !players::is_file(&file) {
+        return false;
+    }
+    let list = crate::home::read_json(&file).unwrap_or_default();
+    list["v"].is_u64()
+        && list["sources"].as_array().is_some_and(|sources| {
+            !sources.is_empty()
+                && sources
+                    .iter()
+                    .all(|s| ["url", "kind", "name"].iter().all(|key| s[key].is_string()))
+        })
+}
+
 fn validate_store(path: &Path) -> Result<()> {
     // Only the documented builder store can be adopted. Other directories named
     // mods can contain a player's own material and must stay where they are.
+    // A newer builder may keep more in its store than is named here: beside its
+    // list of sources, other plain files and folders are the builder's too (#512).
+    let builders = has_builder_sources(path);
     for entry in fs::read_dir(path)? {
         let entry = entry?;
+        let item = entry.path();
         ensure!(
             match entry.file_name().to_str() {
                 // defaults.json: the default repositories already added. betas.json: the mods whose betas are
-                // offered. code/: pinned code mods.
-                Some("sources.json" | "defaults.json" | "betas.json") =>
-                    players::is_file(&entry.path()),
-                Some("versions" | "blobs" | "sources" | "media" | "code" | "tmp") =>
-                    players::is_dir(&entry.path()),
-                _ => false,
+                // offered. gamebanana.json: whether GameBanana is on.
+                Some("sources.json" | "defaults.json" | "betas.json" | "gamebanana.json") =>
+                    players::is_file(&item),
+                // code/: pinned code mods. gamebanana-downloads/: downloads kept between a plan and its install.
+                Some(
+                    "versions"
+                    | "blobs"
+                    | "sources"
+                    | "media"
+                    | "code"
+                    | "tmp"
+                    | "gamebanana-downloads",
+                ) => players::is_dir(&item),
+                _ => builders && (players::is_file(&item) || players::is_dir(&item)),
             },
             "Unrecognised mod store: {}",
-            path.display()
+            crate::home::display(&item)
         );
     }
     Ok(())
@@ -229,6 +258,97 @@ mod tests {
             fs::read(other_cache.join("mods/blobs/ab/content"))?,
             b"offline mod payload"
         );
+        Ok(())
+    }
+
+    /// What Longshot 4.2's builder leaves in its cache once the player has answered Add mods' first question, before
+    /// the launcher has linked the store (#512).
+    #[test]
+    fn a_store_with_the_gamebanana_choice_is_adopted() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let cache = tmp.path().join("cache");
+        let data = tmp.path().join("data");
+        let alias = cache.join("mods");
+        fs::create_dir_all(alias.join("tmp"))?;
+        fs::create_dir_all(alias.join("gamebanana-downloads"))?;
+        fs::write(alias.join("gamebanana.json"), b"synthetic choice")?;
+        ensure(&cache, &data)?;
+        assert!(storage::is_link(&fs::symlink_metadata(&alias)?));
+        assert_eq!(
+            fs::read(data.join("mods/gamebanana.json"))?,
+            b"synthetic choice"
+        );
+        // The cache cleared: the installed mods are still read, and the next install links the store again.
+        let cleared = tmp.path().join("cleared-cache");
+        assert_eq!(read_cache(&cleared, &data)?, data);
+        ensure(&cleared, &data)?;
+        assert_eq!(
+            fs::read(cleared.join("mods/gamebanana.json"))?,
+            b"synthetic choice"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_newer_builders_files_do_not_stop_its_store() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let cache = tmp.path().join("cache");
+        let data = tmp.path().join("data");
+        let alias = cache.join("mods");
+        fs::create_dir_all(alias.join("later-folder"))?;
+        fs::write(
+            alias.join("sources.json"),
+            br#"{"v": 1, "sources": [{"url": "https://example.invalid/repo.json", "kind": "repo", "name": "Synthetic"}]}"#,
+        )?;
+        fs::write(alias.join("later.json"), b"synthetic later file")?;
+        ensure(&cache, &data)?;
+        assert_eq!(
+            fs::read(data.join("mods/later.json"))?,
+            b"synthetic later file"
+        );
+        assert!(players::is_dir(&data.join("mods/later-folder")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_players_own_mods_folder_is_refused_and_left_alone() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let cache = tmp.path().join("cache");
+        let data = tmp.path().join("data");
+        let own = data.join("mods/My mod/notes.txt");
+        fs::create_dir_all(own.parent().unwrap())?;
+        fs::write(&own, b"the player's own")?;
+        let error = ensure(&cache, &data).unwrap_err().to_string();
+        assert!(error.contains("My mod"), "{error}");
+        assert!(read_cache(&cache, &data).is_err());
+        assert!(!tree::exists(&cache.join("mods"))?);
+        assert_eq!(fs::read(&own)?, b"the player's own");
+        Ok(())
+    }
+
+    #[test]
+    fn a_sources_file_that_is_not_the_builders_does_not_make_a_store() -> Result<()> {
+        for text in [
+            "",
+            "my notes",
+            "[]",
+            "{}",
+            r#"{"v": 1, "sources": []}"#,
+            r#"{"sources": ["a", "b"]}"#,
+            r#"{"v": 1, "sources": [{"url": "https://example.invalid"}]}"#,
+        ] {
+            let tmp = tempfile::tempdir()?;
+            let cache = tmp.path().join("cache");
+            let data = tmp.path().join("data");
+            let own = cache.join("mods");
+            fs::create_dir_all(own.join("My mod"))?;
+            fs::write(own.join("My mod/notes.txt"), b"the player's own")?;
+            fs::write(own.join("sources.json"), text)?;
+            assert!(ensure(&cache, &data).is_err(), "{text}");
+            assert!(players::is_dir(&own), "{text}");
+            assert!(!tree::exists(&data.join("mods"))?, "{text}");
+            assert_eq!(fs::read(own.join("My mod/notes.txt"))?, b"the player's own");
+        }
         Ok(())
     }
 
