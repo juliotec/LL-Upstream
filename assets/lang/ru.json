@@ -2299,6 +2299,7 @@
   "The game folder still has lists from before profiles ({0}): neither the game nor the build reads them.": "В папке игры ещё есть списки времён до профилей ({0}): ни игра, ни сборка их не читают.",
   "This built-in mod does not load, so it cannot be switched.": "Этот встроенный мод не загружается, поэтому его нельзя переключить.",
   "This built-in mod is required: it stays on.": "Этот встроенный мод обязателен: он остаётся включённым.",
+  "This version of Longshot cannot switch its built-in mods here. Newer versions can.": "Эта версия Longshot не может включать и выключать здесь свои встроенные моды. В более новых версиях это возможно.",
   "This mod changes the game's code: accept its warning first.": "Этот мод меняет код игры: сначала примите его предупреждение.",
   "This mod is no longer in the profile: refresh the page.": "Этого мода больше нет в профиле: обновите страницу.",
   "This profile has no game files yet: build this version first (Build on the home page), then its mods can be read and changed here.": "В этом профиле ещё нет файлов игры: сначала соберите эту версию («Собрать» на главной странице), затем её моды можно будет просмотреть и изменить здесь.",

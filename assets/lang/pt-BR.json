@@ -2252,6 +2252,7 @@
   "The game folder still has lists from before profiles ({0}): neither the game nor the build reads them.": "A pasta do jogo ainda tem listas de antes dos perfis ({0}): nem o jogo nem a compilação as leem.",
   "This built-in mod does not load, so it cannot be switched.": "Este mod embutido não carrega, então não pode ser ativado nem desativado.",
   "This built-in mod is required: it stays on.": "Este mod embutido é obrigatório: ele fica ativado.",
+  "This version of Longshot cannot switch its built-in mods here. Newer versions can.": "Esta versão do Longshot não consegue ativar ou desativar seus mods embutidos aqui. Versões mais novas conseguem.",
   "This mod changes the game's code: accept its warning first.": "Este mod altera o código do jogo: aceite o aviso dele primeiro.",
   "This mod is no longer in the profile: refresh the page.": "Este mod não está mais no perfil: atualize a página.",
   "This profile has no game files yet: build this version first (Build on the home page), then its mods can be read and changed here.": "Este perfil ainda não tem arquivos do jogo: compile esta versão primeiro (Compilar na página inicial) e depois você poderá ver e mudar os mods dele aqui.",

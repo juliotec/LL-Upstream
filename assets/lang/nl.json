@@ -2205,6 +2205,7 @@
   "The game folder still has lists from before profiles ({0}): neither the game nor the build reads them.": "De spelmap bevat nog lijsten van vóór de profielen ({0}): het spel noch de build leest ze.",
   "This built-in mod does not load, so it cannot be switched.": "Deze ingebouwde mod laadt niet en kan dus niet aan- of uitgezet worden.",
   "This built-in mod is required: it stays on.": "Deze ingebouwde mod is vereist: hij blijft aan.",
+  "This version of Longshot cannot switch its built-in mods here. Newer versions can.": "Deze versie van Longshot kan haar ingebouwde mods hier niet aan- of uitzetten. Nieuwere versies kunnen dat wel.",
   "This mod changes the game's code: accept its warning first.": "Deze mod wijzigt de code van het spel: accepteer eerst de waarschuwing.",
   "This mod is no longer in the profile: refresh the page.": "Deze mod staat niet meer in het profiel: vernieuw de pagina.",
   "This profile has no game files yet: build this version first (Build on the home page), then its mods can be read and changed here.": "Dit profiel heeft nog geen spelbestanden: bouw eerst deze versie (Bouwen op de startpagina), daarna kun je de mods ervan hier lezen en wijzigen.",

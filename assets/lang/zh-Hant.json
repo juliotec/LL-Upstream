@@ -2158,6 +2158,7 @@
   "The game folder still has lists from before profiles ({0}): neither the game nor the build reads them.": "遊戲資料夾中仍有使用者設定檔出現之前的清單（{0}）：遊戲和建置都不會讀取它們。",
   "This built-in mod does not load, so it cannot be switched.": "此內建模組不會載入，因此無法切換。",
   "This built-in mod is required: it stays on.": "此內建模組是必要的：它會保持開啟。",
+  "This version of Longshot cannot switch its built-in mods here. Newer versions can.": "此版本的 Longshot 無法在這裡開關其內建模組。較新的版本可以。",
   "This mod changes the game's code: accept its warning first.": "此模組會變更遊戲程式碼：請先接受其警告。",
   "This mod is no longer in the profile: refresh the page.": "此模組已不在使用者設定檔中：請重新整理頁面。",
   "This profile has no game files yet: build this version first (Build on the home page), then its mods can be read and changed here.": "此使用者設定檔還沒有遊戲檔案：請先建置此版本（首頁上的「建置」），之後才能在這裡讀取和變更它的模組。",

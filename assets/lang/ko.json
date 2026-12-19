@@ -2158,6 +2158,7 @@
   "The game folder still has lists from before profiles ({0}): neither the game nor the build reads them.": "게임 폴더에 프로필 도입 이전의 목록({0})이 아직 있습니다. 게임도 빌드도 이를 읽지 않습니다.",
   "This built-in mod does not load, so it cannot be switched.": "이 기본 제공 모드는 로드되지 않으므로 켜거나 끌 수 없습니다.",
   "This built-in mod is required: it stays on.": "이 기본 제공 모드는 필수입니다. 항상 켜져 있습니다.",
+  "This version of Longshot cannot switch its built-in mods here. Newer versions can.": "이 버전의 Longshot에서는 여기서 기본 제공 모드를 켜거나 끌 수 없습니다. 최신 버전에서는 가능합니다.",
   "This mod changes the game's code: accept its warning first.": "이 모드는 게임 코드를 바꿉니다. 먼저 경고에 동의하세요.",
   "This mod is no longer in the profile: refresh the page.": "이 모드는 더 이상 프로필에 없습니다. 페이지를 새로 고치세요.",
   "This profile has no game files yet: build this version first (Build on the home page), then its mods can be read and changed here.": "이 프로필에는 아직 게임 파일이 없습니다. 먼저 이 버전을 빌드하세요(홈 페이지의 빌드). 그런 다음 여기에서 모드를 읽고 바꿀 수 있습니다.",

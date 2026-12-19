@@ -795,6 +795,45 @@ fn remove_says_what_it_does_first() {
     assert!(s.act_remove(4).is_err());
 }
 
+/// A built-in mod's manifest `enabled = "always"` only says it is on with no mods of the player's too; the builder's
+/// `required` alone locks its switch (Longshot's docs/modding/system-mods.md, "On, off and required").
+#[test]
+fn only_a_required_built_in_mod_keeps_its_switch_locked() {
+    let always = json!({"switch":{"enabled":"always"}});
+    let s = screen(
+        json!([{"id":"system/area-names","system":true,"required":false,"on":true,"manifest":always},
+               {"id":"system/menu","system":true,"required":true,"on":true,"manifest":always}]),
+        json!({}),
+    );
+    let optional = s.row(&s.rows[0]);
+    assert!(optional.switchable);
+    assert_eq!(optional.badge, "On");
+    let required = s.row(&s.rows[1]);
+    assert!(!required.switchable);
+    assert_eq!(required.badge, "Always on");
+    // (what the toggle refuses with "This built-in mod is required: it stays on.")
+    assert!(!super::view::always_on(&s.rows[0]));
+    assert!(super::view::always_on(&s.rows[1]));
+}
+
+/// A builder from before Longshot's built-in switch (#4296) refuses a built-in's switch with `not_found` (no entry in
+/// the profile yet) or `system_not_loaded` (a built-in of the program): said as the version's limit, not "refresh the
+/// page". A player's own mod gone is still `not_found`'s usual case.
+#[test]
+fn a_built_in_switch_an_older_builder_refuses_is_said_as_the_version_s_limit() {
+    use super::{actions::old_builtin_switch, refused};
+    let builtin = json!({"id":"system/grass","system":true,"required":false});
+    let own = json!({"id":"quick"});
+    assert!(old_builtin_switch(&builtin, &refused("not_found")));
+    assert!(old_builtin_switch(&builtin, &refused("system_not_loaded")));
+    assert!(!old_builtin_switch(&builtin, &refused("game_running")));
+    assert!(!old_builtin_switch(&own, &refused("not_found")));
+    assert!(!old_builtin_switch(
+        &builtin,
+        &anyhow::anyhow!("not a refusal")
+    ));
+}
+
 #[cfg(unix)]
 fn fixture() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;

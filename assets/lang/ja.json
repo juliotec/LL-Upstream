@@ -2158,6 +2158,7 @@
   "The game folder still has lists from before profiles ({0}): neither the game nor the build reads them.": "ゲームフォルダーには、プロファイル導入前のリスト（{0}）がまだあります：ゲームもビルドもそれを読み込みません。",
   "This built-in mod does not load, so it cannot be switched.": "この組み込み Mod は読み込まれないため、オン/オフを切り替えられません。",
   "This built-in mod is required: it stays on.": "この組み込み Mod は必須です：常にオンのままです。",
+  "This version of Longshot cannot switch its built-in mods here. Newer versions can.": "このバージョンの Longshot では、ここで組み込み Mod のオン/オフを切り替えられません。新しいバージョンでは切り替えられます。",
   "This mod changes the game's code: accept its warning first.": "この Mod はゲームのコードを変更します：先に警告に同意してください。",
   "This mod is no longer in the profile: refresh the page.": "この Mod はもうプロファイルにありません：ページを更新してください。",
   "This profile has no game files yet: build this version first (Build on the home page), then its mods can be read and changed here.": "このプロファイルにはまだゲームファイルがありません。先にこのバージョンをビルドしてください（ホームの「ビルド」）。その後、ここで Mod を読み込んで変更できます。",

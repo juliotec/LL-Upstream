@@ -88,6 +88,17 @@ fn longshot_mods_ensured() -> std::sync::MutexGuard<'static, Vec<(PathBuf, PathB
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// A built-in mod's switch refused as a builder from before Longshot's built-in switch (Longshot #4296) refuses it:
+/// `not_found` for a built-in the profile has no entry for yet, `system_not_loaded` for one built into the program. The
+/// row is one `mod installed` listed, so neither means the mod is gone.
+pub(super) fn old_builtin_switch(row: &Value, error: &anyhow::Error) -> bool {
+    row["system"] == true
+        && matches!(
+            super::refusal(error),
+            Some("not_found" | "system_not_loaded")
+        )
+}
+
 /// install's, add's, enable's or each import's `code`: the next start builds the mod's code into the game.
 fn changes_code(result: &Value) -> bool {
     match result {
@@ -1778,7 +1789,7 @@ impl Screen {
                     return self.review_code(root, &row);
                 }
                 self.code_pending = has_code(&row);
-                return self.change(
+                let switched = self.change(
                     root,
                     &args(&[
                         if row["on"] == true {
@@ -1789,6 +1800,14 @@ impl Screen {
                         id,
                     ]),
                 );
+                if let Err(error) = &switched
+                    && old_builtin_switch(&row, error)
+                {
+                    bail!(self.words.t(
+                        "This version of Longshot cannot switch its built-in mods here. Newer versions can."
+                    ));
+                }
+                return switched;
             }
             "up" | "down" => {
                 ensure!(

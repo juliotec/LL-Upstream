@@ -2255,6 +2255,7 @@
   "These profiles list it, off: {0}.": "Diese Profile führen sie, ausgeschaltet: {0}.",
   "This built-in mod does not load, so it cannot be switched.": "Diese eingebaute Mod lädt nicht und kann deshalb nicht umgeschaltet werden.",
   "This built-in mod is required: it stays on.": "Diese eingebaute Mod ist nötig: sie bleibt an.",
+  "This version of Longshot cannot switch its built-in mods here. Newer versions can.": "Diese Longshot-Version kann ihre eingebauten Mods hier nicht umschalten. Neuere Versionen können das.",
   "This mod changes the game's code: accept its warning first.": "Diese Mod ändert den Code des Spiels: akzeptiere zuerst ihre Warnung.",
   "This mod is no longer in the profile: refresh the page.": "Diese Mod ist nicht mehr im Profil: aktualisiere die Seite.",
   "This profile has no game files yet: build this version first (Build on the home page), then its mods can be read and changed here.": "Dieses Profil hat noch keine Spieldateien: baue diese Version zuerst (Bauen auf der Startseite), dann können ihre Mods hier gelesen und geändert werden.",

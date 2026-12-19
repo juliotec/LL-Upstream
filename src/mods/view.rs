@@ -44,11 +44,10 @@ fn builtin(row: &Value) -> bool {
     row["system"] == true
 }
 
-/// A built-in mod the game always loads: the builder's `required` (or a manifest whose switch is "always"). The launcher
-/// keeps no list of its own.
+/// A built-in mod the game always loads: the builder's `required`. The launcher keeps no list of its own. (A manifest's
+/// `enabled = "always"` only says it is on in a game with no mods of the player's too: its switch is the player's.)
 pub(super) fn always_on(row: &Value) -> bool {
-    builtin(row)
-        && (row["required"] == true || field(&row["manifest"]["switch"], "enabled") == "always")
+    builtin(row) && row["required"] == true
 }
 
 fn native(row: &Value) -> bool {
