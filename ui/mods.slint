@@ -471,17 +471,22 @@ component ModListRow inherits ListCard {
         // whose own right side is empty)
         if root.reorderable: Rectangle { width: 26px; }
 
-        Rectangle {
+        slot := Rectangle {
             width: root.discovery ? root.discovery-preview-width : 56px;
             height: root.discovery ? 64px : 56px;
 
+            // An icon-shaped picture (square, nearly square or tall: a mod's icon) is drawn as the side card's icon is,
+            // a rounded square at the slot's height, filled and centred, with no dark bars beside it. A wider one (a
+            // screenshot, a GameBanana preview) is fitted whole in the slot, as before. The cut is the picture's own
+            // shape, so a row looks the same at any window width.
+            property <bool> square: root.preview.width == 0 || root.preview.width < root.preview.height * 1.25;
             ModMark {
-                width: root.preview.width > 0 ? parent.width : min(parent.width, parent.height);
+                width: slot.square ? min(parent.width, parent.height) : parent.width;
                 height: parent.height;
                 x: (parent.width - self.width) / 2;
                 item: root.entry;
                 preview: root.preview;
-                preview-fit: root.discovery ? ImageFit.contain : ImageFit.cover;
+                preview-fit: root.discovery && !slot.square ? ImageFit.contain : ImageFit.cover;
             }
         }
 
