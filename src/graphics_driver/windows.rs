@@ -1,5 +1,5 @@
 //! Windows: NVIDIA, AMD and Intel drivers carry the date they were made, so a driver is old when it is
-//! more than about six months behind the clock. Only a vendor whose GPU Vulkan reports is looked at.
+//! more than about six months behind the clock. Only the driver of the GPU the game renders on is looked at.
 #![cfg_attr(not(windows), allow(dead_code))]
 use super::{Gpu, Report, Step};
 use crate::i18n;
@@ -73,25 +73,19 @@ fn parse_device(id: &str) -> Option<u32> {
     u32::from_str_radix(hex, 16).ok()
 }
 
-/// The first of the GPUs in use, by vendor and device, whose driver is old and not dismissed. A driver left
-/// behind by a card that was replaced is a different device, so it is never looked at.
-fn offer(
-    gpus: &[Gpu],
-    adapters: &[Adapter],
-    today: NaiveDate,
-    dismissed: &[&str],
-) -> Option<Adapter> {
-    gpus.iter().find_map(|gpu| {
-        let vendor = Vendor::from_pci(gpu.vendor)?;
-        // The adapter installed for this very device; one with no device recorded stands for any of its vendor.
-        let newest = adapters
-            .iter()
-            .filter(|a| a.vendor == vendor && a.device.is_none_or(|d| d == gpu.device))
-            .max_by_key(|a| a.date)?;
-        (today - newest.date > Duration::days(OLD_AFTER_DAYS)
-            && !dismissed.contains(&key(newest).as_str()))
-        .then_some(*newest)
-    })
+/// The driver of the GPU the game renders on (`game_gpu`), by vendor and device, when it is old and not dismissed. A
+/// driver left behind by a card that was replaced is a different device, and the processor graphics' beside a card
+/// is another GPU's, so neither is looked at.
+fn offer(gpu: &Gpu, adapters: &[Adapter], today: NaiveDate, dismissed: &[&str]) -> Option<Adapter> {
+    let vendor = Vendor::from_pci(gpu.vendor)?;
+    // The adapter installed for this very device; one with no device recorded stands for any of its vendor.
+    let newest = adapters
+        .iter()
+        .filter(|a| a.vendor == vendor && a.device.is_none_or(|d| d == gpu.device))
+        .max_by_key(|a| a.date)?;
+    (today - newest.date > Duration::days(OLD_AFTER_DAYS)
+        && !dismissed.contains(&key(newest).as_str()))
+    .then_some(*newest)
 }
 
 fn key(adapter: &Adapter) -> String {
@@ -182,8 +176,8 @@ fn adapters() -> Vec<Adapter> {
     Vec::new()
 }
 
-pub(super) fn find(gpus: &[Gpu], today: NaiveDate, dismissed: &[&str]) -> Option<Report> {
-    let adapter = offer(gpus, &adapters(), today, dismissed)?;
+pub(super) fn find(gpu: &Gpu, today: NaiveDate, dismissed: &[&str]) -> Option<Report> {
+    let adapter = offer(gpu, &adapters(), today, dismissed)?;
     Some(Report {
         name: format!("{} driver {}", adapter.vendor.label(), adapter.date),
         key: key(&adapter),
@@ -195,18 +189,17 @@ pub(super) fn find(gpus: &[Gpu], today: NaiveDate, dismissed: &[&str]) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graphics_driver::{
+        banner_gpus,
+        tests::{BUILT_IN, CARD, below_1_3, gpu as gpu_of_kind},
+    };
 
     fn day(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
     }
+    /// A card of `vendor`.
     fn gpu(vendor: u32) -> Gpu {
-        Gpu {
-            vendor,
-            device: 1,
-            nvidia_proprietary: false,
-            info: String::new(),
-            bar: Default::default(),
-        }
+        gpu_of_kind(vendor, CARD)
     }
     fn adapter(vendor: Vendor, date: NaiveDate) -> Adapter {
         Adapter {
@@ -247,7 +240,7 @@ mod tests {
     #[test]
     fn a_driver_is_old_after_six_months() {
         let today = day(2026, 11, 30);
-        let nvidia = [gpu(0x10de)];
+        let nvidia = gpu(0x10de);
         let offer =
             |date, dismissed| offer(&nvidia, &[adapter(Vendor::Nvidia, date)], today, dismissed);
         assert!(offer(day(2026, 6, 1), &[]).is_none(), "182 days");
@@ -263,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn only_looks_at_the_gpus_in_use_and_their_newest_driver() {
+    fn only_looks_at_the_gpu_in_use_and_its_newest_driver() {
         let today = day(2026, 11, 30);
         let adapters = [
             adapter(Vendor::Nvidia, day(2023, 1, 1)),
@@ -271,12 +264,11 @@ mod tests {
             adapter(Vendor::Intel, day(2023, 1, 1)),
         ];
         // An old driver left behind by a card that was replaced does not count.
-        assert!(offer(&[gpu(0x10de)], &adapters, today, &[]).is_none());
-        // Nothing found, nothing said.
-        assert!(offer(&[], &adapters, today, &[]).is_none());
-        assert!(offer(&[gpu(0x1234)], &adapters, today, &[]).is_none());
+        assert!(offer(&gpu(0x10de), &adapters, today, &[]).is_none());
+        // An unknown maker: nothing said.
+        assert!(offer(&gpu(0x1234), &adapters, today, &[]).is_none());
         // The Intel GPU in use is the one reported.
-        let old = offer(&[gpu(0x10de), gpu(0x8086)], &adapters, today, &[]).unwrap();
+        let old = offer(&gpu(0x8086), &adapters, today, &[]).unwrap();
         assert_eq!(old.vendor, Vendor::Intel);
         assert_eq!(key(&old), "intel 2023-01-01");
         assert_eq!(steps(Vendor::Amd).len(), 2);
@@ -297,7 +289,7 @@ mod tests {
             installed(2, day(2026, 11, 1)),
         ];
         assert_eq!(
-            offer(&[gpu(0x10de)], &adapters, today, &[]).map(|a| a.date),
+            offer(&gpu(0x10de), &adapters, today, &[]).map(|a| a.date),
             Some(day(2024, 1, 1))
         );
         assert_eq!(
@@ -306,5 +298,54 @@ mod tests {
         );
         assert_eq!(parse_device("pci\\ven_10de&dev_2684"), Some(0x2684));
         assert_eq!(parse_device("ACPI\\X"), None);
+    }
+
+    #[test]
+    fn the_amd_banner_is_for_the_gpu_the_game_renders_on() {
+        let today = day(2026, 11, 30);
+        let (amd, nvidia) = (0x1002, 0x10de);
+        // What bind shows: the first of `banner_gpus` with an old driver.
+        let banner = |gpus: &[Gpu], adapters: &[Adapter]| {
+            banner_gpus(gpus)
+                .into_iter()
+                .find_map(|gpu| offer(gpu, adapters, today, &[]))
+                .map(|a| a.vendor)
+        };
+        let built_in = |vendor| gpu_of_kind(vendor, BUILT_IN);
+        // A desktop's Ryzen graphics with a driver from 2023, beside an NVIDIA card with a new one.
+        let old_amd = [
+            adapter(Vendor::Amd, day(2023, 7, 20)),
+            adapter(Vendor::Nvidia, day(2026, 11, 1)),
+        ];
+        // NVIDIA card beside AMD processor graphics, in either order: the game is on the card, no banner.
+        assert_eq!(banner(&[built_in(amd), gpu(nvidia)], &old_amd), None);
+        assert_eq!(banner(&[gpu(nvidia), built_in(amd)], &old_amd), None);
+        // An AMD card: the banner, also beside the processor's own graphics.
+        assert_eq!(banner(&[gpu(amd)], &old_amd), Some(Vendor::Amd));
+        assert_eq!(
+            banner(&[built_in(amd), gpu(amd)], &old_amd),
+            Some(Vendor::Amd)
+        );
+        // Only AMD processor graphics (a laptop or handheld): the banner.
+        assert_eq!(banner(&[built_in(amd)], &old_amd), Some(Vendor::Amd));
+        // An NVIDIA card held below Vulkan 1.3 by a driver from 2021, beside Ryzen graphics with a new one: the game is
+        // on the Ryzen graphics until the card's driver is updated, so the card's driver is the one named.
+        let old_nvidia = [
+            adapter(Vendor::Amd, day(2026, 11, 1)),
+            adapter(Vendor::Nvidia, day(2021, 3, 1)),
+        ];
+        assert_eq!(
+            banner(&[built_in(amd), below_1_3(nvidia)], &old_nvidia),
+            Some(Vendor::Nvidia)
+        );
+        // Both old: the GPU the game is on comes first.
+        let both_old = [
+            adapter(Vendor::Amd, day(2023, 7, 20)),
+            adapter(Vendor::Nvidia, day(2021, 3, 1)),
+        ];
+        assert_eq!(
+            banner(&[below_1_3(nvidia), built_in(amd)], &both_old),
+            Some(Vendor::Amd)
+        );
     }
 }

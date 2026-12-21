@@ -107,18 +107,6 @@ impl Driver {
     }
 }
 
-fn drivers(gpus: &[Gpu]) -> Vec<Driver> {
-    let mut found = Vec::new();
-    for gpu in gpus {
-        if let Some(driver) = Driver::from_report(&gpu.info, gpu.nvidia_proprietary)
-            && !found.contains(&driver)
-        {
-            found.push(driver);
-        }
-    }
-    found
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum Family {
     Arch,
@@ -290,18 +278,22 @@ fn steps(driver: &Driver, os: &Os) -> Vec<Step> {
 }
 
 /// What to show, or `None` for nothing: no old driver, one the player already dismissed, or Valve's.
-fn offer(found: Vec<Driver>, os: &Os, today: NaiveDate, dismissed: &[&str]) -> Option<Driver> {
+fn offer(found: Option<Driver>, os: &Os, today: NaiveDate, dismissed: &[&str]) -> Option<Driver> {
     if os.steamos {
         return None;
     }
-    found
-        .into_iter()
-        .find(|d| d.is_old_on(today) && !dismissed.contains(&d.key().as_str()))
+    found.filter(|d| d.is_old_on(today) && !dismissed.contains(&d.key().as_str()))
 }
 
-pub(super) fn find(gpus: &[Gpu], today: NaiveDate, dismissed: &[&str]) -> Option<Report> {
-    let os = Os::read();
-    let driver = offer(drivers(gpus), &os, today, dismissed)?;
+/// The driver of one of `banner_gpus`: Mesa on a laptop's processor graphics beside an NVIDIA card is not the one in
+/// use, so it is never asked about.
+pub(super) fn find(gpu: &Gpu, today: NaiveDate, dismissed: &[&str]) -> Option<Report> {
+    find_on(gpu, Os::read(), today, dismissed)
+}
+
+fn find_on(gpu: &Gpu, os: Os, today: NaiveDate, dismissed: &[&str]) -> Option<Report> {
+    let found = Driver::from_report(&gpu.info, gpu.nvidia_proprietary);
+    let driver = offer(found, &os, today, dismissed)?;
     Some(Report {
         name: driver.name(),
         key: driver.key(),
@@ -373,21 +365,47 @@ mod tests {
     fn says_nothing_for_a_recent_dismissed_or_valves_driver() {
         let today = day(2026, 11, 30);
         let arch = os("ID=arch\n");
-        let old = |found: Vec<Driver>, dismissed| offer(found, &arch, today, dismissed);
-        assert_eq!(old(vec![], &[]), None);
-        assert_eq!(old(vec![mesa("26.3")], &[]), None);
-        assert_eq!(old(vec![mesa("25.0")], &[]), Some(mesa("25.0")));
-        assert_eq!(old(vec![mesa("25.0")], &["mesa 25.0"]), None);
+        let old = |found: Option<Driver>, dismissed| offer(found, &arch, today, dismissed);
+        assert_eq!(old(None, &[]), None);
+        assert_eq!(old(Some(mesa("26.3")), &[]), None);
+        assert_eq!(old(Some(mesa("25.0")), &[]), Some(mesa("25.0")));
+        assert_eq!(old(Some(mesa("25.0")), &["mesa 25.0"]), None);
         // A newer old Mesa brings the banner back.
-        assert_eq!(old(vec![mesa("25.1")], &["mesa 25.0"]), Some(mesa("25.1")));
-        // Two GPUs: the one that is not dismissed is the one shown.
+        assert_eq!(old(Some(mesa("25.1")), &["mesa 25.0"]), Some(mesa("25.1")));
+        // Another driver's dismissal does not hide this one.
         assert_eq!(
-            old(vec![mesa("25.0"), nvidia("570.153.02")], &["mesa 25.0"]),
+            old(Some(nvidia("570.153.02")), &["mesa 25.0"]),
             Some(nvidia("570.153.02"))
         );
         assert_eq!(
-            offer(vec![mesa("25.0")], &os("ID=steamos\n"), today, &[]),
+            offer(Some(mesa("25.0")), &os("ID=steamos\n"), today, &[]),
             None
+        );
+    }
+
+    #[test]
+    fn a_card_on_a_legacy_branch_does_not_hide_the_old_mesa_in_use() {
+        use crate::graphics_driver::{
+            banner_gpus,
+            tests::{BUILT_IN, below_1_3, gpu},
+        };
+        let today = day(2026, 11, 30);
+        // A Kepler card on NVIDIA's 470 (Vulkan 1.2) beside processor graphics on an old Mesa, which the game uses.
+        let mut kepler = below_1_3(0x10de);
+        kepler.nvidia_proprietary = true;
+        kepler.info = "470.256.02".into();
+        let mut built_in = gpu(0x1002, BUILT_IN);
+        built_in.info = "Mesa 25.0.7".into();
+        // What bind shows: the first of `banner_gpus` that find reports.
+        let banner = |gpus: &[Gpu]| {
+            banner_gpus(gpus)
+                .into_iter()
+                .find_map(|g| find_on(g, os("ID=arch\n"), today, &[]))
+                .map(|report| report.key)
+        };
+        assert_eq!(
+            banner(&[kepler, built_in]).as_deref(),
+            Some(mesa("25.0").key().as_str())
         );
     }
 
