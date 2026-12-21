@@ -102,7 +102,7 @@ pub fn bind(ui: &MainWindow, home_dir: PathBuf) -> super::preload::Downloads {
         work: state,
     });
     #[cfg(windows)]
-    super::nvidia::windows::bind(ui);
+    super::nvidia::windows::bind(ui, &session.home);
     g.on_inspect_library(session.action(|ui, home, _| super::inspect_library(ui, home)));
     g.on_open_logs(session.action(|_, home, _| {
         open::that_detached(home.join("logs"))?;

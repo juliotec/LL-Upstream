@@ -2209,6 +2209,8 @@
   "{0} is out of date. A newer one fixes crashes and stutter in games.": "O {0} está desatualizado. Uma versão mais nova corrige travamentos e engasgos nos jogos.",
   "RESIZABLE BAR": "RESIZABLE BAR",
   "Resizable BAR is off, which significantly hurts performance in Longshot and other games. If your PC supports it, you can turn it on in the BIOS.": "O Resizable BAR está desativado, o que reduz muito o desempenho do Longshot e de outros jogos. Se o seu PC for compatível, você pode ativá-lo na BIOS.",
+  "NVIDIA SHADER CACHE": "CACHE DE SHADERS DA NVIDIA",
+  "NVIDIA's shader cache is too small for Longshot, so the game can take a very long time to start, every time.": "O cache de shaders da NVIDIA é pequeno demais para o Longshot, por isso o jogo pode demorar muito para iniciar, todas as vezes.",
   "STILL OLD? GET A NEWER DRIVER": "AINDA ANTIGO? OBTENHA UM DRIVER MAIS NOVO",
   "The launcher runs in Flatpak, which brings its own Mesa. Update it, then restart the launcher.": "O launcher está rodando no Flatpak, que traz o próprio Mesa. Atualize-o e reinicie o launcher.",
   "To stop using it later:": "Para deixar de usar depois:",

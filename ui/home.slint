@@ -344,10 +344,26 @@ export component HomePage inherits Rectangle {
             secondary => { ResizableBar.dismiss-banner(); }
             primary => { Shell.open-post("https://longshot.magicbean.dev/help/resizable-bar/"); }
         }
+        cache-banner := Banner {
+            visible: Game.windows && Game.nvidia-cache-mb > 0 && !Game.nvidia-cache-dismissed;
+            x: left.inset;
+            y: bar-banner.visible ? bar-banner.y + bar-banner.height + 8px
+                : driver-banner.visible ? driver-banner.y + driver-banner.height + 8px
+                : banner.visible ? banner.y + banner.height + 8px : Ink.page-top(root.width);
+            width: left.width - 2 * left.inset;
+            kicker: Locale.t("NVIDIA SHADER CACHE");
+            text: Locale.t("NVIDIA's shader cache is too small for Longshot, so the game can take a very long time to start, every time.") + " " + Locale.t("Allow more space for shaders across all games.");
+            secondary-label: Locale.t("Dismiss");
+            primary-label: Locale.t("Raise to 16 GB");
+            primary-enabled: !Game.nvidia-cache-busy && !Game.busy && !Game.playing;
+            secondary => { Game.nvidia-cache-dismissed = true; Game.dismiss-nvidia-cache(); }
+            primary => { Game.raise-nvidia-cache(); }
+        }
         available := ScrollView {
             private property <length> inset: Ink.page-top(root.width);
             x: left.inset;
-            y: bar-banner.visible ? bar-banner.y + bar-banner.height
+            y: cache-banner.visible ? cache-banner.y + cache-banner.height
+                : bar-banner.visible ? bar-banner.y + bar-banner.height
                 : driver-banner.visible ? driver-banner.y + driver-banner.height
                 : banner.visible ? banner.y + banner.height : 0px;
             width: left.width - 2 * left.inset;

@@ -2115,6 +2115,8 @@
   "{0} is out of date. A newer one fixes crashes and stutter in games.": "{0}이(가) 오래되었습니다. 최신 버전은 게임의 충돌과 끊김을 해결합니다.",
   "RESIZABLE BAR": "RESIZABLE BAR",
   "Resizable BAR is off, which significantly hurts performance in Longshot and other games. If your PC supports it, you can turn it on in the BIOS.": "Resizable BAR가 꺼져 있어 Longshot과 다른 게임의 성능이 크게 떨어집니다. PC가 지원하면 BIOS에서 켤 수 있습니다.",
+  "NVIDIA SHADER CACHE": "NVIDIA 셰이더 캐시",
+  "NVIDIA's shader cache is too small for Longshot, so the game can take a very long time to start, every time.": "NVIDIA 셰이더 캐시가 Longshot에 비해 너무 작아서 게임을 시작할 때마다 시간이 매우 오래 걸릴 수 있습니다.",
   "STILL OLD? GET A NEWER DRIVER": "아직도 오래됐나요? 더 새로운 드라이버 받기",
   "The launcher runs in Flatpak, which brings its own Mesa. Update it, then restart the launcher.": "런처가 자체 Mesa를 포함한 Flatpak에서 실행 중입니다. 업데이트한 다음 런처를 다시 시작하세요.",
   "To stop using it later:": "나중에 사용을 중단하려면:",

@@ -2115,6 +2115,8 @@
   "{0} is out of date. A newer one fixes crashes and stutter in games.": "{0} 已过时。更新的版本可修复游戏中的崩溃和卡顿。",
   "RESIZABLE BAR": "RESIZABLE BAR",
   "Resizable BAR is off, which significantly hurts performance in Longshot and other games. If your PC supports it, you can turn it on in the BIOS.": "Resizable BAR 已关闭，会明显降低 Longshot 和其他游戏的性能。如果电脑支持，可以在 BIOS 中开启它。",
+  "NVIDIA SHADER CACHE": "NVIDIA 着色器缓存",
+  "NVIDIA's shader cache is too small for Longshot, so the game can take a very long time to start, every time.": "NVIDIA 的着色器缓存对 Longshot 来说太小，每次启动游戏都可能需要很长时间。",
   "STILL OLD? GET A NEWER DRIVER": "仍然太旧？获取更新的驱动",
   "The launcher runs in Flatpak, which brings its own Mesa. Update it, then restart the launcher.": "启动器正在 Flatpak 中运行，它自带 Mesa。请更新它，然后重新启动启动器。",
   "To stop using it later:": "以后要停止使用：",

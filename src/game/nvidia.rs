@@ -126,10 +126,12 @@ pub fn handle_nvidia_cache_argument(args: &[OsString]) -> Result<bool> {
 #[cfg(windows)]
 pub(super) mod windows {
     use super::{Reading, TARGET_MB, Value};
+    use crate::home;
     use anyhow::{Context as _, Result, ensure};
     use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library};
+    use serde_json::json;
     use slint::ComponentHandle;
-    use std::{ffi::c_void, ptr};
+    use std::{ffi::c_void, path::Path, ptr};
 
     type Handle = *mut c_void;
     type Query = unsafe extern "C" fn(u32) -> Handle;
@@ -396,8 +398,8 @@ pub(super) mod windows {
 
     impl std::error::Error for Declined {}
 
-    /// [`adjust`] when the player asked for it (Settings' button, the build screen's tick): only if the driver
-    /// refused it for want of an administrator, through the elevated helper ([`Declined`] when the player says no
+    /// [`adjust`] when the player asked for it (the home page's banner, Settings' button, the build screen's tick):
+    /// only if the driver refused it for want of an administrator, through the elevated helper ([`Declined`] when the player says no
     /// to its prompt). Reopen the profile to verify the resulting capacity after the operation.
     pub fn raise() -> (Result<Change>, Result<Option<Reading>>) {
         let change = change_cache();
@@ -507,7 +509,21 @@ pub(super) mod windows {
         Ok(Some(format!("cache on, {mb} MB{default}")))
     }
 
-    pub(crate) fn bind(ui: &crate::MainWindow) {
+    /// The player dismissed the home page's banner. Settings and the build screen still offer the raise.
+    const DISMISSED: &str = "dismissedNvidiaCache";
+
+    pub(crate) fn bind(ui: &crate::MainWindow, root: &Path) {
+        let game = ui.global::<crate::Game>();
+        game.set_nvidia_cache_dismissed(
+            home::settings(root).unwrap_or_default()[DISMISSED]
+                .as_bool()
+                .unwrap_or(false),
+        );
+        let root = root.to_owned();
+        game.on_dismiss_nvidia_cache(move || {
+            // A setting that cannot be saved only means the banner returns next time.
+            let _ = home::patch_settings(&root, &json!({ DISMISSED: true }));
+        });
         let weak = ui.as_weak();
         ui.global::<crate::Game>().on_check_nvidia_cache(move || {
             if let Some(ui) = weak.upgrade() {
@@ -520,6 +536,8 @@ pub(super) mod windows {
                 refresh(&ui, true);
             }
         });
+        // For the home page's banner.
+        refresh(ui, false);
     }
 
     fn refresh(ui: &crate::MainWindow, change: bool) {
@@ -548,6 +566,12 @@ pub(super) mod windows {
                     .copied()
                     .flatten()
                     .and_then(|r| r.low());
+                // A debug build's made-up small cache, to see the banner.
+                #[cfg(debug_assertions)]
+                let low = low.or_else(|| {
+                    let fake = std::env::var_os("LONGSHOT_FAKE_SMALL_NVIDIA_CACHE").is_some();
+                    (fake && !change).then_some(1024)
+                });
                 game.set_nvidia_cache_mb(low.unwrap_or(0) as i32);
                 game.set_nvidia_cache_checking(false);
                 game.set_nvidia_cache_busy(false);
