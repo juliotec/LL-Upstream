@@ -7,13 +7,16 @@ mod switch_report;
 pub(crate) mod udev;
 
 use crate::{Game, MainWindow, Page, Popup, Shell, Updates};
-use gilrs::{Axis, Button, GilrsBuilder};
+use gilrs::{Axis, Button, Gilrs, GilrsBuilder};
 use slint::{
     ComponentHandle, Timer, TimerMode,
     platform::{Key, WindowEvent, WindowEventDispatchResult},
     winit_030::WinitWindowAccessor,
 };
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 pub fn tv_mode() -> bool {
     if let Ok(force) = std::env::var("LONGSHOT_LAUNCHER_TV")
@@ -135,6 +138,89 @@ fn from_library(pads: &gilrs::Gilrs) -> Option<Press> {
         .find_map(|(_, pad)| press_from(|button| pad.is_pressed(button), |axis| pad.value(axis)))
 }
 
+fn open_library() -> Option<Gilrs> {
+    // The launcher only reads buttons and sticks. gilrs' force-feedback server would send a
+    // zero-strength rumble effect every 50 ms, which can jam a wired Switch Pro Controller
+    // (hid-nintendo) on Linux until it is replugged.
+    let pads = GilrsBuilder::new().with_force_feedback(false).build().ok();
+    if pads.is_none() {
+        // (tried again while the launcher is in use: said once)
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| crate::diagnostics::event("Gamepad library could not start"));
+    }
+    pads
+}
+
+/// The gamepads, let go of while the launcher is not the window in use, when something else needs them (#488).
+struct Held<T> {
+    pads: Option<T>,
+    away: Option<Instant>,
+    /// When a failed opening is tried again, while the launcher is in use.
+    retry: Option<Instant>,
+}
+
+impl<T> Held<T> {
+    /// How long the launcher is out of use before its gamepads are let go of, and between two looks for one to free.
+    const RELEASE_AFTER: Duration = Duration::from_secs(3);
+    const RETRY_AFTER: Duration = Duration::from_secs(10);
+
+    fn follow(
+        &mut self,
+        active: bool,
+        now: Instant,
+        needed_elsewhere: impl FnOnce() -> bool,
+        open: impl FnOnce() -> Option<T>,
+    ) {
+        if active {
+            self.away = None;
+            if self.pads.is_none() && self.retry.is_none_or(|at| now >= at) {
+                self.pads = open();
+                self.retry = self.pads.is_none().then(|| now + Self::RETRY_AFTER);
+            }
+            return;
+        }
+        self.retry = None;
+        let since = *self.away.get_or_insert(now);
+        if self.pads.is_some() && now.duration_since(since) >= Self::RELEASE_AFTER {
+            if needed_elsewhere() {
+                self.pads = None;
+            } else {
+                self.away = Some(now);
+            }
+        }
+    }
+}
+
+const STEAM_DRIVER: &str = "/sys/bus/hid/drivers/hid-steam";
+
+/// Whether Linux's own Steam Controller driver has one: it stops being the desktop's mouse while any program has its
+/// gamepad open.
+fn steam_controller(driver: &Path) -> bool {
+    // (a device is a link named by its bus and ids, `0003:28DE:1142.0005`)
+    std::fs::read_dir(driver).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().contains(':'))
+    })
+}
+
+/// The most of gilrs' threads there may be for the gamepads to be let go of once more. Each time leaves its thread
+/// asleep until a device is next plugged in or out, when they all end; past this many the gamepads stay open instead.
+const MOST_READERS: usize = 16;
+
+/// How many threads of gilrs this process has (`tasks`: its `/proc/self/task`).
+fn readers(tasks: &Path) -> usize {
+    std::fs::read_dir(tasks).map_or(0, |entries| {
+        entries
+            .flatten()
+            .filter(|task| {
+                std::fs::read_to_string(task.path().join("comm"))
+                    .is_ok_and(|name| name.trim_end() == "gilrs")
+            })
+            .count()
+    })
+}
+
 pub fn listen(ui: &MainWindow) -> Option<Timer> {
     // A Switch-mode Nintendo Pro Controller is read from its own reports on Windows, because what
     // Windows calls its gamepad for that pad is not one: the launcher was pressing keys at itself
@@ -142,24 +228,38 @@ pub fn listen(ui: &MainWindow) -> Option<Timer> {
     // start at all. Everywhere else the gamepad library already reads it correctly.
     #[cfg(windows)]
     let switch = switch_pad::Pads::start();
-    // The launcher only reads buttons and sticks. gilrs' force-feedback server would send a
-    // zero-strength rumble effect every 50 ms, which can jam a wired Switch Pro Controller
-    // (hid-nintendo) on Linux until it is replugged.
-    let mut pads = GilrsBuilder::new().with_force_feedback(false).build().ok();
-    if pads.is_none() {
-        crate::diagnostics::event("Gamepad library could not start");
-    }
+    let mut library = Held {
+        pads: open_library(),
+        away: None,
+        retry: None,
+    };
     let timer = Timer::default();
     let weak = ui.as_weak();
     let mut held = None;
     let mut repeat = Instant::now();
     let mut last_input = None;
     timer.start(TimerMode::Repeated, Duration::from_millis(25), move || {
-        if let Some(library) = pads.as_mut() {
-            while library.next_event().is_some() {}
-        }
         let Some(ui) = weak.upgrade() else { return };
         let now = Instant::now();
+        let active = ui
+            .window()
+            .with_winit_window(|w| w.has_focus())
+            .unwrap_or(false)
+            && !ui.global::<Game>().get_playing();
+        library.follow(
+            active,
+            now,
+            || {
+                cfg!(target_os = "linux")
+                    && steam_controller(Path::new(STEAM_DRIVER))
+                    && readers(Path::new("/proc/self/task")) <= MOST_READERS
+            },
+            open_library,
+        );
+        let pads = &mut library.pads;
+        if let Some(pads) = pads.as_mut() {
+            while pads.next_event().is_some() {}
+        }
         #[cfg(windows)]
         let native = switch.reading();
         #[cfg(windows)]
@@ -168,12 +268,7 @@ pub fn listen(ui: &MainWindow) -> Option<Timer> {
             .or_else(|| pads.as_ref().and_then(from_library));
         #[cfg(not(windows))]
         let input = pads.as_ref().and_then(from_library);
-        if !ui
-            .window()
-            .with_winit_window(|w| w.has_focus())
-            .unwrap_or(false)
-            || ui.global::<Game>().get_playing()
-        {
+        if !active {
             held = input;
             last_input = None;
             if ui.get_controller_active() {
@@ -323,6 +418,70 @@ mod tests {
     impl Platform for TestDisplay {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn gamepads_are_let_go_of_while_away_only_for_a_steam_controller() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut held = Held {
+            pads: Some(1),
+            away: None,
+            retry: None,
+        };
+        let unasked = || panic!("nothing to look for yet");
+        let unopened = || panic!("still open, or not in use");
+        // (in use, then away for a moment: kept)
+        held.follow(true, at(0), unasked, unopened);
+        held.follow(false, at(100), unasked, unopened);
+        held.follow(false, at(2000), unasked, unopened);
+        held.follow(true, at(2100), unasked, unopened);
+        // (away for longer with no Steam Controller: kept, and looked for again only later)
+        held.follow(false, at(3000), unasked, unopened);
+        held.follow(false, at(6000), || false, unopened);
+        held.follow(false, at(6025), unasked, unopened);
+        assert_eq!(held.pads, Some(1));
+        // (one is there: let go of, and opened once when the launcher is back)
+        held.follow(false, at(9000), || true, unopened);
+        assert_eq!(held.pads, None);
+        held.follow(false, at(60_000), unasked, unopened);
+        held.follow(true, at(60_025), unasked, || Some(2));
+        held.follow(true, at(60_050), unasked, unopened);
+        assert_eq!(held.pads, Some(2));
+        // (an opening that fails is tried again while in use, not at every poll)
+        held.follow(false, at(70_000), unasked, unopened);
+        held.follow(false, at(73_000), || true, unopened);
+        held.follow(true, at(74_000), unasked, || None);
+        held.follow(true, at(74_025), unasked, unopened);
+        held.follow(true, at(84_000), unasked, || Some(3));
+        assert_eq!(held.pads, Some(3));
+    }
+
+    #[test]
+    fn only_the_gamepad_librarys_threads_are_counted() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(readers(&tmp.path().join("gone")), 0);
+        for (id, name) in [("1", "LongshotLaunche"), ("2", "gilrs"), ("3", "gilrs")] {
+            std::fs::create_dir(tmp.path().join(id)).unwrap();
+            std::fs::write(tmp.path().join(id).join("comm"), format!("{name}\n")).unwrap();
+        }
+        assert_eq!(readers(tmp.path()), 2);
+    }
+
+    #[test]
+    fn a_steam_controller_is_a_device_of_its_driver() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = tmp.path().join("hid-steam");
+        assert!(!steam_controller(&driver));
+        std::fs::create_dir_all(driver.join("module")).unwrap();
+        std::fs::write(driver.join("bind"), "").unwrap();
+        assert!(!steam_controller(&driver));
+        std::fs::create_dir(driver.join("0003_28DE_1142.0005")).unwrap();
+        assert!(!steam_controller(&driver));
+        if cfg!(unix) {
+            std::fs::create_dir(driver.join("0003:28DE:1142.0005")).unwrap();
+            assert!(steam_controller(&driver));
         }
     }
 

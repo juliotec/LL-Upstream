@@ -1085,6 +1085,44 @@ mod removal {
     }
 
     #[test]
+    fn a_version_inside_the_previous_launchers_build_can_be_removed() -> Result<()> {
+        use crate::storage::{InstallationCheck, installation_protection};
+        let temp = tempfile::tempdir()?;
+        // (a portable launcher: its data folder is in the folder of the game the previous launcher built)
+        let game = temp.path().join("game");
+        let home = &game.join("LongshotLauncher-data");
+        let folder = home.join("versions/nightly-1");
+        crate::game::fake_version(&folder)?;
+        fs::write(game.join("longshot_options.ini"), b"fixture settings")?;
+        fs::create_dir_all(game.join("dump/romfs"))?;
+        fs::write(game.join("dump/romfs/file"), b"fixture dump")?;
+        register(home, "nightly-1", home, &folder.join("builds/default"), &[])?;
+        let version = installed(home)?.pop().context("no version")?;
+        let stable = home.join(super::super::registry::STABLE);
+
+        // (the version's own folder in that list is still kept)
+        home::write_json(&stable, &json!({"format":1,"builds":[{"folder":&folder}]}))?;
+        assert!(
+            delete_when_idle(home, &version, OwnProfile::Keep)
+                .unwrap_err()
+                .to_string()
+                .contains("previous launcher")
+        );
+        assert!(folder.is_dir());
+
+        home::write_json(&stable, &json!({"format":1,"builds":[{"folder":&game}]}))?;
+        assert!(installation_protection(home, &folder, InstallationCheck::Replace)?.is_some());
+        delete_when_idle(home, &version, OwnProfile::Keep)?;
+        assert!(!folder.exists());
+        assert_eq!(
+            fs::read(game.join("longshot_options.ini"))?,
+            b"fixture settings"
+        );
+        assert_eq!(fs::read(game.join("dump/romfs/file"))?, b"fixture dump");
+        Ok(())
+    }
+
+    #[test]
     fn removal_identifies_and_preserves_a_registered_source() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let home = temp.path();

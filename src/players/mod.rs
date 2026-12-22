@@ -297,7 +297,7 @@ fn refresh_slots(ui: &MainWindow, home: &Path, with_thumbnails: bool) -> Result<
                     .into(),
                 saved: caption
                     .time
-                    .map(|d| d.format("%b %-d · %H:%M").to_string())
+                    .map(|d| format!("{} · {}", rows::month_day(&d, &locale), d.format("%H:%M")))
                     .unwrap_or_else(|| rows::when(time, &locale))
                     .into(),
             },
@@ -327,20 +327,17 @@ fn refresh_slots(ui: &MainWindow, home: &Path, with_thumbnails: bool) -> Result<
     Ok(())
 }
 
-/// Per-container heart states (`2` = full, `1` = partial/half, `0` = empty) for vector heart
+/// Per-container heart states (the quarters filled, `0` = empty to `4` = full) for vector heart
 /// rendering in `ui/save-marks.slint` (#445).
 pub(crate) fn heart_states(now: u32, max: u32) -> Vec<i32> {
     let total = max.div_ceil(4) as usize;
     let clamped = now.min(max);
     let full = (clamped / 4) as usize;
-    let partial = usize::from(!clamped.is_multiple_of(4));
-    let empty = total.saturating_sub(full + partial);
-    let mut out = Vec::with_capacity(total);
-    out.resize(full, 2);
-    if partial > 0 {
-        out.push(1);
+    let mut out = vec![4; full];
+    if !clamped.is_multiple_of(4) {
+        out.push((clamped % 4) as i32);
     }
-    out.resize(full + partial + empty, 0);
+    out.resize(total, 0);
     out
 }
 

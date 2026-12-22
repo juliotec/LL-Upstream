@@ -844,15 +844,33 @@ fn backup_works_before_the_first_pack_save() -> Result<()> {
 }
 
 #[test]
-fn heart_states_cover_full_half_and_empty_containers() {
+fn a_save_s_date_is_in_the_launchers_language() {
+    let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+    for (locale, shown) in [
+        ("en-US", "Dec 6"),
+        ("en-GB", "6 Dec"),
+        ("es", "6 dic"),
+        ("es-419", "6 dic"),
+        ("fr-CA", "6 déc."),
+        ("ja", "12月6日"),
+        ("ko", "12월 6일"),
+        ("zh-Hant", "12月6日"),
+    ] {
+        assert_eq!(super::rows::month_day(&date, locale), shown, "{locale}");
+    }
+}
+
+#[test]
+fn heart_states_cover_every_quarter_of_a_container() {
     // 6.5 / 10 hearts (exact case from #445): 6 full, 1 half, 3 empty.
-    assert_eq!(heart_states(26, 40), vec![2, 2, 2, 2, 2, 2, 1, 0, 0, 0]);
-    // Quarter heart (0.25 / 3) renders as partial + 2 empty.
+    assert_eq!(heart_states(26, 40), vec![4, 4, 4, 4, 4, 4, 2, 0, 0, 0]);
+    // A quarter (0.25 / 3) and three quarters (1.75 / 3) are not a half (#503).
     assert_eq!(heart_states(1, 12), vec![1, 0, 0]);
+    assert_eq!(heart_states(7, 12), vec![4, 3, 0]);
     // Full 20 hearts.
-    assert_eq!(heart_states(80, 80), vec![2; 20]);
+    assert_eq!(heart_states(80, 80), vec![4; 20]);
     // Zero health.
     assert_eq!(heart_states(0, 12), vec![0, 0, 0]);
     // Clamped if now > max.
-    assert_eq!(heart_states(20, 12), vec![2, 2, 2]);
+    assert_eq!(heart_states(20, 12), vec![4, 4, 4]);
 }

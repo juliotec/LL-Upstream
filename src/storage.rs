@@ -829,6 +829,12 @@ pub(crate) fn installation_protection(
         .iter()
         .filter_map(|row| field_path(row, "folder"))
         .filter(|path| !removing || path.try_exists().unwrap_or(true))
+        // (an old build the version is only inside of, a portable launcher's data in its game folder, loses nothing
+        // when that version goes: #507)
+        .filter(|path| {
+            let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+            !removing || folder == path || !folder.starts_with(&path)
+        })
         .collect::<Vec<_>>();
     if let Some(path) = protected_overlap(&folder, &stable_folders) {
         return Ok(Some(InstallationProtection::StableRegistry(path)));

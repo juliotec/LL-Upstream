@@ -1168,58 +1168,29 @@ impl Screen {
             "{}",
             w.t("Withdrawn: never installed, updated to or taken as a dependency.")
         );
-        // (#284's review: an update is pinned to the reviewed release and its plan, like an install)
+        // (#284's review: an update is pinned to the reviewed release, like an install)
         let mut command = sourced(if updating { "update" } else { "install" }, row)?;
         command.extend(args(&["--version", version]));
         let hash = word(field(release, "sha256"))?;
         command.extend(args(&["--sha256", hash]));
-        let mut preview = command.clone();
-        preview.push("--plan".into());
-        let (plan, _) = self.run(root, &preview)?;
-        let missing = plan["missing"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|d| {
-                let what = format!("{} {}", field(d, "id"), field(d, "range"));
-                match d["why"].as_str() {
-                    Some(why) => format!("{}: {why}", what.trim()),
-                    None => what.trim().to_owned(),
-                }
-            })
-            .collect::<Vec<_>>();
-        ensure!(
-            missing.is_empty(),
-            "{}",
-            w.f("No source has what it needs: {0}.", &[&missing.join(", ")])
-        );
-        ensure!(
-            plan["plan"].is_array(),
-            "The builder did not return an installation plan."
-        );
         let mut parts = self.release_parts(release);
-        let installs: Vec<String> = plan["plan"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|step| {
-                let mut line = super::words::clean(&format!(
-                    "{}  v{}",
-                    field(step, "id"),
-                    field(step, "version")
-                ));
-                if let Some(by) = step["needed_by"].as_str() {
-                    line.push_str(&format!("  ·  {}", w.f("needed by {0}", &[by])));
-                }
-                line
-            })
-            .collect();
-        if !installs.is_empty() {
-            parts.insert(
-                1.min(parts.len()),
-                Part::new(w.t("IT INSTALLS"), "list", installs),
-            );
-        }
+        // (an install brings what the mod needs, so its plan is reviewed too; an update moves that one mod, and the
+        // builder's `mod update` has no `--plan`: its `--sha256` refuses a release changed since the review, #520)
+        let preview = if updating {
+            None
+        } else {
+            let mut query = command.clone();
+            query.push("--plan".into());
+            let (plan, _) = self.run(root, &query)?;
+            let installs = self.planned_installs(&plan)?;
+            if !installs.is_empty() {
+                parts.insert(
+                    1.min(parts.len()),
+                    Part::new(w.t("IT INSTALLS"), "list", installs),
+                );
+            }
+            Some((query, plan))
+        };
         let mut review = Review {
             title: if updating {
                 w.f("Update {0}?", &[name(row)])
@@ -1228,12 +1199,16 @@ impl Screen {
             },
             subject: name(row).to_owned(),
             subtitle: super::words::clean(&if updating {
-                format!("v{} → v{version}", field(row, "version"))
+                // (Add mods' rows are the catalog's: the installed version is theirs under `installed`)
+                let from = row["installed"]
+                    .as_str()
+                    .unwrap_or_else(|| field(row, "version"));
+                format!("v{from} → v{version}")
             } else {
                 format!("v{version}")
             }),
             parts,
-            preview: Some((preview, plan)),
+            preview,
             args: command,
             go: if updating {
                 w.t("Update")
@@ -1254,6 +1229,44 @@ impl Screen {
         }
         self.review = Some(review);
         Ok(())
+    }
+
+    /// The mods an `install --plan` says it installs, a line each; an error when no source has one it needs.
+    fn planned_installs(&self, plan: &Value) -> Result<Vec<String>> {
+        let w = &self.words;
+        let missing = plan["missing"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|d| {
+                let what = format!("{} {}", field(d, "id"), field(d, "range"));
+                match d["why"].as_str() {
+                    Some(why) => format!("{}: {why}", what.trim()),
+                    None => what.trim().to_owned(),
+                }
+            })
+            .collect::<Vec<_>>();
+        ensure!(
+            missing.is_empty(),
+            "{}",
+            w.f("No source has what it needs: {0}.", &[&missing.join(", ")])
+        );
+        Ok(plan["plan"]
+            .as_array()
+            .context("The builder did not return an installation plan.")?
+            .iter()
+            .map(|step| {
+                let mut line = super::words::clean(&format!(
+                    "{}  v{}",
+                    field(step, "id"),
+                    field(step, "version")
+                ));
+                if let Some(by) = step["needed_by"].as_str() {
+                    line.push_str(&format!("  ·  {}", w.f("needed by {0}", &[by])));
+                }
+                line
+            })
+            .collect())
     }
 
     fn add_source(&mut self, root: &Path, entry: &str) -> Result<()> {

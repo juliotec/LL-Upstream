@@ -1345,11 +1345,9 @@ case "$1" in
  oversized) head -c 18000000 /dev/zero ;;
  update)
    case " $* " in
-     *" --plan "*)
-       if test -f "$profile/update-plan.json"; then cat "$profile/update-plan.json"; else
-         echo '{"ok":true,"result":{"plan":[{"id":"dependency","version":"1.2"}],"missing":[]}}'
-       fi ;;
-     *) touch "$profile/updated"; echo '{"ok":true,"result":[]}' ;;
+     # (as the builder: an update moves one pin and has no plan)
+     *" --plan "*) echo '{"ok":false,"command":"update","error":{"code":"usage","text":"mod update: unknown option --plan"},"result":null,"notes":[]}'; exit 2 ;;
+     *) printf '%s\n' "$@" > "$profile/updated"; echo '{"ok":true,"result":[]}' ;;
    esac ;;
  install)
    case " $* " in
@@ -1691,8 +1689,7 @@ fn update_pins_the_reviewed_release_and_code_grants_pin_the_reviewed_hash() {
     screen.act(home, "update", "", None).unwrap();
     let update = screen.review.as_ref().unwrap();
     assert!(says(update).contains("See the settings of other mods it names"));
-    assert!(says(update).contains("dependency  v1.2"));
-    assert!(update.preview.is_some());
+    assert_eq!(update.subtitle, "v1.0 → v2.0");
     assert_eq!(
         update.args,
         args(&[
@@ -1706,7 +1703,17 @@ fn update_pins_the_reviewed_release_and_code_grants_pin_the_reviewed_hash() {
             "123"
         ])
     );
-    screen.act(home, "cancel", "", None).unwrap();
+    // (only the confirm moves the mod, to the release reviewed)
+    let updated = home.join("profiles/default/updated");
+    assert!(!updated.exists());
+    screen.act(home, "confirm", "", None).unwrap();
+    assert!(screen.review.is_none());
+    assert_eq!(
+        fs::read_to_string(&updated).unwrap(),
+        "update\ndemo\n--source\nhttps://example.test/repo\n--version\n2.0\n--sha256\n123\n"
+    );
+    // (the code its files bring is asked about on its own)
+    screen.pending_permissions.clear();
     // (switching on a mod whose code waits shows the game's warning first)
     screen.act(home, "toggle", "", None).unwrap();
     let grant = screen.review.as_ref().unwrap();
@@ -1724,6 +1731,22 @@ fn update_pins_the_reviewed_release_and_code_grants_pin_the_reviewed_hash() {
             "unsafe.native"
         ])
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_from_add_mods_says_the_installed_version() {
+    let tmp = fixture();
+    let home = tmp.path();
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None).unwrap();
+    screen.section = Section::Discover;
+    screen.rows =
+        vec![json!({"id":"a/new","name":"New","installed":"1.0","latest":{"version":"2.0"}})];
+    screen.act(home, "pick-version", "2.0", None).unwrap();
+    let review = screen.review.as_ref().unwrap();
+    assert_eq!(review.args[0], "update");
+    assert_eq!(review.subtitle, "v1.0 → v2.0");
 }
 
 #[cfg(unix)]

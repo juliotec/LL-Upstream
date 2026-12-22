@@ -1,6 +1,6 @@
 use super::{PlayerRow, profiles::Profile, saves};
 use crate::i18n;
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local};
 use slint::Color;
 use std::{fs, time::SystemTime};
 
@@ -11,7 +11,34 @@ pub(super) fn when(time: SystemTime, locale: &str) -> String {
         1 => {
             i18n::lookup(locale, "yesterday {0}").replace("{0}", &date.format("%H:%M").to_string())
         }
-        _ => date.format("%d %b").to_string(),
+        _ => month_day(&date, locale),
+    }
+}
+
+/// A date's month and day in the launcher's language: `Dec 16`, `16 dic`, `12月16日`.
+pub(super) fn month_day(date: &impl Datelike, locale: &str) -> String {
+    use i18n::key;
+    const MONTHS: [&str; 12] = [
+        key("Jan"),
+        key("Feb"),
+        key("Mar"),
+        key("Apr"),
+        key("May"),
+        key("Jun"),
+        key("Jul"),
+        key("Aug"),
+        key("Sep"),
+        key("Oct"),
+        key("Nov"),
+        key("Dec"),
+    ];
+    let month = i18n::lookup(locale, MONTHS[date.month0() as usize]);
+    let day = date.day();
+    match locale {
+        "en-US" => format!("{month} {day}"),
+        "ja" | "zh-Hans" | "zh-Hant" => format!("{month}{day}日"),
+        "ko" => format!("{month} {day}일"),
+        _ => format!("{day} {month}"),
     }
 }
 
