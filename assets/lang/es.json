@@ -2755,5 +2755,15 @@
   "Run benchmark": "Ejecutar benchmark",
   "Start with profiler": "Iniciar con perfilador",
   "Show 'Start in VR'": "Mostrar 'Iniciar en VR'",
-  "The selected version or profile changed while Start in VR waited. Choose Start in VR again.": "La versión o el perfil seleccionado cambió mientras Iniciar en VR esperaba. Elige Iniciar en VR de nuevo."
+  "The selected version or profile changed while Start in VR waited. Choose Start in VR again.": "La versión o el perfil seleccionado cambió mientras Iniciar en VR esperaba. Elige Iniciar en VR de nuevo.",
+  "low risk": "riesgo bajo",
+  "medium risk": "riesgo medio",
+  "high risk": "riesgo alto",
+  "unsafe": "inseguro",
+  "It asks for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.": "Pide estos permisos cuando se inicia el juego. Si los permites aquí, se conceden ahora y el juego no se detiene a preguntar. Se te volverá a preguntar si una versión posterior pide más.",
+  "These mods ask for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.": {
+    "one": "Este mod pide estos permisos cuando se inicia el juego. Si los permites aquí, se conceden ahora y el juego no se detiene a preguntar. Se te volverá a preguntar si una versión posterior pide más.",
+    "other": "Estos mods piden estos permisos cuando se inicia el juego. Si los permites aquí, se conceden ahora y el juego no se detiene a preguntar. Se te volverá a preguntar si una versión posterior pide más."
+  },
+  "CONFIRMING ALSO GRANTS": "CONFIRMAR TAMBIÉN CONCEDE"
 }

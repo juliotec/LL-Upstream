@@ -57,80 +57,97 @@ impl Words {
         Some(self.t(key))
     }
 
+    /// A permission's words with its risk after them, in the player's language (`risk` as the builder's table names it;
+    /// none: the words alone).
+    pub(super) fn with_risk(&self, said: String, risk: &str) -> String {
+        match super::trust::risk_words(risk, |key| self.t(key)) {
+            Some(risk) => format!("{said} ({risk})"),
+            None => said,
+        }
+    }
+
     /// The words of the game's prompt after "Will be able to:", in the player's language: the launcher's translations of the
     /// builder's table; a permission it has none for, the builder's own words (`told`), else its name.
     pub(super) fn permission(&self, permission: &str, table: &Permissions) -> String {
-        let key = match permission {
-            "state.read" => "see what happens in your game",
-            "settings.read" => "see the settings of other mods it names",
-            "storage" => "keep its own data on this PC",
-            "state.write" => "change your game and what gets saved",
-            "actors.read" => "see the characters and enemies around you",
-            "actors.write" => {
-                "change the characters, enemies and things around you: their health, where they are, which way they face, how they move, whether they are seen, what they hold on to and what their behaviour is told"
-            }
-            "actors.spawn" => {
-                "make characters, enemies and things appear in your game, and take away the ones it made"
-            }
-            "actors.remove" => "take away characters, enemies and things that are in your game",
-            "items.read" => "see the items you find and the places you take them from",
-            "input.read" => "see the buttons you press on your controller",
-            "input.write" => "press buttons for you, and change what your controller does",
-            "camera.write" => "move the camera, pause the game and hide its HUD",
-            "content.add" => "add new items, characters and places to your game",
-            "content.read" => "read the names and data of the game's actors and texts",
-            "items.grant" => "give you items, and keeps a list of what it gave",
-            "audio" => "play its own sounds",
-            "audio.game" => "change how loud the game's own music, sounds and voices are",
-            "ui.hud" => "draw on your screen over the game",
-            "ui.window" => "open its own windows",
-            "ui.settings" => "show its own page in the Mods tab",
-            "gfx.world" => "draw its own shapes and labels in the game's world",
-            "gfx.shader" => "run its own graphics effects on your GPU",
-            "net:*" => "talk to any server on the internet",
-            "net.lan" => "talk to devices on your home network",
-            "mods.inspect" => "see how your other mods run: their time, memory, faults and log",
-            "mods.control" => "restart your other mods and switch them on and off",
-            "romfs.read" => "read the game's own files on this PC (never with the network)",
-            "memory.read" => {
-                "read all of the running game's memory. Full access to the running game: only for mods you trust"
-            }
-            "memory.write" => {
-                "change the running game's memory directly, which can run any code on your PC, as you, with full access to your files: only for mods whose source you trust"
-            }
-            "hooks.unsafe" => {
-                "hook the game's own code where Longshot never named a place. Full access to the running game: only for mods you trust"
-            }
-            "ipc" => {
-                "talk to other programs on this PC through the local sockets or pipes it names"
-            }
-            "discord.status" => "change your Discord status, which your Discord friends see",
-            "gfx.textures" => "change how the game looks with its own pictures",
-            "content.patch" => "change the game's data in checked ways",
-            "session" => "send messages to the players in your room",
-            "save.flags" => "change what your game saves and how",
-            "romfs.provide" => "make game files while the game runs",
-            "exefs" => {
-                "change the game's own code. Full access to the running game: only for mods you trust"
-            }
-            "settings.host" => "change every setting of the Insert menu",
-            "mods.host" => {
-                "switch your mods on and off, change their settings and permissions, and restart the game"
-            }
-            "hooks.observe" => "see what happens at places in the game's code Longshot names",
-            "hooks.change" => "change values at places in the game's code Longshot names",
-            _ => {
-                if let Some(server) = permission.strip_prefix("net:") {
-                    return self.f("talk to {0}", &[server]);
-                }
-                return match table.told(permission) {
-                    Some(told) => told.strip_prefix("Can ").unwrap_or(&told).to_owned(),
-                    None => permission.to_owned(),
-                };
-            }
-        };
-        self.t(key)
+        permission_words(permission, table.told(permission), |key| self.t(key))
     }
+}
+
+/// [`Words::permission`] with `tr` for the player's language and `told`, the builder's table's words for it: for a
+/// window that says it with [`crate::i18n::now`] (Play's and Build's review).
+pub(super) fn permission_words(
+    permission: &str,
+    told: Option<String>,
+    tr: impl Fn(&str) -> String,
+) -> String {
+    let key = match permission {
+        "state.read" => "see what happens in your game",
+        "settings.read" => "see the settings of other mods it names",
+        "storage" => "keep its own data on this PC",
+        "state.write" => "change your game and what gets saved",
+        "actors.read" => "see the characters and enemies around you",
+        "actors.write" => {
+            "change the characters, enemies and things around you: their health, where they are, which way they face, how they move, whether they are seen, what they hold on to and what their behaviour is told"
+        }
+        "actors.spawn" => {
+            "make characters, enemies and things appear in your game, and take away the ones it made"
+        }
+        "actors.remove" => "take away characters, enemies and things that are in your game",
+        "items.read" => "see the items you find and the places you take them from",
+        "input.read" => "see the buttons you press on your controller",
+        "input.write" => "press buttons for you, and change what your controller does",
+        "camera.write" => "move the camera, pause the game and hide its HUD",
+        "content.add" => "add new items, characters and places to your game",
+        "content.read" => "read the names and data of the game's actors and texts",
+        "items.grant" => "give you items, and keeps a list of what it gave",
+        "audio" => "play its own sounds",
+        "audio.game" => "change how loud the game's own music, sounds and voices are",
+        "ui.hud" => "draw on your screen over the game",
+        "ui.window" => "open its own windows",
+        "ui.settings" => "show its own page in the Mods tab",
+        "gfx.world" => "draw its own shapes and labels in the game's world",
+        "gfx.shader" => "run its own graphics effects on your GPU",
+        "net:*" => "talk to any server on the internet",
+        "net.lan" => "talk to devices on your home network",
+        "mods.inspect" => "see how your other mods run: their time, memory, faults and log",
+        "mods.control" => "restart your other mods and switch them on and off",
+        "romfs.read" => "read the game's own files on this PC (never with the network)",
+        "memory.read" => {
+            "read all of the running game's memory. Full access to the running game: only for mods you trust"
+        }
+        "memory.write" => {
+            "change the running game's memory directly, which can run any code on your PC, as you, with full access to your files: only for mods whose source you trust"
+        }
+        "hooks.unsafe" => {
+            "hook the game's own code where Longshot never named a place. Full access to the running game: only for mods you trust"
+        }
+        "ipc" => "talk to other programs on this PC through the local sockets or pipes it names",
+        "discord.status" => "change your Discord status, which your Discord friends see",
+        "gfx.textures" => "change how the game looks with its own pictures",
+        "content.patch" => "change the game's data in checked ways",
+        "session" => "send messages to the players in your room",
+        "save.flags" => "change what your game saves and how",
+        "romfs.provide" => "make game files while the game runs",
+        "exefs" => {
+            "change the game's own code. Full access to the running game: only for mods you trust"
+        }
+        "settings.host" => "change every setting of the Insert menu",
+        "mods.host" => {
+            "switch your mods on and off, change their settings and permissions, and restart the game"
+        }
+        "hooks.observe" => "see what happens at places in the game's code Longshot names",
+        "hooks.change" => "change values at places in the game's code Longshot names",
+        _ => {
+            if let Some(server) = permission.strip_prefix("net:") {
+                return fill(tr("talk to {0}"), &[server]);
+            }
+            return match told {
+                Some(told) => told.strip_prefix("Can ").unwrap_or(&told).to_owned(),
+                None => permission.to_owned(),
+            };
+        }
+    };
+    tr(key)
 }
 
 fn fill(text: String, args: &[&str]) -> String {
@@ -230,6 +247,27 @@ impl Permissions {
                         })
                 })
             })
+    }
+
+    /// Its risk as the builder's table names it (`low`, `medium`, `high`, `unsafe`); `None` for one it does not list.
+    pub(super) fn risk(&self, permission: &str) -> Option<&str> {
+        self.of(permission)
+            .and_then(|p| p["risk"].as_str())
+            .filter(|r| !r.is_empty())
+    }
+
+    /// Whether the launcher may grant it as the game's prompt would: one the builder lists, not one only Longshot's own
+    /// mods hold, and no way off the PC (the network's grants are confirmed in the builder's own window).
+    pub(super) fn grantable(&self, permission: &str) -> bool {
+        self.of(permission).is_some_and(|p| {
+            p["system"] != true && p["off_pc"] != true && self.risk(permission).is_some()
+        }) && !permission.starts_with("net")
+    }
+
+    /// Whether the game gives it without asking a mod whose every permission is such (Longshot #4048's quiet mods):
+    /// of the low risk and grantable.
+    pub(super) fn unasked(&self, permission: &str) -> bool {
+        self.risk(permission) == Some("low") && self.grantable(permission)
     }
 
     /// What the game's prompt tells the player, a pattern filled in; `None` for one the builder does not list.

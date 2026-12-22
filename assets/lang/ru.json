@@ -2806,5 +2806,15 @@
   "Run benchmark": "Запустить бенчмарк",
   "Start with profiler": "Запустить с профилировщиком",
   "Show 'Start in VR'": "Показывать 'Запустить в VR'",
-  "The selected version or profile changed while Start in VR waited. Choose Start in VR again.": "Выбранная версия или профиль изменились, пока «Запустить в VR» ожидало. Выберите «Запустить в VR» снова."
+  "The selected version or profile changed while Start in VR waited. Choose Start in VR again.": "Выбранная версия или профиль изменились, пока «Запустить в VR» ожидало. Выберите «Запустить в VR» снова.",
+  "low risk": "низкий риск",
+  "medium risk": "средний риск",
+  "high risk": "высокий риск",
+  "unsafe": "небезопасно",
+  "It asks for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.": "Он запрашивает эти разрешения при запуске игры. Если разрешить их здесь, они выдаются сейчас, и игра не остановится, чтобы спросить. Вас спросят снова, если более поздняя версия запросит больше.",
+  "These mods ask for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.": {
+    "one": "Этот мод запрашивает эти разрешения при запуске игры. Если разрешить их здесь, они выдаются сейчас, и игра не остановится, чтобы спросить. Вас спросят снова, если более поздняя версия запросит больше.",
+    "other": "Эти моды запрашивают эти разрешения при запуске игры. Если разрешить их здесь, они выдаются сейчас, и игра не остановится, чтобы спросить. Вас спросят снова, если более поздняя версия запросит больше."
+  },
+  "CONFIRMING ALSO GRANTS": "ПОДТВЕРЖДЕНИЕ ТАКЖЕ РАЗРЕШАЕТ"
 }

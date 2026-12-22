@@ -2704,5 +2704,15 @@
   "Run benchmark": "Benchmark uitvoeren",
   "Start with profiler": "Met profiler starten",
   "Show 'Start in VR'": "'In VR starten' tonen",
-  "The selected version or profile changed while Start in VR waited. Choose Start in VR again.": "De gekozen versie of het profiel is gewijzigd terwijl In VR starten wachtte. Kies In VR starten opnieuw."
+  "The selected version or profile changed while Start in VR waited. Choose Start in VR again.": "De gekozen versie of het profiel is gewijzigd terwijl In VR starten wachtte. Kies In VR starten opnieuw.",
+  "low risk": "laag risico",
+  "medium risk": "gemiddeld risico",
+  "high risk": "hoog risico",
+  "unsafe": "onveilig",
+  "It asks for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.": "Hij vraagt deze permissies als het spel start. Sta je ze hier toe, dan worden ze nu verleend en stopt het spel niet om te vragen. Je wordt opnieuw gevraagd als een latere versie om meer vraagt.",
+  "These mods ask for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.": {
+    "one": "Deze mod vraagt deze permissies als het spel start. Sta je ze hier toe, dan worden ze nu verleend en stopt het spel niet om te vragen. Je wordt opnieuw gevraagd als een latere versie om meer vraagt.",
+    "other": "Deze mods vragen deze permissies als het spel start. Sta je ze hier toe, dan worden ze nu verleend en stopt het spel niet om te vragen. Je wordt opnieuw gevraagd als een latere versie om meer vraagt."
+  },
+  "CONFIRMING ALSO GRANTS": "BEVESTIGEN STAAT OOK TOE"
 }

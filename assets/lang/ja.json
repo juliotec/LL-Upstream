@@ -2653,5 +2653,15 @@
   "Run benchmark": "ベンチマークを実行",
   "Start with profiler": "プロファイラーで起動",
   "Show 'Start in VR'": "'VRで起動' を表示",
-  "The selected version or profile changed while Start in VR waited. Choose Start in VR again.": "VRで起動 の待機中に選択中のバージョンまたはプロファイルが変わりました。もう一度 VRで起動 を選んでください。"
+  "The selected version or profile changed while Start in VR waited. Choose Start in VR again.": "VRで起動 の待機中に選択中のバージョンまたはプロファイルが変わりました。もう一度 VRで起動 を選んでください。",
+  "low risk": "低リスク",
+  "medium risk": "中リスク",
+  "high risk": "高リスク",
+  "unsafe": "危険",
+  "It asks for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.": "ゲームの開始時にこれらの権限を求めます。ここで許可すると今すぐ付与され、ゲームが確認のために止まることはありません。後のバージョンがさらに求めた場合は、もう一度確認されます。",
+  "These mods ask for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.": {
+    "one": "このModはゲームの開始時にこれらの権限を求めます。ここで許可すると今すぐ付与され、ゲームが確認のために止まることはありません。後のバージョンがさらに求めた場合は、もう一度確認されます。",
+    "other": "これらのModはゲームの開始時にこれらの権限を求めます。ここで許可すると今すぐ付与され、ゲームが確認のために止まることはありません。後のバージョンがさらに求めた場合は、もう一度確認されます。"
+  },
+  "CONFIRMING ALSO GRANTS": "確定すると次の権限も許可されます"
 }

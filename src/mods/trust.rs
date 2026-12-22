@@ -1,6 +1,8 @@
-//! Per-mod approvals scoped to the builder and profile the player reviewed.
-use super::builder::{MissingTools, args, execute, field, name, word};
+//! Per-mod approvals scoped to the builder and profile the player reviewed: a mod's code that waits for its warning,
+//! and the permissions a script mod waits for at the game's start, each granted with `mod allow --yes`.
+use super::builder::{MissingTools, args, execute, field, name, names, word};
 use super::local;
+use super::words::Permissions;
 use crate::game;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -49,19 +51,64 @@ enum Request {
 pub(super) struct BuilderGrant {
     id: String,
     name: String,
+    /// The game's warning for its code; empty for a mod with no code waiting, asked for its permissions alone.
     warning: String,
     hash: String,
     permissions: Vec<String>,
+    /// Each permission's risk as the builder's table names it, in `permissions`' order ("" when it has none).
+    risks: Vec<String>,
+    /// What the builder's table tells of each, in `permissions`' order: the words the launcher has no translation of.
+    told: Vec<Option<String>>,
+}
+
+/// A permission's risk in the window's words (`tr`, so the catalogs carry each); `None` for none, another word as it is.
+pub(super) fn risk_words(risk: &str, tr: impl Fn(&str) -> String) -> Option<String> {
+    Some(match risk {
+        "" => return None,
+        "low" => tr("low risk"),
+        "medium" => tr("medium risk"),
+        "high" => tr("high risk"),
+        "unsafe" => tr("unsafe"),
+        other => other.to_owned(),
+    })
 }
 
 impl BuilderGrant {
     fn description(&self, tr: impl Fn(&str) -> String) -> String {
-        let mut detail = format!("{} ({})\n\n{}", self.name, self.id, self.warning);
+        // (a grant of permissions alone says what it saves the player in place of the game's warning)
+        let said = if self.warning.is_empty() {
+            tr(
+                "It asks for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.",
+            )
+        } else {
+            self.warning.clone()
+        };
+        let mut detail = format!("{} ({})\n\n{said}", self.name, self.id);
         if !self.permissions.is_empty() {
+            // (each on its line: its name, its risk, and what it lets the mod do, as the Mods page says it)
+            let listed: Vec<String> = self
+                .permissions
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let mut line = p.clone();
+                    if let Some(words) =
+                        risk_words(self.risks.get(i).map_or("", String::as_str), &tr)
+                    {
+                        line.push_str(&format!(" ({words})"));
+                    }
+                    let told = self.told.get(i).cloned().flatten();
+                    let does = super::words::permission_words(p, told, &tr);
+                    if does != *p {
+                        line.push_str(&format!(": {does}"));
+                    }
+                    line
+                })
+                .collect();
             detail.push_str(&format!(
                 "\n\n{}\n{}",
                 tr("Required permissions"),
-                self.permissions.join(", ")
+                listed.join("\n")
             ));
         }
         detail.push_str(&format!("\n\n{}\n{}", tr("Content SHA-256"), self.hash));
@@ -76,19 +123,62 @@ impl BuilderGrant {
         command
     }
 
-    pub(super) fn from_row(home: &Path, exe: &Path, profile: &Path, row: &Value) -> Result<Self> {
+    /// The grant of a mod whose code waits for its warning (`trust.asks`): its code, the unsafe tier it requires, and
+    /// `more`, what else the game would ask it for at its start ([`start_asks`]), so Accept asks once.
+    pub(super) fn from_row(
+        home: &Path,
+        exe: &Path,
+        profile: &Path,
+        row: &Value,
+        more: &[String],
+        table: &Permissions,
+    ) -> Result<Self> {
         ensure!(
             row["trust"]["asks"] == true,
             "The builder reports no pending permission request."
         );
-        let id = word(field(row, "id"))?;
         let warning = row["warning"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .context("The builder did not supply a warning for this mod.")?;
-        let permissions: Vec<String> =
+        let mut permissions: Vec<String> =
             serde_json::from_value(row["trust"]["unsafe"]["required"].clone())
                 .context("The builder did not list this mod’s required permissions.")?;
+        for p in more {
+            if !permissions.contains(p) {
+                permissions.push(p.clone());
+            }
+        }
+        Self::new(home, exe, profile, row, warning, permissions, table)
+    }
+
+    /// The grant of a script mod with no code waiting that the game would ask, at its start, for `permissions`
+    /// ([`start_asks`], not empty): no warning, the permissions with their risks.
+    fn for_permissions(
+        home: &Path,
+        exe: &Path,
+        profile: &Path,
+        row: &Value,
+        permissions: Vec<String>,
+        table: &Permissions,
+    ) -> Result<Self> {
+        ensure!(
+            !permissions.is_empty(),
+            "The builder reports no pending permission request."
+        );
+        Self::new(home, exe, profile, row, "", permissions, table)
+    }
+
+    fn new(
+        home: &Path,
+        exe: &Path,
+        profile: &Path,
+        row: &Value,
+        warning: &str,
+        permissions: Vec<String>,
+        table: &Permissions,
+    ) -> Result<Self> {
+        let id = word(field(row, "id"))?;
         // allow --sha256 binds the entire mod. installed.code_hash covers only its executable parts.
         let hash = if let Some(pin) = row["sha256"].as_str() {
             pin.to_owned()
@@ -119,14 +209,76 @@ impl BuilderGrant {
             hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()),
             "The builder did not identify this mod’s content hash."
         );
+        let risks = permissions
+            .iter()
+            .map(|p| table.risk(p).unwrap_or_default().to_owned())
+            .collect();
+        let told = permissions.iter().map(|p| table.told(p)).collect();
         Ok(Self {
             id: id.into(),
             name: name(row).into(),
             warning: warning.into(),
             hash,
             permissions,
+            risks,
+            told,
         })
     }
+}
+
+/// What the game would ask a mod that is on for at its start, which the launcher may grant in its place (Longshot 4.2's
+/// `perms::quiet` and `Perms::granted_for`): its required permissions but the unsafe tier's (the trust file's, the code
+/// grant's) and those `granted` already (the profile entry's `"granted"`). Nothing when the game asks it nothing (a quiet
+/// mod: every permission it requires of the low risk, nothing of it off the PC), when the builder has no permissions
+/// table (one from before it), or when it needs one the launcher must not grant (a way off the PC, one of Longshot's
+/// own, one the table does not list): the game's own prompt asks for those, with the rest.
+pub(super) fn start_asks(row: &Value, table: &Permissions, granted: &[&str]) -> Vec<String> {
+    let manifest = &row["manifest"];
+    let required = names(&manifest["permissions"]["required"]);
+    let optional = names(&manifest["permissions"]["optional"]);
+    let off_pc = |p: &&str| p.starts_with("net") || p == &"ipc" || !table.grantable(p);
+    let has = |key: &str| {
+        manifest[key]
+            .as_array()
+            .is_some_and(|list| !list.is_empty())
+            || manifest[key].as_object().is_some_and(|o| !o.is_empty())
+    };
+    let unsafe_tier = names(&row["trust"]["unsafe"]["required"]);
+    let is_unsafe = |p: &&str| unsafe_tier.contains(p) || table.risk(p) == Some("unsafe");
+    if table.is_empty()
+        || required.iter().all(|p| table.unasked(p))
+        || has("net")
+        || has("ipc")
+        || required
+            .iter()
+            .chain(&optional)
+            .filter(|p| !is_unsafe(p))
+            .any(off_pc)
+    {
+        return Vec::new();
+    }
+    required
+        .into_iter()
+        .filter(|p| !is_unsafe(p) && !granted.contains(p))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The permissions the profile's entry of mod `id` holds (`profile.json`'s `"granted"`, which the game's prompt writes).
+fn granted_in<'a>(profile_file: &'a Value, id: &str) -> Vec<&'a str> {
+    profile_file["mods"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["id"] == id)
+        .map(|entry| names(&entry["granted"]))
+        .unwrap_or_default()
+}
+
+/// [`start_asks`] for a mod of the profile in `profile`, read from its `profile.json` (unreadable: nothing granted).
+pub(super) fn start_asks_in(profile: &Path, row: &Value, table: &Permissions) -> Vec<String> {
+    let file = crate::home::read_json(&profile.join("profile.json")).unwrap_or_default();
+    start_asks(row, table, &granted_in(&file, field(row, "id")))
 }
 
 impl Grant {
@@ -141,6 +293,27 @@ impl Grant {
         match &self.request {
             Request::Builder(g) => (&g.id, g.permissions.clone(), &g.hash),
             Request::Local(a) => (a.id(), vec!["exefs".to_owned()], a.hash()),
+        }
+    }
+
+    /// Whether it accepts code of the mod's own (the game's warning), not permissions alone.
+    pub(crate) fn has_code(&self) -> bool {
+        match &self.request {
+            Request::Builder(g) => !g.warning.is_empty(),
+            Request::Local(_) => true,
+        }
+    }
+
+    /// A permission's risk as the builder's table names it ("" when it has none).
+    pub(crate) fn risk(&self, permission: &str) -> &str {
+        match &self.request {
+            Request::Builder(g) => g
+                .permissions
+                .iter()
+                .position(|p| p == permission)
+                .and_then(|i| g.risks.get(i))
+                .map_or("", String::as_str),
+            Request::Local(_) => "",
         }
     }
 
@@ -183,6 +356,9 @@ pub(crate) struct Shown {
     /// An emulator mod the review imports: its content is the folder the confirm read again and found unchanged, so
     /// there is no hash to hold it to before the import (`local/` ids only).
     pub(super) imported: bool,
+    /// The permissions besides its code the review said its confirm grants (what the game would ask at its start); a
+    /// grant carrying another of the low, medium or high risk is asked on its own.
+    pub(super) grants: Vec<String>,
 }
 
 impl Grant {
@@ -201,6 +377,10 @@ impl Grant {
                         .permissions
                         .iter()
                         .all(|p| shown.permissions.contains(p))
+                    && grant.permissions.iter().zip(&grant.risks).all(|(p, risk)| {
+                        !matches!(risk.as_str(), "low" | "medium" | "high")
+                            || shown.grants.contains(p)
+                    })
             }
             Request::Local(_) => false,
         }
@@ -250,15 +430,30 @@ pub(crate) fn pending(home: &Path, exe: &Path, profile: &Path) -> Result<Vec<Gra
     let rows = installed["mods"]
         .as_array()
         .context("The builder returned an unreadable mod list.")?;
+    // (a builder from before the table: the game's own prompt asks for every mod's permissions, as it did)
+    let table = game::mod_command_for(home, exe, profile)
+        .and_then(|command| execute(command, &args(&["permissions"])))
+        .map(|(table, _)| Permissions::parse(&table))
+        .unwrap_or_default();
+    // (the profile's grants read once, for every mod)
+    let file = crate::home::read_json(&profile.join("profile.json")).unwrap_or_default();
     // Unregistered folders cannot receive a grant until the player adds them to the profile.
     rows.iter()
-        .filter(|row| {
-            row["in_profile"] != false && row["on"] == true && row["trust"]["asks"] == true
-        })
-        .map(|row| {
-            Ok(scoped(Request::Builder(BuilderGrant::from_row(
-                home, exe, profile, row,
-            )?)))
+        .filter(|row| row["in_profile"] != false && row["on"] == true)
+        .filter_map(|row| {
+            let more = if row["system"] == true {
+                Vec::new()
+            } else {
+                start_asks(row, &table, &granted_in(&file, field(row, "id")))
+            };
+            let grant = if row["trust"]["asks"] == true {
+                BuilderGrant::from_row(home, exe, profile, row, &more, &table)
+            } else if !more.is_empty() {
+                BuilderGrant::for_permissions(home, exe, profile, row, more, &table)
+            } else {
+                return None;
+            };
+            Some(grant.map(|grant| scoped(Request::Builder(grant))))
         })
         .collect()
 }
@@ -279,6 +474,8 @@ mod shown_tests {
                 warning: "Code.".into(),
                 hash: hash.into(),
                 permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+                risks: vec![String::new(); permissions.len()],
+                told: vec![None; permissions.len()],
             }),
         }
     }
@@ -289,6 +486,7 @@ mod shown_tests {
             sha256: sha256.into(),
             permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
             imported,
+            grants: Vec::new(),
         }
     }
 
@@ -299,12 +497,198 @@ mod shown_tests {
             unreachable!()
         };
         let text = grant.description(|key| crate::i18n::lookup("fr", key));
+        // (each permission with what it lets the mod do, in the window's language)
+        let fr = |key| crate::i18n::lookup("fr", key);
+        let exefs = fr(
+            "change the game's own code. Full access to the running game: only for mods you trust",
+        );
+        let memory = fr(
+            "read all of the running game's memory. Full access to the running game: only for mods you trust",
+        );
+        assert_ne!(
+            exefs,
+            "change the game's own code. Full access to the running game: only for mods you trust"
+        );
         assert_eq!(
             text,
             format!(
-                "repo/code (repo/code)\n\nCode.\n\nAutorisations requises\nexefs, memory.read\n\nSHA-256 du contenu\n{HASH}"
+                "repo/code (repo/code)\n\nCode.\n\nAutorisations requises\nexefs: {exefs}\nmemory.read: {memory}\n\nSHA-256 du contenu\n{HASH}"
             )
         );
+    }
+
+    fn table() -> Permissions {
+        let row = |name: &str, risk: &str, system: bool, off_pc: bool| serde_json::json!({"name":name,"risk":risk,"told":"","system":system,"off_pc":off_pc});
+        Permissions::parse(&serde_json::json!({"format":1,"permissions":[
+            row("settings.read", "low", false, false),
+            row("storage", "low", false, false),
+            row("actors.write", "high", false, false),
+            row("actors.remove", "medium", false, false),
+            row("romfs.read", "high", false, false),
+            row("memory.read", "unsafe", false, false),
+            row("net:*", "high", false, true),
+            row("net.lan", "medium", false, true),
+            row("net:<origin>", "high", false, true),
+            row("discord.status", "medium", false, true),
+            row("mods.host", "high", true, false),
+        ]}))
+    }
+
+    fn row(required: &[&str], optional: &[&str]) -> Value {
+        serde_json::json!({"id":"me/script","trust":{"asks":false,"unsafe":{"required":[]}},
+            "manifest":{"permissions":{"required":required,"optional":optional},"net":[],"ipc":[]}})
+    }
+
+    #[test]
+    fn the_launcher_grants_what_the_game_would_ask_at_the_start_and_leaves_it_the_rest() {
+        let t = table();
+        let asks = |row: &Value, granted: &[&str]| start_asks(row, &t, granted);
+        // (medium and high risks: asked; what the profile granted already is not)
+        let way2 = row(
+            &["actors.write", "storage", "romfs.read", "actors.remove"],
+            &[],
+        );
+        assert_eq!(
+            asks(&way2, &[]),
+            ["actors.write", "storage", "romfs.read", "actors.remove"]
+        );
+        assert_eq!(
+            asks(&way2, &["storage", "actors.write"]),
+            ["romfs.read", "actors.remove"]
+        );
+        assert!(
+            asks(
+                &way2,
+                &["actors.write", "storage", "romfs.read", "actors.remove"]
+            )
+            .is_empty()
+        );
+        // a quiet mod is given its low risks without asking (Longshot #4048)
+        assert!(asks(&row(&["settings.read", "storage"], &[]), &[]).is_empty());
+        assert!(asks(&row(&[], &[]), &[]).is_empty());
+        // a way off the PC, required or optional, by the table or by its name, is the game's to ask
+        for off in [
+            "net:*",
+            "net.lan",
+            "net:wss://tiles.example.org",
+            "discord.status",
+        ] {
+            assert!(
+                asks(&row(&["actors.write", off], &[]), &[]).is_empty(),
+                "{off}"
+            );
+            assert!(
+                asks(&row(&["actors.write"], &[off]), &[]).is_empty(),
+                "{off}"
+            );
+        }
+        let mut lists_net = row(&["actors.write"], &[]);
+        lists_net["manifest"]["net"] = serde_json::json!(["wss://example.org"]);
+        assert!(asks(&lists_net, &[]).is_empty());
+        // and so are Longshot's own permissions, and one this builder does not know
+        assert!(asks(&row(&["actors.write", "mods.host"], &[]), &[]).is_empty());
+        assert!(asks(&row(&["actors.write", "new.thing"], &[]), &[]).is_empty());
+        // the unsafe tier is the code grant's (the trust file's), never asked here
+        assert_eq!(
+            asks(&row(&["memory.read", "actors.write"], &[]), &[]),
+            ["actors.write"]
+        );
+        // a builder with no table: the game's prompt asks, as it did
+        assert!(start_asks(&way2, &Permissions::default(), &[]).is_empty());
+        // what the profile's entry granted
+        let file = serde_json::json!({"mods":[{"id":"me/other","granted":["romfs.read"]},
+            {"id":"me/script","granted":["storage"]}]});
+        assert_eq!(granted_in(&file, "me/script"), ["storage"]);
+        assert!(granted_in(&serde_json::Value::Null, "me/script").is_empty());
+    }
+
+    #[test]
+    fn a_grant_of_permissions_alone_says_so_with_each_risk() {
+        let alone = BuilderGrant {
+            id: "me/script".into(),
+            name: "Script".into(),
+            warning: String::new(),
+            hash: HASH.into(),
+            permissions: vec![
+                "actors.write".into(),
+                "actors.remove".into(),
+                "other".into(),
+            ],
+            risks: vec!["high".into(), "medium".into(), String::new()],
+            told: vec![None, None, Some("Can do another thing".into())],
+        };
+        let text = alone.description(str::to_owned);
+        assert!(
+            text.starts_with(
+                "Script (me/script)\n\nIt asks for these permissions when the game starts."
+            ),
+            "{text}"
+        );
+        // (each permission on its line with its risk and what it lets the mod do, as the Mods page says it; one the
+        // launcher has no words for, in the builder's)
+        assert!(
+            text.contains(
+                "\nactors.write (high risk): change the characters, enemies and things around you: "
+            ) && text.contains(
+                "\nactors.remove (medium risk): take away characters, enemies and things that are in your game\nother: do another thing\n"
+            ),
+            "{text}"
+        );
+        let french = alone.description(|key| crate::i18n::lookup("fr", key));
+        assert!(french.contains("actors.write (risque élevé)"), "{french}");
+        let scoped = Grant {
+            executable: PathBuf::from("longshot"),
+            profile: PathBuf::from("profiles/default"),
+            request: Request::Builder(alone),
+        };
+        assert!(!scoped.has_code());
+        assert_eq!(scoped.risk("actors.remove"), "medium");
+        assert_eq!(scoped.risk("other"), "");
+        assert!(grant("repo/code", HASH, &["exefs"]).has_code());
+        assert_eq!(
+            BuilderGrant {
+                id: "me/script".into(),
+                name: "Script".into(),
+                warning: String::new(),
+                hash: HASH.into(),
+                permissions: vec!["actors.write".into(), "romfs.read".into()],
+                risks: vec!["high".into(), "high".into()],
+                told: vec![None, None],
+            }
+            .command(),
+            args(&[
+                "allow",
+                "me/script",
+                "--yes",
+                "--sha256",
+                HASH,
+                "--permissions",
+                "actors.write,romfs.read"
+            ])
+        );
+    }
+
+    /// An install's confirm accepts a code grant carrying other permissions only when its review said it grants them.
+    #[test]
+    fn an_install_confirm_accepts_only_the_permissions_its_review_said_it_grants() {
+        let mut code = grant("me/code", HASH, &["exefs", "actors.write"]);
+        if let Request::Builder(g) = &mut code.request {
+            g.risks = vec!["unsafe".into(), "high".into()];
+        }
+        let mut said = shown("me/code", HASH, &["exefs", "actors.write"], false);
+        assert!(
+            !code.shown_in(&said),
+            "actors.write was not said to be granted"
+        );
+        said.grants = vec!["actors.write".into()];
+        assert!(code.shown_in(&said));
+        // (the code's own tier needs no more than its warning)
+        assert!(grant("me/code", HASH, &["exefs"]).shown_in(&shown(
+            "me/code",
+            HASH,
+            &["exefs"],
+            false
+        )));
     }
 
     #[test]

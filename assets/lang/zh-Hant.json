@@ -2653,5 +2653,15 @@
   "Run benchmark": "執行基準測試",
   "Start with profiler": "使用效能分析器啟動",
   "Show 'Start in VR'": "顯示'在 VR 中啟動'",
-  "The selected version or profile changed while Start in VR waited. Choose Start in VR again.": "在「在 VR 中啟動」等待時，所選版本或設定檔已變更。請再次選擇「在 VR 中啟動」。"
+  "The selected version or profile changed while Start in VR waited. Choose Start in VR again.": "在「在 VR 中啟動」等待時，所選版本或設定檔已變更。請再次選擇「在 VR 中啟動」。",
+  "low risk": "低風險",
+  "medium risk": "中風險",
+  "high risk": "高風險",
+  "unsafe": "不安全",
+  "It asks for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.": "它會在遊戲啟動時要求這些權限。在這裡允許會立即授予，遊戲就不會停下來詢問。如果之後的版本要求更多權限，會再次詢問你。",
+  "These mods ask for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.": {
+    "one": "此模組會在遊戲啟動時要求這些權限。在這裡允許會立即授予，遊戲就不會停下來詢問。如果之後的版本要求更多權限，會再次詢問你。",
+    "other": "這些模組會在遊戲啟動時要求這些權限。在這裡允許會立即授予，遊戲就不會停下來詢問。如果之後的版本要求更多權限，會再次詢問你。"
+  },
+  "CONFIRMING ALSO GRANTS": "確認後還將授予"
 }

@@ -1418,6 +1418,56 @@ impl Screen {
         sources
     }
 
+    /// The permission question's parts: each mod, what it is, one plain sentence, its permissions as a list (a line each,
+    /// wrapped, so a long one keeps its risk in sight as in Play's dialog), its content's hash small at the end.
+    pub(super) fn permission_parts(&self) -> Vec<Part> {
+        let w = &self.words;
+        // (what Allow does, said for the mods with code and for those asking for permissions alone)
+        let code = self
+            .pending_permissions
+            .iter()
+            .filter(|g| g.has_code())
+            .count();
+        let alone = self.pending_permissions.len() - code;
+        let mut said = Vec::new();
+        if code > 0 {
+            said.push(w.p(
+                code,
+                "This mod brings its own code, with full access to the running game. Allow it only if you trust where it came from: you are asked again whenever its code changes.",
+                "These mods bring their own code, with full access to the running game. Allow them only if you trust where they came from: you are asked again whenever their code changes.",
+                &[],
+            ));
+        }
+        if alone > 0 {
+            said.push(w.p(
+                alone,
+                "This mod asks for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.",
+                "These mods ask for these permissions when the game starts. Allowing them here grants them now, so the game does not stop to ask. You are asked again if a later version asks for more.",
+                &[],
+            ));
+        }
+        let mut parts = vec![Part::new(String::new(), "text", said)];
+        for grant in &self.pending_permissions {
+            let (id, permissions, hash) = grant.facts();
+            let label = format!("{}   ·   {}", super::words::clean(grant.name()), id);
+            parts.push(Part::new(
+                label,
+                "list",
+                permissions
+                    .iter()
+                    .map(|p| w.with_risk(w.permission(p, &self.permissions), grant.risk(p)))
+                    .collect(),
+            ));
+            let short: String = hash.chars().take(16).collect();
+            parts.push(Part::new(
+                String::new(),
+                "note",
+                vec![format!("SHA-256 {short}…")],
+            ));
+        }
+        parts
+    }
+
     fn paint_review(&self, ui: &MainWindow) {
         let w = &self.words;
         let m = ui.global::<Mods>();
@@ -1461,38 +1511,7 @@ impl Screen {
                 parts
             }
             Some(r) => r.parts.clone(),
-            // (each mod: what it is, one plain sentence, the permissions as chips, its content's hash small at the end)
-            None => {
-                let mut parts = vec![Part::new(
-                    String::new(),
-                    "text",
-                    vec![w.p(
-                        self.pending_permissions.len(),
-                        "This mod brings its own code, with full access to the running game. Allow it only if you trust where it came from: you are asked again whenever its code changes.",
-                        "These mods bring their own code, with full access to the running game. Allow them only if you trust where they came from: you are asked again whenever their code changes.",
-                        &[],
-                    )],
-                )];
-                for grant in &self.pending_permissions {
-                    let (id, permissions, hash) = grant.facts();
-                    let label = format!("{}   ·   {}", super::words::clean(grant.name()), id);
-                    parts.push(Part::new(
-                        label,
-                        "chips",
-                        permissions
-                            .iter()
-                            .map(|p| w.permission(p, &self.permissions))
-                            .collect(),
-                    ));
-                    let short: String = hash.chars().take(16).collect();
-                    parts.push(Part::new(
-                        String::new(),
-                        "note",
-                        vec![format!("SHA-256 {short}…")],
-                    ));
-                }
-                parts
-            }
+            None => self.permission_parts(),
         };
         m.set_review_parts(parts_model(&parts));
         m.set_review_subtitle(

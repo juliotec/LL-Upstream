@@ -863,7 +863,8 @@ case "$1" in
    if test -f "$profile/installed.json"; then cat "$profile/installed.json"; exit 0; fi
    echo '{"ok":true,"result":{"format":1,"game":null,"list":{"state":"profile","old_lists":["mods.json"]},"skipped":[{"path":"mods/_old"}],"mods":[{"id":"demo","name":"Example","version":"1.0","on":true,"update":{"version":"2.0"},"source":"https://example.test/repo","sha256":"fixture-digest","code_hash":"abc","trust":{"asks":true,"unsafe":{"required":["unsafe.native"]}},"warning":"Review this code.","manifest":{"settings":[{"id":"mode"}]}}]}}' ;;
  resolve) echo '{"ok":true,"result":{"format":1,"game":null,"switched":[],"order":[],"off":[],"needs":{}}}' ;;
- permissions) echo '{"ok":true,"result":{"format":1,"permissions":[{"name":"settings.read","risk":"low","told":"Can see the settings of other mods it names"}]}}' ;;
+ permissions) if test -f "$profile/permissions.json"; then cat "$profile/permissions.json"; exit 0; fi
+   echo '{"ok":true,"result":{"format":1,"permissions":[{"name":"settings.read","risk":"low","told":"Can see the settings of other mods it names"}]}}' ;;
  settings)
    if test "$3" = --set; then printf '%s' "$4" > "$profile/set"; fi
    echo '{"ok":true,"result":{"format":1,"id":"demo","settings":[{"id":"mode","type":"choice","label":"Mode","options":["Off","Fast"],"value":1,"text":"Fast","is_default":false,"editable":true,"store":"global","scope":"global"}],"changed":[]}}' ;;
@@ -871,6 +872,8 @@ case "$1" in
  details) echo '{"ok":true,"result":{"versions":[{"version":"2.0","sha256":"123","permissions":["settings.read"]}]}}' ;;
  gc) echo '{"ok":true,"result":{"removed":["example"],"freed":128,"dry_run":true}}' ;;
  enable|disable) test "$2" = demo || exit 2
+   # (the list as the builder reads it after the switch, when the test gives one)
+   if test -f "$profile/installed.$1.json"; then cp "$profile/installed.$1.json" "$profile/installed.json"; fi
    printf '%s' "$1" > "$profile/switch"; echo '{"ok":true,"result":[]}' ;;
  noisy) head -c 200000 /dev/zero >&2; echo '{"ok":true,"result":"complete"}' ;;
  oversized) head -c 18000000 /dev/zero ;;
@@ -922,7 +925,15 @@ case "$1" in
      printf '%s' "$2" > "$profile/added"
      echo '{"ok":true,"result":{"id":"demo"},"notes":["Added demo"]}'
    else exit 2; fi ;;
- allow) printf '%s\n' "$@" > "$profile/granted"; echo '{"ok":true,"result":{"accepted":true}}' ;;
+ allow) printf '%s\n' "$@" > "$profile/granted"
+   if test -f "$profile/installed.allow.json"; then cp "$profile/installed.allow.json" "$profile/installed.json"; fi
+   # (where the builder keeps a permission it grants: the profile entry's "granted", its manifest unchanged)
+   if test -f "$profile/grants-in-profile"; then
+     prev=; perms=
+     for a in "$@"; do if test "$prev" = --permissions; then perms=$a; fi; prev=$a; done
+     printf '{"v":1,"mods":[{"id":"%s","on":true,"granted":["%s"]}]}' "$2" "$(printf '%s' "$perms" | sed 's/,/","/g')" > "$profile/profile.json"
+   fi
+   echo '{"ok":true,"result":{"accepted":true}}' ;;
  source)
    if test -f "$profile/sources"; then
      # (a list kept between calls: one address a line)
@@ -1128,10 +1139,18 @@ fn add_code_mod(
     let home = tmp.path();
     let profile = home.join("profiles/default");
     let hash = "cd".repeat(32);
+    // (`exefs` is of the unsafe tier, the code's: a low one such as settings.read is quiet, and not the code's)
+    fs::write(
+        profile.join("permissions.json"),
+        json!({"ok":true,"result":{"format":1,"permissions":[
+            {"name":"settings.read","risk":"low","told":"Can see the settings of other mods it names"},
+            {"name":"exefs","risk":"unsafe","told":"Can change the game's code"}]}})
+        .to_string(),
+    )?;
     fs::write(
         profile.join("plan.json"),
         json!({"ok":true,"result":{"id":"a/code","version":"1.0","sha256":hash,"replaces":replaces,
-            "same_content":false,"code":true,"permissions":["settings.read"]}})
+            "same_content":false,"code":true,"permissions":["exefs"]}})
         .to_string(),
     )?;
     fs::write(
@@ -1161,7 +1180,7 @@ fn add_code_mod(
 #[cfg(unix)]
 #[test]
 fn an_added_code_mod_s_warning_is_accepted_with_its_review() -> anyhow::Result<()> {
-    let (tmp, screen, labels) = add_code_mod(false, &["settings.read"])?;
+    let (tmp, screen, labels) = add_code_mod(false, &["exefs"])?;
     assert!(labels.iter().any(|label| label == "THE GAME'S WARNING"));
     // (one question: the review's confirm allowed what it showed)
     assert!(screen.pending_permissions.is_empty() && screen.review.is_none());
@@ -1169,7 +1188,7 @@ fn an_added_code_mod_s_warning_is_accepted_with_its_review() -> anyhow::Result<(
     assert_eq!(
         granted,
         format!(
-            "allow\na/code\n--yes\n--sha256\n{}\n--permissions\nsettings.read\n",
+            "allow\na/code\n--yes\n--sha256\n{}\n--permissions\nexefs\n",
             "cd".repeat(32)
         )
     );
@@ -1179,7 +1198,7 @@ fn an_added_code_mod_s_warning_is_accepted_with_its_review() -> anyhow::Result<(
 #[cfg(unix)]
 #[test]
 fn a_replaced_code_mod_is_asked_about_again() -> anyhow::Result<()> {
-    let (tmp, screen, labels) = add_code_mod(true, &["settings.read"])?;
+    let (tmp, screen, labels) = add_code_mod(true, &["exefs"])?;
     // (its review said the game asks again: it does)
     assert!(!labels.iter().any(|label| label == "THE GAME'S WARNING"));
     assert_eq!(screen.pending_permissions.len(), 1);
@@ -1190,7 +1209,7 @@ fn a_replaced_code_mod_is_asked_about_again() -> anyhow::Result<()> {
 #[cfg(unix)]
 #[test]
 fn a_permission_the_review_did_not_list_is_asked_about() -> anyhow::Result<()> {
-    let (tmp, screen, _) = add_code_mod(false, &["settings.read", "memory.read"])?;
+    let (tmp, screen, _) = add_code_mod(false, &["exefs", "memory.read"])?;
     assert_eq!(screen.pending_permissions.len(), 1);
     assert!(!tmp.path().join("profiles/default/granted").exists());
     Ok(())
@@ -1599,6 +1618,389 @@ fn preflight_recognizes_old_builders_and_propagates_query_errors() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// The builder's permissions table (`mod permissions`) for the script-mod tests: risks, Longshot's own, off the PC.
+#[cfg(unix)]
+fn permission_table() -> serde_json::Value {
+    let row = |name: &str, risk: &str, system: bool, off_pc: bool| json!({"name":name,"risk":risk,"told":format!("Can {name}"),"system":system,"off_pc":off_pc});
+    json!({"ok":true,"result":{"format":1,"permissions":[
+        row("settings.read", "low", false, false),
+        row("storage", "low", false, false),
+        row("actors.write", "high", false, false),
+        row("actors.remove", "medium", false, false),
+        row("romfs.read", "high", false, false),
+        row("net:*", "high", false, true),
+        row("mods.host", "high", true, false),
+    ]}})
+}
+
+/// A script mod as `mod installed` lists it: on, in the profile, no code to accept, requiring `required`.
+#[cfg(unix)]
+fn script_row(id: &str, on: bool, sha256: &str, required: &[&str]) -> serde_json::Value {
+    json!({"id":id,"name":"Script","version":"1.0","on":on,"in_profile":true,"sha256":sha256,
+        "trust":{"accepted":true,"asks":false,"unsafe":{"required":[],"granted":[],"missing":[]}},
+        "manifest":{"runtime":"js","permissions":{"required":required,"optional":[]},"net":[],"ipc":[]}})
+}
+
+/// A script mod whose permissions the game would ask for at its start (its risks are medium and high) is asked once in
+/// the launcher, with each permission's risk, and granted with `allow --yes --sha256 --permissions`: only what the
+/// profile has not granted yet. Other content, or a version asking for more, is asked again. A quiet mod (low risks
+/// only), one with a way off the PC or one of Longshot's own permissions, and one that is off, are left to the game.
+#[cfg(unix)]
+#[test]
+fn a_script_mod_s_permissions_are_granted_in_the_launcher_and_asked_again_when_they_change()
+-> anyhow::Result<()> {
+    use super::trust::pending;
+    let tmp = fixture();
+    let home = tmp.path();
+    let exe = home.join("versions/v3.2.0/Longshot.x86_64");
+    let profile = home.join("profiles/default");
+    let hash = "5c".repeat(32);
+    fs::write(
+        profile.join("permissions.json"),
+        permission_table().to_string(),
+    )?;
+    // (the game's prompt keeps a granted permission in the profile's entry)
+    fs::write(
+        profile.join("profile.json"),
+        json!({"v":1,"mods":[{"id":"me/script","path":"mods/script","on":true,"granted":["storage"]}]})
+            .to_string(),
+    )?;
+    let list = |rows: Vec<serde_json::Value>| {
+        fs::write(
+            profile.join("installed.json"),
+            json!({"ok":true,"result":{"mods":rows}}).to_string(),
+        )
+    };
+    let others = || {
+        vec![
+            script_row("me/quiet", true, &hash, &["settings.read", "storage"]),
+            script_row("me/online", true, &hash, &["actors.write", "net:*"]),
+            script_row("me/host", true, &hash, &["mods.host"]),
+            script_row("me/off", false, &hash, &["actors.write"]),
+        ]
+    };
+    let mut rows = others();
+    rows.push(script_row(
+        "me/script",
+        true,
+        &hash,
+        &["actors.write", "storage", "romfs.read"],
+    ));
+    list(rows)?;
+
+    let grants = pending(home, &exe, &profile)?;
+    assert_eq!(grants.len(), 1, "{grants:?}");
+    let grant = &grants[0];
+    let (id, permissions, shown) = grant.facts();
+    assert_eq!(
+        (id, permissions.as_slice(), shown),
+        (
+            "me/script",
+            &["actors.write".to_owned(), "romfs.read".to_owned()][..],
+            hash.as_str()
+        )
+    );
+    let text = grant.description();
+    assert!(
+        text.contains("actors.write (high risk)") && text.contains("romfs.read (high risk)"),
+        "{text}"
+    );
+    grant.approve(home, &exe, &profile)?;
+    assert_eq!(
+        fs::read_to_string(profile.join("granted"))?,
+        format!(
+            "allow\nme/script\n--yes\n--sha256\n{hash}\n--permissions\nactors.write,romfs.read\n"
+        )
+    );
+    fs::remove_file(profile.join("granted"))?;
+
+    // Other content: the answer given for the old content grants nothing.
+    let mut rows = others();
+    rows.push(script_row(
+        "me/script",
+        true,
+        &"6d".repeat(32),
+        &["actors.write", "storage", "romfs.read"],
+    ));
+    list(rows)?;
+    assert!(grant.approve(home, &exe, &profile).is_err());
+    assert!(!profile.join("granted").exists());
+
+    // A new version asking for more: asked again, with what it adds.
+    let mut rows = others();
+    rows.push(script_row(
+        "me/script",
+        true,
+        &hash,
+        &["actors.write", "storage", "romfs.read", "actors.remove"],
+    ));
+    list(rows)?;
+    assert!(grant.approve(home, &exe, &profile).is_err());
+    let again = pending(home, &exe, &profile)?;
+    assert_eq!(again.len(), 1);
+    assert!(again[0].facts().1.contains(&"actors.remove".to_owned()));
+    assert!(
+        again[0]
+            .description()
+            .contains("actors.remove (medium risk)")
+    );
+    Ok(())
+}
+
+/// Turning such a mod on in Mods asks for its permissions there and then, in the page's review, and its Allow grants
+/// them: the game no longer stops at its own prompt.
+#[cfg(unix)]
+#[test]
+fn turning_on_a_script_mod_asks_for_its_permissions_in_the_launcher() -> anyhow::Result<()> {
+    const CHILD: &str = "LONGSHOT_TEST_SCRIPT_PERMISSIONS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // (the child sees no running game, whatever this PC runs)
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "mods::tests::turning_on_a_script_mod_asks_for_its_permissions_in_the_launcher",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("LONGSHOT_TEST_PLAYER_PROCESSES", "none")
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    let hash = "5c".repeat(32);
+    fs::write(
+        profile.join("permissions.json"),
+        permission_table().to_string(),
+    )?;
+    let required = ["actors.write", "actors.remove", "romfs.read"];
+    let listed = |on: bool| {
+        json!({"ok":true,"result":{"mods":[script_row("demo", on, &hash, &required)]}}).to_string()
+    };
+    fs::write(profile.join("installed.json"), listed(false))?;
+    fs::write(profile.join("installed.enable.json"), listed(true))?;
+    // (the grant is kept where the game keeps it, the profile's entry; the manifest still requires all three)
+    fs::write(profile.join("grants-in-profile"), [])?;
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None)?;
+    screen.act(home, "toggle", "", None)?;
+    assert_eq!(fs::read_to_string(profile.join("switch"))?, "enable");
+    assert_eq!(screen.pending_permissions.len(), 1);
+    // (each permission is a line of a list, which wraps, not a one-line chip that cuts a long one before its risk)
+    let parts = screen.permission_parts();
+    let listed = parts
+        .iter()
+        .find(|p| p.label.contains("demo"))
+        .expect("the mod's permissions");
+    assert_eq!(listed.style, "list");
+    assert!(
+        listed.lines[0].starts_with("change the characters, enemies and things around you")
+            && listed.lines[0].ends_with("(high risk)"),
+        "{:?}",
+        listed.lines
+    );
+    assert!(
+        !profile.join("granted").exists(),
+        "nothing is granted before Allow"
+    );
+    screen.act(home, "confirm", "", None)?;
+    assert_eq!(
+        fs::read_to_string(profile.join("granted"))?,
+        format!(
+            "allow\ndemo\n--yes\n--sha256\n{hash}\n--permissions\nactors.write,actors.remove,romfs.read\n"
+        )
+    );
+    assert!(screen.pending_permissions.is_empty());
+    // (and nothing is asked again: the profile's grants are read, with the manifest as it was)
+    assert!(
+        super::trust::pending(
+            home,
+            &home.join("versions/v3.2.0/Longshot.x86_64"),
+            &profile
+        )?
+        .is_empty()
+    );
+    Ok(())
+}
+
+/// Runs the test named `name` again in a child that sees `running` as the PC's games (`none`: no game runs).
+#[cfg(unix)]
+fn in_child(name: &str, running: &str) -> anyhow::Result<bool> {
+    const CHILD: &str = "LONGSHOT_TEST_SCRIPT_PERMISSIONS_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return Ok(false);
+    }
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, "1")
+        .env("LONGSHOT_TEST_PLAYER_PROCESSES", running)
+        .status()?;
+    assert!(status.success());
+    Ok(true)
+}
+
+/// A script mod as `mod installed` lists `demo` (`on` or off, its content `hash`), for the switch tests.
+#[cfg(unix)]
+fn demo_listed(on: bool, hash: &str, required: &[&str]) -> String {
+    json!({"ok":true,"result":{"mods":[script_row("demo", on, hash, required)]}}).to_string()
+}
+
+/// Turned on while its profile's game runs, a script mod is not asked in Mods (Allow would be refused while the game
+/// runs): the switch changes, and Play asks at the next start.
+#[cfg(unix)]
+#[test]
+fn a_script_mod_turned_on_while_its_game_runs_is_not_asked_in_mods() -> anyhow::Result<()> {
+    if in_child(
+        "mods::tests::a_script_mod_turned_on_while_its_game_runs_is_not_asked_in_mods",
+        "Longshot",
+    )? {
+        return Ok(());
+    }
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    let hash = "5c".repeat(32);
+    fs::write(
+        profile.join("permissions.json"),
+        permission_table().to_string(),
+    )?;
+    let required = ["actors.write", "romfs.read"];
+    fs::write(
+        profile.join("installed.json"),
+        demo_listed(false, &hash, &required),
+    )?;
+    fs::write(
+        profile.join("installed.enable.json"),
+        demo_listed(true, &hash, &required),
+    )?;
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None)?;
+    screen.act(home, "toggle", "", None)?;
+    assert_eq!(fs::read_to_string(profile.join("switch"))?, "enable");
+    assert!(
+        screen.pending_permissions.is_empty() && screen.review.is_none(),
+        "no question its Allow would refuse"
+    );
+    assert!(!profile.join("granted").exists());
+    Ok(())
+}
+
+/// A mod that changes while its question is on the screen: Allow is refused, and the question shown is the new one, so
+/// the next Allow grants what the mod is now.
+#[cfg(unix)]
+#[test]
+fn a_permission_question_refused_for_a_change_is_asked_again_as_it_is_now() -> anyhow::Result<()> {
+    if in_child(
+        "mods::tests::a_permission_question_refused_for_a_change_is_asked_again_as_it_is_now",
+        "none",
+    )? {
+        return Ok(());
+    }
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    let (old, new) = ("5c".repeat(32), "6d".repeat(32));
+    fs::write(
+        profile.join("permissions.json"),
+        permission_table().to_string(),
+    )?;
+    fs::write(
+        profile.join("installed.json"),
+        demo_listed(false, &old, &["actors.write"]),
+    )?;
+    fs::write(
+        profile.join("installed.enable.json"),
+        demo_listed(true, &old, &["actors.write"]),
+    )?;
+    // (the grant is kept in the profile's entry, as the builder keeps it)
+    fs::write(profile.join("grants-in-profile"), [])?;
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None)?;
+    screen.act(home, "toggle", "", None)?;
+    assert_eq!(screen.pending_permissions.len(), 1);
+    // (a new version, asking for more, while the question is open)
+    fs::write(
+        profile.join("installed.json"),
+        demo_listed(true, &new, &["actors.write", "romfs.read"]),
+    )?;
+    assert!(screen.act(home, "confirm", "", None).is_err());
+    assert!(!profile.join("granted").exists());
+    assert_eq!(screen.pending_permissions.len(), 1);
+    let (_, permissions, hash) = screen.pending_permissions[0].facts();
+    assert_eq!(
+        (permissions.as_slice(), hash),
+        (
+            &["actors.write".to_owned(), "romfs.read".to_owned()][..],
+            new.as_str()
+        )
+    );
+    screen.act(home, "confirm", "", None)?;
+    assert_eq!(
+        fs::read_to_string(profile.join("granted"))?,
+        format!("allow\ndemo\n--yes\n--sha256\n{new}\n--permissions\nactors.write,romfs.read\n")
+    );
+    assert!(screen.pending_permissions.is_empty());
+    assert!(
+        super::trust::pending(
+            home,
+            &home.join("versions/v3.2.0/Longshot.x86_64"),
+            &profile
+        )?
+        .is_empty()
+    );
+    Ok(())
+}
+
+/// A code mod's install review whose confirm also grants what the game would ask it for at its start says so, each
+/// permission with its risk, and its confirm accepts only that; a mod with a way off the PC is left to the game's prompt.
+#[test]
+fn an_install_review_says_the_permissions_its_confirm_grants_with_the_code() {
+    let screen = Screen {
+        permissions: Permissions::parse(&json!({"format":1,"permissions":[
+            {"name":"exefs","risk":"unsafe","told":""},
+            {"name":"storage","risk":"low","told":""},
+            {"name":"actors.remove","risk":"medium","told":""},
+            {"name":"romfs.read","risk":"high","told":""},
+            {"name":"net:*","risk":"high","told":"","off_pc":true},
+        ]})),
+        ..Screen::default()
+    };
+    let hash = "ab".repeat(32);
+    let mut review = super::Review::default();
+    screen.accept_code(
+        &mut review,
+        "me/code",
+        &hash,
+        &["exefs", "storage", "actors.remove", "romfs.read"],
+    );
+    let labels: Vec<&str> = review.parts.iter().map(|p| p.label.as_str()).collect();
+    assert_eq!(labels, ["THE GAME'S WARNING", "CONFIRMING ALSO GRANTS"]);
+    assert_eq!(
+        review.parts[1].lines,
+        [
+            "keep its own data on this PC (low risk)",
+            "take away characters, enemies and things that are in your game (medium risk)",
+            "read the game's own files on this PC (never with the network) (high risk)",
+        ]
+    );
+    assert_eq!(
+        review.accepts[0].grants,
+        ["storage", "actors.remove", "romfs.read"]
+    );
+    let mut online = super::Review::default();
+    screen.accept_code(
+        &mut online,
+        "me/online",
+        &hash,
+        &["exefs", "romfs.read", "net:*"],
+    );
+    let labels: Vec<&str> = online.parts.iter().map(|p| p.label.as_str()).collect();
+    assert_eq!(labels, ["THE GAME'S WARNING"]);
+    assert!(online.accepts[0].grants.is_empty());
 }
 
 #[test]

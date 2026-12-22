@@ -134,8 +134,13 @@ impl Screen {
                 super::trust::approve_all(root, exe, profile, &grants)
             })();
             if let Err(error) = approved {
-                // (a refusal leaves the question on the screen: the player can answer it again)
-                self.pending_permissions = grants;
+                // (a refusal leaves the question on the screen, read again: a mod that changed is asked as it is now,
+                // so Allow answers the new question, not the one refused)
+                self.pending_permissions = self
+                    .identity
+                    .as_ref()
+                    .and_then(|(profile, exe)| super::trust::pending(root, exe, profile).ok())
+                    .unwrap_or(grants);
                 return Err(error);
             }
             return self.after_grants(root);
@@ -658,11 +663,41 @@ impl Screen {
             )],
         );
         review.parts.insert(1.min(review.parts.len()), warning);
+        // (what else the game would ask it for at its start, granted with its code: said here with each risk, and only
+        // what is said here is accepted with this confirm; one of the unsafe tier, or one the table does not list, is
+        // the code's)
+        let code_tier: Vec<&str> = permissions
+            .iter()
+            .copied()
+            .filter(|p| self.permissions.risk(p).is_none_or(|risk| risk == "unsafe"))
+            .collect();
+        let grants = super::trust::start_asks(
+            &serde_json::json!({"manifest":{"permissions":{"required":permissions}},
+                "trust":{"unsafe":{"required":code_tier}}}),
+            &self.permissions,
+            &[],
+        );
+        if !grants.is_empty() {
+            let listed = grants
+                .iter()
+                .map(|p| {
+                    w.with_risk(
+                        w.permission(p, &self.permissions),
+                        self.permissions.risk(p).unwrap_or_default(),
+                    )
+                })
+                .collect();
+            review.parts.insert(
+                2.min(review.parts.len()),
+                Part::new(w.t("CONFIRMING ALSO GRANTS"), "list", listed),
+            );
+        }
         review.accepts.push(super::trust::Shown {
             id: id.to_owned(),
             sha256: sha256.to_owned(),
             permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
             imported: false,
+            grants,
         });
     }
 
@@ -1410,15 +1445,29 @@ impl Screen {
             .identity
             .as_ref()
             .context("Choose a profile and game first.")?;
-        // (#284's grant: allow --sha256 binds the whole mod's content, which the builder checks again)
-        let grant = super::trust::BuilderGrant::from_row(root, exe, profile, row)?;
+        // (#284's grant: allow --sha256 binds the whole mod's content, which the builder checks again; with what the
+        // game would ask it for at its start, so Allow asks once)
+        let more = super::trust::start_asks_in(profile, row, &self.permissions);
+        let grant = super::trust::BuilderGrant::from_row(
+            root,
+            exe,
+            profile,
+            row,
+            &more,
+            &self.permissions,
+        )?;
         let command = grant.command();
         let hash = command
             .get(4)
             .and_then(|h| h.to_str())
             .unwrap_or_default()
             .to_owned();
-        let unsafe_required = names(&row["trust"]["unsafe"]["required"]);
+        let mut asked: Vec<&str> = names(&row["trust"]["unsafe"]["required"]);
+        for p in &more {
+            if !asked.contains(&p.as_str()) {
+                asked.push(p);
+            }
+        }
         let shown = shown_name(row);
         // (asked from an off mod's switch: the answer allows it and turns it on)
         let switch_on = (row["on"] != true).then(|| field(row, "id").to_owned());
@@ -1446,13 +1495,18 @@ impl Screen {
                     "text",
                     vec![field(row, "warning").to_owned()],
                 )];
-                if !unsafe_required.is_empty() {
+                if !asked.is_empty() {
                     parts.push(Part::new(
                         w.t("IT ASKS FOR"),
                         "list",
-                        unsafe_required
+                        asked
                             .iter()
-                            .map(|p| w.permission(p, &self.permissions))
+                            .map(|p| {
+                                w.with_risk(
+                                    w.permission(p, &self.permissions),
+                                    self.permissions.risk(p).unwrap_or_default(),
+                                )
+                            })
                             .collect(),
                     ));
                 }
@@ -1806,6 +1860,19 @@ impl Screen {
                     bail!(self.words.t(
                         "This version of Longshot cannot switch its built-in mods here. Newer versions can."
                     ));
+                }
+                // (turned on, a mod the game would stop at its start to ask for permissions is asked here, once, in the
+                // page's review: nothing is granted until its Allow. Not while this profile's game runs: Allow would
+                // be refused, so Play asks at the next start)
+                if switched.is_ok()
+                    && row["on"] != true
+                    && self
+                        .identity
+                        .as_ref()
+                        .is_some_and(|(profile, _)| players::ensure_paths_idle(&[profile]).is_ok())
+                    && !super::trust::start_asks(&row, &self.permissions, &[]).is_empty()
+                {
+                    self.review_pending_permissions(root)?;
                 }
                 return switched;
             }
