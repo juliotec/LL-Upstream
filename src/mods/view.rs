@@ -539,7 +539,8 @@ impl Screen {
             parts.push(Part::document(w.t("ABOUT"), page.description()));
         }
         let mut asks = names(&row["manifest"]["permissions"]["required"]);
-        if !asks.is_empty() {
+        // (not beside a laid-out settings page: the card stays short there)
+        if !asks.is_empty() && !(self.showing_settings && self.settings_laid_out()) {
             asks.sort_by_key(|p| !p.starts_with("net"));
             // (each as a chip: its first sentence; a risk it states is the Unsafe tag's)
             let chips = asks
@@ -1369,10 +1370,27 @@ impl Screen {
             .into(),
         );
         m.set_showing_settings(self.showing_settings);
+        // (a settings page opens with the test settings hidden)
+        if !self.showing_settings {
+            m.set_settings_show_tests(false);
+        }
         m.set_showing_versions(self.showing_versions);
         m.set_version_rows(ModelRc::from(self.version_rows().as_slice()));
         super::settings::show(&self.settings);
         show_settings(&m, self.setting_rows(), self.relist_settings.take());
+        let (tabs, first_tab) = self.setting_tabs();
+        let laid_out = self.settings_laid_out();
+        m.set_settings_laid_out(laid_out);
+        m.set_settings_tests(
+            laid_out
+                && self.page_features.layout
+                && self.settings.iter().any(|s| s["developer"] == true),
+        );
+        // (put there anew only when they changed: a tab's button keeps the keyboard focus)
+        if !m.get_settings_tabs().iter().eq(tabs.iter().cloned()) {
+            m.set_settings_tabs(ModelRc::from(tabs.as_slice()));
+        }
+        m.set_settings_first_tab(first_tab);
         let text = if row.is_null() {
             match self.section {
                 Section::Installed if self.basic => w.t("Add an extracted folder containing romfs or exefs. Before building with an ExeFS patch, the launcher asks for your approval."),
@@ -2161,11 +2179,13 @@ pub(super) fn mod_size(bytes: u64) -> String {
     }
 }
 
-/// Put a mod's settings on the page. A slider's row changes in place, so the slider keeps the keyboard focus (the next
-/// arrow key moves it on) and a drag or a change it holds while another setting is saved. Any other row that changed
-/// is put there anew, as is every one after a box's or a list's save (`relist`): a box or a list the player typed in or
-/// picked from shows the value read again, not what was typed. Rows of another mod, or another set, are listed anew.
-fn show_settings(m: &Mods<'_>, rows: Vec<crate::ModSetting>, relist: bool) {
+/// Put a mod's settings on the page. A row that changed changes in place, so the page keeps its place and a slider its
+/// keyboard focus (the next arrow key moves it on) and a drag or a change it holds while another setting is saved:
+/// rows taken out and put back (every row after each change, a preset's, or one row at a page's end) scrolled the page.
+/// The row of a box's or a list's save (`relist`) is renewed in place, even unchanged (its `renewed` counts on), as is any
+/// other that changed (a preset's fill-in): a box or a list the player typed in or picked from keeps that value until
+/// told to show the row's again. Rows of another mod, or another set, are listed anew.
+fn show_settings(m: &Mods<'_>, rows: Vec<crate::ModSetting>, relist: Option<usize>) {
     let model = m.get_settings();
     if let Some(list) = model.as_any().downcast_ref::<VecModel<crate::ModSetting>>()
         && list.row_count() == rows.len()
@@ -2174,18 +2194,17 @@ fn show_settings(m: &Mods<'_>, rows: Vec<crate::ModSetting>, relist: bool) {
             .zip(&rows)
             .all(|(old, new)| old.label == new.label && old.kind == new.kind)
     {
-        for (index, row) in rows.into_iter().enumerate() {
-            let changed = list
-                .row_data(index)
-                .is_none_or(|old| !same_setting(&old, &row));
-            if row.kind == "slider" {
-                if changed {
-                    list.set_row_data(index, row);
+        for (index, mut row) in rows.into_iter().enumerate() {
+            let old = list.row_data(index);
+            row.renewed = old.as_ref().map_or(0, |old| old.renewed);
+            // (a slider shows the row's value, nothing of its own)
+            let slider = row.kind == "slider";
+            if (relist == Some(index) && !slider) || old.is_none_or(|old| !same_setting(&old, &row))
+            {
+                if !slider {
+                    row.renewed = row.renewed.wrapping_add(1);
                 }
-            } else if changed || relist {
-                // (a row removed and put back is made anew: a box's typed text goes with it)
-                list.remove(index);
-                list.insert(index, row);
+                list.set_row_data(index, row);
             }
         }
     } else {
@@ -2310,5 +2329,877 @@ mod catalog_tests {
         );
         let other = serde_json::json!({"url": "https://example.org/repo.json", "name": "Example"});
         assert_eq!(repository_name(&other), "Example");
+    }
+}
+
+#[cfg(test)]
+mod settings_page_tests {
+    use super::*;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
+    use std::{cell::Cell, rc::Rc};
+
+    thread_local! {
+        /// The window a test's page is drawn in: a new one for each page.
+        static WINDOW: std::cell::RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { std::cell::RefCell::new(None) };
+        /// What the page copied.
+        static CLIPBOARD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
+    struct TestDisplay;
+
+    impl Platform for TestDisplay {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            WINDOW.with(|w| w.replace(Some(window.clone())));
+            Ok(window)
+        }
+
+        fn set_clipboard_text(&self, text: &str, clipboard: slint::platform::Clipboard) {
+            if clipboard == slint::platform::Clipboard::DefaultClipboard {
+                CLIPBOARD.with(|c| c.replace(Some(text.to_owned())));
+            }
+        }
+
+        fn clipboard_text(&self, clipboard: slint::platform::Clipboard) -> Option<String> {
+            (clipboard == slint::platform::Clipboard::DefaultClipboard)
+                .then(|| CLIPBOARD.with(|c| c.borrow().clone()))
+                .flatten()
+        }
+    }
+
+    /// Setting `n`: a switch, but for the first tab's last row, a list.
+    fn row(n: usize, on: bool, tabs: bool) -> crate::ModSetting {
+        let list = n == 19;
+        crate::ModSetting {
+            label: format!("Setting {n}").into(),
+            help: format!("What setting {n} does.").into(),
+            tab: if tabs { (n / 20) as i32 } else { -1 },
+            kind: if list { "choice" } else { "toggle" }.into(),
+            value: if list {
+                "0"
+            } else if on {
+                "true"
+            } else {
+                "false"
+            }
+            .into(),
+            options: ModelRc::from([slint::SharedString::from("One"), "Two".into()].as_slice()),
+            editable: true,
+            is_default: true,
+            ..Default::default()
+        }
+    }
+
+    /// The row whose switch is under `at` (its On or Off pressed): None when no switch is there.
+    fn row_at(
+        window: &MinimalSoftwareWindow,
+        pressed: &Cell<i32>,
+        at: slint::LogicalPosition,
+    ) -> Option<i32> {
+        pressed.set(-1);
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: at,
+            button,
+        });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: at,
+            button,
+        });
+        slint::platform::update_timers_and_animations();
+        Some(pressed.get()).filter(|i| *i >= 0)
+    }
+
+    /// A page of 60 switches (in three tabs, or one list), scrolled down; the point where a switch is, and its row.
+    fn scrolled_page(
+        tabs: bool,
+    ) -> (
+        MainWindow,
+        Rc<MinimalSoftwareWindow>,
+        Rc<Cell<i32>>,
+        slint::LogicalPosition,
+        i32,
+    ) {
+        let _ = slint::platform::set_platform(Box::new(TestDisplay));
+        let ui = MainWindow::new().unwrap();
+        let window = WINDOW.with(|w| w.borrow().clone()).unwrap();
+        window.set_size(slint::PhysicalSize::new(1280, 800));
+        ui.set_page(crate::Page::Mods);
+        let m = ui.global::<Mods>();
+        show_settings(&m, (0..60).map(|n| row(n, false, tabs)).collect(), None);
+        m.set_settings_laid_out(tabs);
+        if tabs {
+            let tab = |name: &str| crate::SettingTab {
+                name: name.into(),
+                developer: false,
+            };
+            m.set_settings_tabs(ModelRc::from(
+                [tab("Seed"), tab("World"), tab("Items")].as_slice(),
+            ));
+        }
+        m.set_showing_settings(true);
+        let pressed = Rc::new(Cell::new(-1));
+        let flag = pressed.clone();
+        m.on_set_setting(move |index, _, _| flag.set(index));
+        ui.show().unwrap();
+        slint::platform::update_timers_and_animations();
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(300., 450.),
+            delta_x: 0.,
+            delta_y: -600.,
+        });
+        slint::platform::update_timers_and_animations();
+        let (at, index) = (300..760)
+            .step_by(10)
+            .flat_map(|y| (200..1200).step_by(10).map(move |x| (x, y)))
+            .map(|(x, y)| slint::LogicalPosition::new(x as f32, y as f32))
+            .find_map(|at| row_at(&window, &pressed, at).map(|i| (at, i)))
+            .expect("a switch on the page");
+        assert!(index > 3, "the page scrolled down (row {index} at {at:?})");
+        (ui, window, pressed, at, index)
+    }
+
+    #[test]
+    fn the_page_keeps_its_place_when_a_setting_changes() {
+        for tabs in [true, false] {
+            let (ui, window, pressed, at, index) = scrolled_page(tabs);
+            let m = ui.global::<Mods>();
+            let i = index as usize;
+            // (the switch pressed is saved: its row read again, and put there anew)
+            let rows = (0..60).map(|n| row(n, n == i, tabs)).collect();
+            show_settings(&m, rows, Some(i));
+            slint::platform::update_timers_and_animations();
+            assert_eq!(
+                row_at(&window, &pressed, at),
+                Some(index),
+                "a switch saved (tabs: {tabs})"
+            );
+            // (a list's save that failed: its row, unchanged, put there anew)
+            let rows = (0..60).map(|n| row(n, n == i, tabs)).collect();
+            show_settings(&m, rows, Some(i));
+            slint::platform::update_timers_and_animations();
+            assert_eq!(
+                row_at(&window, &pressed, at),
+                Some(index),
+                "a save tried (tabs: {tabs})"
+            );
+            // (a preset chosen in the first row: most rows change at once)
+            let rows = (0..60).map(|n| row(n, n % 3 != 0, tabs)).collect();
+            show_settings(&m, rows, Some(0));
+            slint::platform::update_timers_and_animations();
+            assert_eq!(
+                row_at(&window, &pressed, at),
+                Some(index),
+                "a preset chosen (tabs: {tabs})"
+            );
+            // (a list's save, the first tab's last row: made anew, at the end of a page scrolled to it)
+            let rows = (0..60).map(|n| row(n, n % 3 != 0, tabs)).collect();
+            show_settings(&m, rows, Some(19));
+            slint::platform::update_timers_and_animations();
+            assert_eq!(
+                row_at(&window, &pressed, at),
+                Some(index),
+                "a list saved (tabs: {tabs})"
+            );
+            ui.hide().unwrap();
+        }
+    }
+
+    /// A laid-out page of `rows` in one tab ("Seed"), drawn in a software window, with what its callbacks were called
+    /// with: "set <row> <value>", "reset <row>".
+    fn laid_out_page(
+        rows: Vec<crate::ModSetting>,
+        tests: bool,
+    ) -> (
+        MainWindow,
+        Rc<MinimalSoftwareWindow>,
+        Rc<std::cell::RefCell<Vec<String>>>,
+    ) {
+        let _ = slint::platform::set_platform(Box::new(TestDisplay));
+        let ui = MainWindow::new().unwrap();
+        let window = WINDOW.with(|w| w.borrow().clone()).unwrap();
+        window.set_size(slint::PhysicalSize::new(1280, 800));
+        ui.set_page(crate::Page::Mods);
+        // (as `shell::bind` answers it: a list steps from the value it shows)
+        ui.global::<crate::MenuValues>().on_index(|model, value| {
+            model
+                .iter()
+                .position(|entry| entry == value)
+                .map_or(-1, |i| i as i32)
+        });
+        let m = ui.global::<Mods>();
+        show_settings(&m, rows, None);
+        m.set_settings_laid_out(true);
+        m.set_settings_tests(tests);
+        m.set_settings_tabs(ModelRc::from(
+            [crate::SettingTab {
+                name: "Seed".into(),
+                developer: false,
+            }]
+            .as_slice(),
+        ));
+        m.set_showing_settings(true);
+        let calls = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let said = calls.clone();
+        m.on_set_setting(move |index, value, _| {
+            said.borrow_mut().push(format!("set {index} {value}"))
+        });
+        let said = calls.clone();
+        m.on_reset_setting(move |index| said.borrow_mut().push(format!("reset {index}")));
+        ui.show().unwrap();
+        slint::platform::update_timers_and_animations();
+        (ui, window, calls)
+    }
+
+    /// The points of the page's rows' side to try, top to bottom.
+    fn points() -> impl Iterator<Item = slint::LogicalPosition> {
+        (60..780)
+            .step_by(8)
+            .flat_map(|y| (20..1000).step_by(8).map(move |x| (x, y)))
+            .map(|(x, y)| slint::LogicalPosition::new(x as f32, y as f32))
+    }
+
+    fn click(window: &MinimalSoftwareWindow, at: slint::LogicalPosition) {
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: at,
+            button,
+        });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: at,
+            button,
+        });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn key(window: &MinimalSoftwareWindow, text: &str) {
+        let text = slint::SharedString::from(text);
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn laid_out_row(label: &str, kind: &str, value: &str) -> crate::ModSetting {
+        crate::ModSetting {
+            label: label.into(),
+            help: "What it does.".into(),
+            tab: 0,
+            kind: kind.into(),
+            value: value.into(),
+            editable: true,
+            is_default: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_changed_row_has_its_reset_on_the_row_and_a_switch_saves_the_other_value() {
+        let mut changed = laid_out_row("Changed", "toggle", "true");
+        changed.is_default = false;
+        changed.marked = true;
+        let rows = vec![laid_out_row("Plain", "toggle", "false"), changed];
+        let (ui, window, calls) = laid_out_page(rows, false);
+        for at in points() {
+            click(&window, at);
+        }
+        let calls = calls.borrow();
+        // (its Reset is on the row, no "?" to open first; a row at its default has none)
+        assert!(calls.iter().any(|c| c == "reset 1"), "{calls:?}");
+        assert!(calls.iter().all(|c| c != "reset 0"), "{calls:?}");
+        // (each switch asks for the value it does not have)
+        assert!(calls.iter().any(|c| c == "set 0 true"), "{calls:?}");
+        assert!(calls.iter().any(|c| c == "set 1 false"), "{calls:?}");
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn a_secret_with_a_value_has_its_reset_on_the_row() {
+        // (a secret's row has no mark, its Reset it has: one with no value set, or changed only in the game, has none)
+        let mut set = laid_out_row("Key", "field", "");
+        set.is_default = false;
+        let mut in_game = set.clone();
+        in_game.editable = false;
+        let rows = vec![laid_out_row("Empty", "field", ""), set, in_game];
+        let (ui, window, calls) = laid_out_page(rows, false);
+        for at in points() {
+            click(&window, at);
+        }
+        let mut calls = calls.borrow().clone();
+        calls.dedup();
+        assert_eq!(calls, ["reset 1"]);
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn a_list_saved_shows_the_value_read_again_not_the_one_picked() {
+        let mut list = laid_out_row("Mode", "choice", "0");
+        list.options = ModelRc::from(
+            [
+                slint::SharedString::from("One"),
+                "Two".into(),
+                "Three".into(),
+            ]
+            .as_slice(),
+        );
+        let rows = vec![list];
+        let (ui, window, calls) = laid_out_page(rows.clone(), false);
+        let m = ui.global::<Mods>();
+        // (its list, found and closed again; Down picks the next value)
+        let found = points().any(|at| {
+            click(&window, at);
+            key(
+                &window,
+                &slint::SharedString::from(slint::platform::Key::Escape),
+            );
+            key(
+                &window,
+                &slint::SharedString::from(slint::platform::Key::DownArrow),
+            );
+            !calls.borrow().is_empty()
+        });
+        assert!(found, "a list on the page");
+        assert_eq!(*calls.borrow(), ["set 0 1"]);
+        calls.borrow_mut().clear();
+        // (the save failed: the row read again is as it was, and the list shows it again, so Down picks Two again)
+        show_settings(&m, rows, Some(0));
+        slint::platform::update_timers_and_animations();
+        key(
+            &window,
+            &slint::SharedString::from(slint::platform::Key::DownArrow),
+        );
+        assert_eq!(*calls.borrow(), ["set 0 1"]);
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn a_list_and_a_box_used_before_show_the_value_a_preset_fills_in() {
+        let list = |value: &str| {
+            let mut list = laid_out_row("Mode", "choice", value);
+            list.options = ModelRc::from(
+                [
+                    slint::SharedString::from("One"),
+                    "Two".into(),
+                    "Three".into(),
+                ]
+                .as_slice(),
+            );
+            list
+        };
+        for laid_out in [true, false] {
+            let (ui, window, calls) = laid_out_page(vec![list("0")], false);
+            let m = ui.global::<Mods>();
+            m.set_settings_laid_out(laid_out);
+            slint::platform::update_timers_and_animations();
+            let escape = slint::SharedString::from(slint::platform::Key::Escape);
+            let down = slint::SharedString::from(slint::platform::Key::DownArrow);
+            let up = slint::SharedString::from(slint::platform::Key::UpArrow);
+            let found = points().any(|at| {
+                click(&window, at);
+                key(&window, &escape);
+                key(&window, &down);
+                !calls.borrow().is_empty()
+            });
+            assert!(found, "a list on the page (laid out: {laid_out})");
+            assert_eq!(*calls.borrow(), ["set 0 1"]);
+            show_settings(&m, vec![list("1")], Some(0));
+            slint::platform::update_timers_and_animations();
+            calls.borrow_mut().clear();
+            // (then another row's save, a preset's, sets it to Three: Up from there is Two)
+            show_settings(&m, vec![list("2")], None);
+            slint::platform::update_timers_and_animations();
+            key(&window, &up);
+            assert_eq!(*calls.borrow(), ["set 0 1"], "laid out: {laid_out}");
+            ui.hide().unwrap();
+        }
+        let (ui, window, calls) = laid_out_page(vec![laid_out_row("Name", "field", "abc")], false);
+        let m = ui.global::<Mods>();
+        let enter = slint::SharedString::from(slint::platform::Key::Return);
+        let found = points().any(|at| {
+            click(&window, at);
+            key(&window, "x");
+            key(&window, &enter);
+            !calls.borrow().is_empty()
+        });
+        assert!(found, "a box on the page");
+        show_settings(
+            &m,
+            vec![laid_out_row("Name", "field", "from the preset")],
+            None,
+        );
+        slint::platform::update_timers_and_animations();
+        calls.borrow_mut().clear();
+        key(&window, &enter);
+        assert_eq!(*calls.borrow(), ["set 0 from the preset"]);
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn a_text_row_saves_on_enter_with_no_save_button() {
+        let rows = vec![laid_out_row("Name", "field", "abc")];
+        let (ui, window, calls) = laid_out_page(rows, false);
+        // (no button saves it)
+        for at in points() {
+            click(&window, at);
+        }
+        assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
+        // (typed in its box, Enter saves what was typed)
+        let saved = points().find_map(|at| {
+            click(&window, at);
+            key(&window, "x");
+            key(
+                &window,
+                &slint::SharedString::from(slint::platform::Key::Return),
+            );
+            calls.borrow().first().cloned()
+        });
+        let saved = saved.expect("Enter in the box saves it");
+        assert!(
+            saved.starts_with("set 0 ") && saved.contains('x'),
+            "{saved}"
+        );
+        // (read again after the save, as it was (the builder refused it): the box shows the value read, not what was
+        // typed, so Enter again saves that)
+        calls.borrow_mut().clear();
+        let m = ui.global::<Mods>();
+        show_settings(&m, vec![laid_out_row("Name", "field", "abc")], Some(0));
+        slint::platform::update_timers_and_animations();
+        key(
+            &window,
+            &slint::SharedString::from(slint::platform::Key::Return),
+        );
+        assert_eq!(*calls.borrow(), ["set 0 abc"]);
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn a_read_only_row_copies_its_value_and_has_no_box() {
+        let mut code = laid_out_row("Share code", "field", "ABCD-1234");
+        code.editable = false;
+        code.read_only = true;
+        code.is_default = false;
+        code.shown = "ABCD-1234".into();
+        let (ui, window, calls) = laid_out_page(vec![code], false);
+        CLIPBOARD.with(|c| c.replace(None));
+        let copied = points().any(|at| {
+            click(&window, at);
+            key(&window, "x");
+            key(
+                &window,
+                &slint::SharedString::from(slint::platform::Key::Return),
+            );
+            CLIPBOARD.with(|c| c.borrow().as_deref() == Some("ABCD-1234"))
+        });
+        assert!(copied, "its Copy puts its value on the clipboard");
+        // (nothing to type in, nothing saved)
+        for at in points() {
+            click(&window, at);
+            key(&window, "x");
+            key(
+                &window,
+                &slint::SharedString::from(slint::platform::Key::Return),
+            );
+        }
+        assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn show_test_settings_is_a_switch_that_shows_the_developer_rows() {
+        let mut debug = laid_out_row("Debug", "toggle", "false");
+        debug.developer = true;
+        let rows = vec![laid_out_row("Plain", "toggle", "false"), debug];
+        let (ui, window, calls) = laid_out_page(rows, true);
+        let m = ui.global::<Mods>();
+        assert!(!m.get_settings_show_tests());
+        let rows_clicked = |calls: &std::cell::RefCell<Vec<String>>| {
+            let mut rows: Vec<String> = calls.borrow().iter().map(|c| c[..5].to_owned()).collect();
+            rows.sort();
+            rows.dedup();
+            calls.borrow_mut().clear();
+            rows
+        };
+        // (hidden at first: only the first row's switch is there; one click shows them)
+        let mut shown = false;
+        for at in points() {
+            click(&window, at);
+            if m.get_settings_show_tests() {
+                shown = true;
+                break;
+            }
+        }
+        assert!(shown, "a Show test settings switch");
+        assert!(rows_clicked(&calls).iter().all(|r| r == "set 0"));
+        for at in points().filter(|at| at.x > 200.) {
+            click(&window, at);
+        }
+        assert_eq!(rows_clicked(&calls), ["set 0", "set 1"]);
+        ui.hide().unwrap();
+    }
+
+    /// A laid-out page of `count` tabs with one switch in each, and Show test settings under them.
+    fn page_of_tabs(
+        count: usize,
+    ) -> (
+        MainWindow,
+        Rc<MinimalSoftwareWindow>,
+        Rc<std::cell::RefCell<Vec<String>>>,
+    ) {
+        let rows = (0..count)
+            .map(|n| {
+                let mut row = laid_out_row(&format!("Setting {n}"), "toggle", "false");
+                row.tab = n as i32;
+                row
+            })
+            .collect();
+        let (ui, window, calls) = laid_out_page(rows, true);
+        let tabs: Vec<_> = (0..count)
+            .map(|n| crate::SettingTab {
+                name: format!("Tab {n}").into(),
+                developer: false,
+            })
+            .collect();
+        ui.global::<Mods>()
+            .set_settings_tabs(ModelRc::from(tabs.as_slice()));
+        slint::platform::update_timers_and_animations();
+        (ui, window, calls)
+    }
+
+    #[test]
+    fn a_page_of_many_tabs_scrolls_them() {
+        let (ui, window, calls) = page_of_tabs(40);
+        let m = ui.global::<Mods>();
+        // (where a tab's one switch is, the same on every tab)
+        let switch = points()
+            .filter(|at| at.x > 230.)
+            .find(|at| {
+                click(&window, *at);
+                !calls.borrow().is_empty()
+            })
+            .expect("the first tab's switch");
+        // (the tabs pressed down the column, as the row each shows)
+        let pressed = || {
+            calls.borrow_mut().clear();
+            for y in (190..780).step_by(8) {
+                click(&window, slint::LogicalPosition::new(100., y as f32));
+                click(&window, switch);
+            }
+            calls.borrow().clone()
+        };
+        let first = pressed();
+        assert!(first.iter().any(|c| c == "set 0 true"), "{first:?}");
+        assert!(first.iter().all(|c| c != "set 39 true"), "{first:?}");
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(100., 450.),
+            delta_x: 0.,
+            delta_y: -5000.,
+        });
+        slint::platform::update_timers_and_animations();
+        let shown = m.get_settings_show_tests();
+        let last = pressed();
+        assert!(last.iter().any(|c| c == "set 39 true"), "{last:?}");
+        // (Show test settings, under them, is reached as well)
+        let tests = (190..780).step_by(8).any(|y| {
+            click(&window, slint::LogicalPosition::new(50., y as f32));
+            m.get_settings_show_tests() != shown
+        });
+        assert!(tests, "Show test settings under the last tab");
+        // (with the keyboard: a tab the focus comes to is brought into view)
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(100., 450.),
+            delta_x: 0.,
+            delta_y: 5000.,
+        });
+        slint::platform::update_timers_and_animations();
+        click(&window, slint::LogicalPosition::new(100., 210.));
+        for _ in 0..30 {
+            key(
+                &window,
+                &slint::SharedString::from(slint::platform::Key::Tab),
+            );
+        }
+        // (the scroll there is animated)
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        slint::platform::update_timers_and_animations();
+        let focused = pressed();
+        assert!(focused.iter().any(|c| c == "set 30 true"), "{focused:?}");
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn a_tab_s_name_stands_clear_of_its_button_s_edge() {
+        let (ui, window, _) = page_of_tabs(2);
+        window.request_redraw();
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 1280 * 800];
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 1280);
+        });
+        // (the second tab, not chosen, has no outline: the first thing drawn in it is its name; the column starts at the
+        // page's own margin)
+        let (left, page) = (28, pixels[500 * 1280 + 10]);
+        let name = (left..190)
+            .find(|x| (242..274).any(|y| pixels[y * 1280 + x] != page))
+            .expect("the second tab's name");
+        assert!(name >= left + 8, "its name starts at {name}");
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn a_narrow_page_shows_its_controls_without_scrolling_sideways() {
+        for width in [1000, 1100, 1200, 1280] {
+            let mut list = laid_out_row("Preset", "choice", "0");
+            list.is_default = false;
+            list.marked = true;
+            list.detail = "More.".into();
+            list.options = ModelRc::from([slint::SharedString::from("One")].as_slice());
+            let mut switch = laid_out_row("Open doors", "toggle", "false");
+            switch.badge = "Experimental".into();
+            switch.detail = "More.".into();
+            let (ui, window, calls) = laid_out_page(vec![list, switch], false);
+            window.set_size(slint::PhysicalSize::new(width, 800));
+            slint::platform::update_timers_and_animations();
+            // (the switch's left end: the rows moved sideways by a hair leave it)
+            let at = points()
+                .filter(|at| at.x > 230.)
+                .find(|at| {
+                    click(&window, *at);
+                    calls.borrow().iter().any(|c| c == "set 1 true")
+                })
+                .expect("the switch");
+            calls.borrow_mut().clear();
+            window.dispatch_event(WindowEvent::PointerScrolled {
+                position: at,
+                delta_x: -600.,
+                delta_y: 0.,
+            });
+            slint::platform::update_timers_and_animations();
+            click(&window, at);
+            assert_eq!(*calls.borrow(), ["set 1 true"], "{width} wide");
+            ui.hide().unwrap();
+        }
+    }
+
+    /// Row 0's box on the page, found by typing in it and pressing Enter, its row then read again as `rows`: where it is.
+    fn box_of(
+        ui: &MainWindow,
+        window: &MinimalSoftwareWindow,
+        calls: &std::cell::RefCell<Vec<String>>,
+        rows: Vec<crate::ModSetting>,
+    ) -> slint::LogicalPosition {
+        let enter = slint::SharedString::from(slint::platform::Key::Return);
+        let at = points()
+            .filter(|at| at.x > 230.)
+            .find(|at| {
+                click(window, *at);
+                key(window, "x");
+                key(window, &enter);
+                calls.borrow().iter().any(|c| c.starts_with("set 0 "))
+            })
+            .expect("a box on the page");
+        show_settings(&ui.global::<Mods>(), rows, Some(0));
+        slint::platform::update_timers_and_animations();
+        calls.borrow_mut().clear();
+        at
+    }
+
+    /// Types `text` at the end of the box at `at`, and does not press Enter.
+    fn type_in(window: &MinimalSoftwareWindow, at: slint::LogicalPosition, text: &str) {
+        click(window, at);
+        key(
+            window,
+            &slint::SharedString::from(slint::platform::Key::End),
+        );
+        for letter in text.chars() {
+            key(window, &letter.to_string());
+        }
+    }
+
+    #[test]
+    fn text_typed_and_not_saved_yet_stays_when_the_window_is_resized() {
+        let enter = slint::SharedString::from(slint::platform::Key::Return);
+        let mut secret = laid_out_row("Key", "field", "");
+        secret.is_default = false;
+        for (row, saved) in [
+            (laid_out_row("Name", "field", "abc"), "set 0 abcdef"),
+            (secret, "set 0 def"),
+        ] {
+            let rows = vec![row, laid_out_row("Doors", "toggle", "false")];
+            let (ui, window, calls) = laid_out_page(rows.clone(), false);
+            let at = box_of(&ui, &window, &calls, rows.clone());
+            type_in(&window, at, "de");
+            // (narrow, where the box goes under its name, and wide again: it keeps the text, the keyboard and the
+            // cursor; so it does when another row is read again)
+            for width in [1000, 1280] {
+                window.set_size(slint::PhysicalSize::new(width, 800));
+                slint::platform::update_timers_and_animations();
+                window.request_redraw();
+                let mut pixels = vec![slint::Rgb8Pixel::default(); width as usize * 800];
+                window.draw_if_needed(|renderer| {
+                    renderer.render(&mut pixels, width as usize);
+                });
+                slint::platform::update_timers_and_animations();
+            }
+            let mut other = rows;
+            other[1].value = "true".into();
+            show_settings(&ui.global::<Mods>(), other, Some(1));
+            slint::platform::update_timers_and_animations();
+            key(&window, "f");
+            key(&window, &enter);
+            assert_eq!(*calls.borrow(), [saved]);
+            ui.hide().unwrap();
+        }
+    }
+
+    #[test]
+    fn text_typed_and_not_saved_yet_stays_when_its_row_is_hidden_and_shown_again() {
+        let enter = slint::SharedString::from(slint::platform::Key::Return);
+        let tab = |name: &str| crate::SettingTab {
+            name: name.into(),
+            developer: false,
+        };
+        for tests in [false, true] {
+            let mut name = laid_out_row("Name", "field", "abc");
+            name.developer = tests;
+            let mut other = laid_out_row("Doors", "toggle", "false");
+            other.tab = 1;
+            let rows = vec![name, other];
+            let (ui, window, calls) = laid_out_page(rows.clone(), false);
+            let m = ui.global::<Mods>();
+            m.set_settings_show_tests(tests);
+            m.set_settings_tabs(ModelRc::from([tab("Seed"), tab("World")].as_slice()));
+            slint::platform::update_timers_and_animations();
+            let at = box_of(&ui, &window, &calls, rows.clone());
+            type_in(&window, at, "de");
+            // (another tab and back, or Show test settings off and on)
+            let hide_and_show = |between: &dyn Fn()| {
+                if tests {
+                    m.set_settings_show_tests(false);
+                } else {
+                    click(&window, slint::LogicalPosition::new(100., 258.));
+                }
+                slint::platform::update_timers_and_animations();
+                between();
+                click(&window, at);
+                key(&window, &enter);
+                let hidden = calls.borrow().iter().all(|c| !c.starts_with("set 0 "));
+                assert!(hidden, "the box is hidden");
+                calls.borrow_mut().clear();
+                if tests {
+                    m.set_settings_show_tests(true);
+                } else {
+                    click(&window, slint::LogicalPosition::new(100., 210.));
+                }
+                slint::platform::update_timers_and_animations();
+                click(&window, at);
+                key(&window, &enter);
+            };
+            hide_and_show(&|| {});
+            assert_eq!(*calls.borrow(), ["set 0 abcde"], "test row: {tests}");
+            calls.borrow_mut().clear();
+            // (a preset's value filled in while it is hidden replaces it, as it does in sight)
+            hide_and_show(&|| {
+                let mut filled = rows.clone();
+                filled[0].value = "preset".into();
+                show_settings(&m, filled, None);
+                slint::platform::update_timers_and_animations();
+            });
+            assert_eq!(*calls.borrow(), ["set 0 preset"], "test row: {tests}");
+            ui.hide().unwrap();
+        }
+    }
+
+    /// The rows of pixels drawn in a strip of the page, from its left `x` to its right, between y 190 and 420 (what
+    /// differs from the panel's own colour), as their first and last.
+    fn drawn_rows(
+        pixels: &[slint::Rgb8Pixel],
+        width: usize,
+        x: std::ops::Range<usize>,
+    ) -> (usize, usize) {
+        let panel = pixels[700 * width + 400];
+        let differs = |p: slint::Rgb8Pixel| {
+            p.r.abs_diff(panel.r) as u32
+                + p.g.abs_diff(panel.g) as u32
+                + p.b.abs_diff(panel.b) as u32
+                > 40
+        };
+        let rows: Vec<usize> = (190..420)
+            .filter(|y| x.clone().any(|x| differs(pixels[y * width + x])))
+            .collect();
+        (
+            *rows.first().expect("something drawn"),
+            *rows.last().unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_control_lines_up_with_its_name() {
+        for (kind, value, more) in [
+            ("toggle", "false", true),
+            ("toggle", "false", false),
+            ("field", "abc", false),
+            ("field", "abc", true),
+            ("choice", "0", false),
+            ("slider", "3", false),
+        ] {
+            let mut row = laid_out_row("Doors", kind, value);
+            row.help = "".into();
+            row.options = ModelRc::from([slint::SharedString::from("One")].as_slice());
+            row.steps = 19;
+            if more {
+                row.detail = "More.".into();
+            }
+            let (ui, window, _) = laid_out_page(vec![row], false);
+            window.request_redraw();
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 1280 * 800];
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 1280);
+            });
+            // (its name's middle, and its control's, without the control's own room around it)
+            let (top, bottom) = drawn_rows(&pixels, 1280, 240..300);
+            let (c_top, c_bottom) = drawn_rows(&pixels, 1280, 530..800);
+            let (name, control) = ((top + bottom) as i32, (c_top + c_bottom) as i32);
+            assert!(
+                (name - control).abs() <= 4,
+                "{kind} (a ? beside its name: {more}): name {top}..{bottom}, control {c_top}..{c_bottom}"
+            );
+            ui.hide().unwrap();
+        }
+    }
+
+    #[test]
+    fn an_open_list_stays_open_when_the_window_is_resized() {
+        let mut list = laid_out_row("Mode", "choice", "0");
+        list.options = ModelRc::from(
+            [
+                slint::SharedString::from("One"),
+                "Two".into(),
+                "Three".into(),
+            ]
+            .as_slice(),
+        );
+        let (ui, window, calls) = laid_out_page(vec![list], false);
+        let escape = slint::SharedString::from(slint::platform::Key::Escape);
+        let down = slint::SharedString::from(slint::platform::Key::DownArrow);
+        let enter = slint::SharedString::from(slint::platform::Key::Return);
+        let at = points()
+            .filter(|at| at.x > 230.)
+            .find(|at| {
+                click(&window, *at);
+                key(&window, &escape);
+                key(&window, &down);
+                !calls.borrow().is_empty()
+            })
+            .expect("a list on the page");
+        calls.borrow_mut().clear();
+        // (opened, the window narrow and wide again, then a choice made in it)
+        click(&window, at);
+        for width in [1000, 1280] {
+            window.set_size(slint::PhysicalSize::new(width, 800));
+            slint::platform::update_timers_and_animations();
+        }
+        key(&window, &down);
+        key(&window, &enter);
+        assert_eq!(*calls.borrow(), ["set 0 2"]);
+        ui.hide().unwrap();
     }
 }

@@ -343,7 +343,7 @@ struct Known {
 }
 
 /// The builders already asked, by program, its size and time (an update in place changes them).
-type Key = (PathBuf, u64, Option<SystemTime>);
+pub(crate) type Key = (PathBuf, u64, Option<SystemTime>);
 static PROTOCOLS: Mutex<Option<HashMap<Key, Known>>> = Mutex::new(None);
 /// The home folder whose [`KNOWN_FILE`] was read into [`PROTOCOLS`].
 static LOADED: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -358,7 +358,7 @@ impl Drop for Turn {
     }
 }
 
-fn key(exe: &Path) -> Option<Key> {
+pub(crate) fn key(exe: &Path) -> Option<Key> {
     let meta = std::fs::metadata(exe).ok()?;
     Some((exe.to_owned(), meta.len(), meta.modified().ok()))
 }

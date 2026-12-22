@@ -2765,5 +2765,10 @@
     "one": "Ce mod demande ces autorisations au démarrage du jeu. Les autoriser ici les accorde dès maintenant, et le jeu ne s'arrête pas pour les demander. Elles vous seront redemandées si une version ultérieure en demande davantage.",
     "other": "Ces mods demandent ces autorisations au démarrage du jeu. Les autoriser ici les accorde dès maintenant, et le jeu ne s'arrête pas pour les demander. Elles vous seront redemandées si une version ultérieure en demande davantage."
   },
-  "CONFIRMING ALSO GRANTS": "CONFIRMER ACCORDE AUSSI"
+  "CONFIRMING ALSO GRANTS": "CONFIRMER ACCORDE AUSSI",
+  "Other": "Autres",
+  "Show test settings": "Afficher les réglages de test",
+  "Reset": "Réinitialiser",
+  "More about {0}": "En savoir plus sur {0}",
+  "{0} (changed)": "{0} (modifié)"
 }

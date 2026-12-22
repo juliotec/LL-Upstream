@@ -2816,5 +2816,10 @@
     "one": "Ta modyfikacja prosi o te uprawnienia przy starcie gry. Zezwolenie tutaj przyznaje je od razu, więc gra nie zatrzymuje się, by zapytać. Zostaniesz zapytany ponownie, jeśli późniejsza wersja poprosi o więcej.",
     "other": "Te modyfikacje proszą o te uprawnienia przy starcie gry. Zezwolenie tutaj przyznaje je od razu, więc gra nie zatrzymuje się, by zapytać. Zostaniesz zapytany ponownie, jeśli późniejsza wersja poprosi o więcej."
   },
-  "CONFIRMING ALSO GRANTS": "POTWIERDZENIE PRZYZNAJE TEŻ"
+  "CONFIRMING ALSO GRANTS": "POTWIERDZENIE PRZYZNAJE TEŻ",
+  "Other": "Inne",
+  "Show test settings": "Pokaż ustawienia testowe",
+  "Reset": "Przywróć",
+  "More about {0}": "Więcej o {0}",
+  "{0} (changed)": "{0} (zmieniono)"
 }

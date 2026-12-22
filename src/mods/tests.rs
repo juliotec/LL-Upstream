@@ -614,7 +614,7 @@ fn a_slider_shown_as_a_box_is_listed_anew_once_saved() {
         0,
         Some(("99".into(), String::new())),
     );
-    assert!(screen.relist_settings.get());
+    assert_eq!(screen.relist_settings.get(), Some(0));
 }
 
 #[test]
@@ -747,6 +747,472 @@ fn a_slider_at_its_default_shows_its_default_text_and_one_shown_as_a_box_is_save
         ("field", "1.5")
     );
     assert_eq!(setting_json(&vast, "1.5", ""), "15");
+}
+
+/// A mod's settings as `mod settings` gives them with the layout fields (Longshot's `settings.get.layout` and
+/// `settings.get.presetValues`): a preset, rows in two groups declared apart, a developer row in a tab of its own, an
+/// experimental row, one with no group, a read-only text the mod writes, and headings inside the tabs (a developer row
+/// starting a run of its own in World).
+fn laid_out_settings() -> Vec<serde_json::Value> {
+    vec![
+        json!({"id":"preset","type":"choice","label":"Preset","options":["Custom","Beginner","Standard"],
+            "value":0,"is_default":true,"editable":true,"group":"Seed","developer":false,"experimental":false,
+            "heading":"Start","readOnly":false,
+            "presetValues":null,"help":"Choose a preset. Custom keeps your own choices.","store":"profile",
+            "scope":"profile"}),
+        json!({"id":"doors","type":"toggle","label":"Open doors","value":true,"is_default":false,"editable":true,
+            "group":"World","developer":false,"experimental":true,"store":"profile","scope":"profile",
+            "heading":"Doors","readOnly":false,
+            "help":"Doors start open. Closed doors need their key.",
+            "presetValues":{"setting":"preset","values":{"Beginner":true,"Standard":false}}}),
+        json!({"id":"seed","type":"number","label":"Seed","value":7,"is_default":false,"editable":true,
+            "group":"Seed","developer":false,"experimental":false,"presetValues":null,"store":"profile",
+            "heading":"Start","readOnly":false,
+            "scope":"profile","restart":true,"help":"The seed number."}),
+        json!({"id":"plan0","type":"number","label":"Seed part 1","value":0,"is_default":true,"editable":true,
+            "group":"Tests","developer":true,"experimental":false,"presetValues":null,"store":"profile",
+            "heading":null,"readOnly":false,
+            "scope":"profile"}),
+        json!({"id":"hearts","type":"slider","label":"Hearts","min":1,"max":20,"step":1,"value":3,
+            "is_default":true,"editable":true,"group":null,"developer":false,"experimental":false,"store":"profile",
+            "heading":null,"readOnly":false,
+            "scope":"profile",
+            "presetValues":{"setting":"preset","values":{"Standard":10}}}),
+        json!({"id":"code","type":"text","label":"Share code","value":"ABCD-1234","text":"ABCD-1234",
+            "is_default":false,"editable":false,"group":"Seed","developer":false,"experimental":false,
+            "heading":"Sharing","readOnly":true,"presetValues":null,"store":"profile","scope":"profile",
+            "help":"Give this code to a friend."}),
+        json!({"id":"keys","type":"toggle","label":"Keys","value":false,"is_default":true,"editable":true,
+            "group":"World","developer":false,"experimental":false,"heading":"Doors","readOnly":false,
+            "presetValues":null,"store":"profile","scope":"profile"}),
+        json!({"id":"debug","type":"toggle","label":"Debug doors","value":false,"is_default":true,"editable":true,
+            "group":"World","developer":true,"experimental":false,"heading":"Debug","readOnly":false,
+            "presetValues":null,"store":"profile","scope":"profile"}),
+        json!({"id":"trace","type":"toggle","label":"Trace","value":false,"is_default":true,"editable":true,
+            "group":"World","developer":false,"experimental":false,"heading":"Debug","readOnly":false,
+            "presetValues":null,"store":"profile","scope":"profile"}),
+    ]
+}
+
+fn laid_out(features: super::settings::PageFeatures) -> Screen {
+    Screen {
+        settings: laid_out_settings(),
+        page_features: features,
+        ..Screen::default()
+    }
+}
+
+const BOTH: super::settings::PageFeatures = super::settings::PageFeatures {
+    layout: true,
+    preset_values: true,
+};
+
+#[test]
+fn the_page_reads_the_layout_only_from_a_builder_that_gives_it() {
+    use super::settings::PageFeatures;
+    assert_eq!(
+        PageFeatures::of(&json!([
+            "settings.get",
+            "settings.get.layout",
+            "settings.get.presetValues"
+        ])),
+        BOTH
+    );
+    assert_eq!(
+        PageFeatures::of(&json!(["settings.get.layout"])),
+        PageFeatures {
+            layout: true,
+            preset_values: false
+        }
+    );
+    assert_eq!(PageFeatures::of(&json!(null)), PageFeatures::default());
+    // (a builder that does not say it gives them: today's page, whatever the rows hold)
+    let old = laid_out(PageFeatures::default());
+    assert!(!old.settings_laid_out());
+    assert!(old.setting_tabs().0.is_empty());
+    let rows = old.setting_rows();
+    assert!(rows.iter().all(|r| r.tab == -1
+        && !r.developer
+        && r.badge.is_empty()
+        && r.heading.is_empty()
+        && r.heading_tests.is_empty()
+        && !r.read_only
+        && !r.marked
+        && r.detail.is_empty()));
+    assert_eq!(
+        rows[1].help,
+        "Doors start open. Closed doors need their key."
+    );
+    assert!(rows[1].note.contains("Changed from its default."));
+}
+
+#[test]
+fn a_mod_without_the_layout_fields_looks_as_before() {
+    // (a builder that gives the fields, a mod that uses none of them: rows, help and notes as before)
+    let plain = vec![
+        json!({"id":"a","type":"toggle","label":"A","value":true,"is_default":false,"editable":true,
+            "group":null,"developer":false,"experimental":false,"presetValues":null,"store":"profile",
+            "heading":null,"readOnly":false,"presetChanged":false,"scope":"profile","help":"One. Two."}),
+    ];
+    let new = Screen {
+        settings: plain.clone(),
+        page_features: BOTH,
+        ..Screen::default()
+    };
+    let old = Screen {
+        settings: plain
+            .iter()
+            .map(|s| {
+                let mut s = s.clone();
+                for key in [
+                    "group",
+                    "developer",
+                    "experimental",
+                    "presetValues",
+                    "heading",
+                    "readOnly",
+                    "presetChanged",
+                ] {
+                    s.as_object_mut().unwrap().remove(key);
+                }
+                s
+            })
+            .collect(),
+        ..Screen::default()
+    };
+    assert!(!new.settings_laid_out());
+    assert!(new.setting_tabs().0.is_empty());
+    let (new_rows, old_rows) = (new.setting_rows(), old.setting_rows());
+    assert_eq!(new_rows.len(), old_rows.len());
+    assert!(
+        new_rows
+            .iter()
+            .zip(&old_rows)
+            .all(|(a, b)| super::view::same_setting(a, b))
+    );
+    assert_eq!(new.setting_rows()[0].help, "One. Two.");
+}
+
+#[test]
+fn a_laid_out_page_has_the_mods_tabs_in_its_order() {
+    let screen = laid_out(BOTH);
+    assert!(screen.settings_laid_out());
+    let (tabs, first) = screen.setting_tabs();
+    let tabs: Vec<_> = tabs
+        .iter()
+        .map(|t| (t.name.to_string(), t.developer))
+        .collect();
+    // (in the order of each tab's first row; rows with no group share "Other"; a tab of developer rows alone is one)
+    assert_eq!(
+        tabs,
+        [
+            ("Seed".to_owned(), false),
+            ("World".to_owned(), false),
+            ("Tests".to_owned(), true),
+            ("Other".to_owned(), false),
+        ]
+    );
+    assert_eq!(first, 0);
+    let rows = screen.setting_rows();
+    // (rows keep their declared order, each with its tab: the page shows a tab's rows in that order)
+    assert_eq!(
+        rows.iter().map(|r| r.tab).collect::<Vec<_>>(),
+        [0, 1, 0, 2, 3, 0, 1, 1, 1]
+    );
+    assert!(rows[3].developer && !rows[0].developer);
+    assert_eq!(rows[1].badge, "Experimental");
+    assert!(rows[0].badge.is_empty());
+    // (a page of developer rows first opens on the first tab with others)
+    let mut dev_first = laid_out_settings();
+    dev_first.rotate_left(3);
+    let screen = Screen {
+        settings: dev_first,
+        page_features: BOTH,
+        ..Screen::default()
+    };
+    assert_eq!(screen.setting_tabs().1, 1);
+    // (groups without the layout feature: no tabs)
+    let screen = laid_out(super::settings::PageFeatures {
+        layout: false,
+        preset_values: true,
+    });
+    assert!(screen.setting_tabs().0.is_empty());
+    assert!(
+        screen
+            .setting_rows()
+            .iter()
+            .all(|r| r.tab == -1 && r.badge.is_empty())
+    );
+}
+
+#[test]
+fn a_laid_out_row_shows_its_first_sentence_a_mark_when_changed_and_keeps_its_default() {
+    let screen = laid_out(BOTH);
+    let rows = screen.setting_rows();
+    let doors = &rows[1];
+    assert_eq!(doors.help, "Doors start open.");
+    assert_eq!(
+        doors.detail,
+        "Closed doors need their key.\n\nKept with this profile."
+    );
+    // (changed: marked, no note; the mark is the row's bar and its Reset, which puts it back to its default)
+    assert!(doors.marked && doors.note.is_empty());
+    assert!(doors.editable && !doors.is_default);
+    let seed = &rows[2];
+    assert_eq!(seed.help, "The seed number.");
+    assert_eq!(
+        seed.detail,
+        "Kept with this profile. Applies at the next start."
+    );
+    assert!(seed.marked);
+    // (at its default: no mark)
+    assert!(!rows[0].marked);
+    // (a secret's value is never said, changed or not)
+    let mut settings = laid_out_settings();
+    settings[2]["secret"] = json!(true);
+    let screen = Screen {
+        settings,
+        page_features: BOTH,
+        ..Screen::default()
+    };
+    assert!(!screen.setting_rows()[2].marked);
+}
+
+/// The options a row's list shows (a preset's chosen one says "(changed)" when a row it fills in differs from it).
+fn options_of(row: &crate::ModSetting) -> Vec<String> {
+    use slint::Model as _;
+    row.options.iter().map(|o| o.to_string()).collect()
+}
+
+#[test]
+fn a_preset_is_a_suggestion_every_row_stays_the_players() {
+    // (Custom: every row the player's, the list as the mod names its options)
+    let screen = laid_out(BOTH);
+    let rows = screen.setting_rows();
+    assert!(rows[1].editable && rows[4].editable);
+    assert_eq!(options_of(&rows[0]), ["Custom", "Beginner", "Standard"]);
+    // (Beginner, as the builder wrote it: every row it names holds Beginner's value and stays editable, never greyed,
+    // and shows the value `mod settings` gives)
+    let mut settings = laid_out_settings();
+    settings[0]["value"] = json!(1);
+    settings[0]["is_default"] = json!(false);
+    let mut screen = Screen {
+        settings,
+        page_features: BOTH,
+        ..Screen::default()
+    };
+    let rows = screen.setting_rows();
+    assert!(rows.iter().all(|r| r.editable || r.read_only));
+    assert_eq!(rows[1].value, "true");
+    assert!(rows[1].marked, "a row away from its default keeps its mark");
+    assert_eq!(options_of(&rows[0]), ["Custom", "Beginner", "Standard"]);
+    // (a row Beginner names changed after: the preset's list says so; a row it does not name changes nothing)
+    screen.settings[1]["value"] = json!(false);
+    screen.settings[4]["value"] = json!(12);
+    let rows = screen.setting_rows();
+    assert_eq!(
+        options_of(&rows[0]),
+        ["Custom", "Beginner (changed)", "Standard"]
+    );
+    assert!(rows[1].editable);
+    assert_eq!(rows[1].value, "false");
+    // (a change of a row a preset names is the builder's to take: the launcher asks it, refusing nothing)
+    let _ = screen.set_setting(
+        std::path::Path::new("no-such-home"),
+        1,
+        Some(("true".into(), String::new())),
+    );
+    assert_eq!(screen.relist_settings.get(), Some(1));
+    // (Standard: compared as JSON values, a number written 10.0 is Standard's 10)
+    let mut settings = laid_out_settings();
+    settings[0]["value"] = json!(2);
+    settings[1]["value"] = json!(false);
+    settings[4]["value"] = json!(10.0);
+    let mut screen = Screen {
+        settings,
+        page_features: BOTH,
+        ..Screen::default()
+    };
+    assert_eq!(
+        options_of(&screen.setting_rows()[0]),
+        ["Custom", "Beginner", "Standard"]
+    );
+    screen.settings[4]["value"] = json!(11);
+    assert_eq!(
+        options_of(&screen.setting_rows()[0]),
+        ["Custom", "Beginner", "Standard (changed)"]
+    );
+    // (the builder's own `presetChanged` is taken as it says, whatever the values)
+    screen.settings[0]["presetChanged"] = json!(false);
+    assert_eq!(
+        options_of(&screen.setting_rows()[0]),
+        ["Custom", "Beginner", "Standard"]
+    );
+    screen.settings[4]["value"] = json!(10);
+    screen.settings[0]["presetChanged"] = json!(true);
+    assert_eq!(
+        options_of(&screen.setting_rows()[0]),
+        ["Custom", "Beginner", "Standard (changed)"]
+    );
+    // (a builder without presetValues: no "(changed)", whatever the rows say)
+    let mut settings = laid_out_settings();
+    settings[0]["value"] = json!(1);
+    settings[0]["presetChanged"] = json!(true);
+    settings[1]["value"] = json!(false);
+    let screen = Screen {
+        settings,
+        page_features: super::settings::PageFeatures {
+            layout: true,
+            preset_values: false,
+        },
+        ..Screen::default()
+    };
+    assert_eq!(
+        options_of(&screen.setting_rows()[0]),
+        ["Custom", "Beginner", "Standard"]
+    );
+}
+
+#[test]
+fn a_tab_s_headings_are_drawn_once_before_each_run_of_rows() {
+    let screen = laid_out(BOTH);
+    let rows = screen.setting_rows();
+    let headings = |f: fn(&crate::ModSetting) -> &str| rows.iter().map(f).collect::<Vec<_>>();
+    // (each tab's rows in order: Seed is preset, seed, code; World is doors, keys, debug (a developer's), trace)
+    assert_eq!(
+        headings(|r| r.heading.as_str()),
+        ["Start", "Doors", "", "", "", "Sharing", "", "", "Debug"]
+    );
+    // (with test settings shown, the developer row starts the Debug run)
+    assert_eq!(
+        headings(|r| r.heading_tests.as_str()),
+        ["Start", "Doors", "", "", "", "Sharing", "", "Debug", ""]
+    );
+    // (a builder without the layout: no headings)
+    let old = laid_out(super::settings::PageFeatures::default());
+    assert!(
+        old.setting_rows()
+            .iter()
+            .all(|r| r.heading.is_empty() && r.heading_tests.is_empty())
+    );
+}
+
+#[test]
+fn a_read_only_row_shows_its_value_to_copy_and_no_editor() {
+    let screen = laid_out(BOTH);
+    let code = &screen.setting_rows()[5];
+    assert!(code.read_only && !code.editable);
+    assert_eq!(code.shown, "ABCD-1234");
+    assert_eq!(code.kind, "field");
+    // (nothing to put back: no mark, though it is not at its default)
+    assert!(!code.marked);
+    // (other rows are not read-only; nor is any without the layout)
+    assert!(screen.setting_rows()[2].editable && !screen.setting_rows()[2].read_only);
+    let old = laid_out(super::settings::PageFeatures::default());
+    assert!(old.setting_rows().iter().all(|r| !r.read_only));
+}
+
+#[test]
+fn a_read_only_switch_or_list_shows_its_value_to_copy_not_its_control() {
+    let mut settings = laid_out_settings();
+    settings[1]["readOnly"] = json!(true);
+    settings[1]["text"] = json!("On");
+    settings[0]["readOnly"] = json!(true);
+    settings[0]["text"] = json!("Custom");
+    let screen = Screen {
+        settings,
+        page_features: BOTH,
+        ..Screen::default()
+    };
+    let rows = screen.setting_rows();
+    for (row, value) in [(&rows[0], "Custom"), (&rows[1], "On")] {
+        assert!(row.read_only && !row.editable);
+        assert_eq!((row.kind.as_str(), row.shown.as_str()), ("field", value));
+    }
+}
+
+#[test]
+fn a_laid_out_row_says_behind_its_help_where_it_is_kept() {
+    let mut settings = laid_out_settings();
+    settings[1]["scope"] = json!("save");
+    settings[1]["editable"] = json!(false);
+    settings[4]["store"] = json!("run");
+    settings[4]["editable"] = json!(false);
+    settings[2]["scope"] = json!("global");
+    settings[3]["store"] = json!("options");
+    let screen = Screen {
+        settings,
+        page_features: BOTH,
+        ..Screen::default()
+    };
+    let rows = screen.setting_rows();
+    assert_eq!(
+        rows[1].detail,
+        "Closed doors need their key.\n\nKept with each save: changed in the game."
+    );
+    assert_eq!(
+        rows[4].detail,
+        "For this run of the game only: changed in the game."
+    );
+    // (one the player changes here: for every profile, or this one's alone)
+    assert_eq!(
+        rows[0].detail,
+        "Custom keeps your own choices.\n\nKept with this profile."
+    );
+    assert_eq!(
+        rows[2].detail,
+        "Kept once on this PC. Applies at the next start."
+    );
+    assert_eq!(rows[3].detail, "Kept with this profile's game settings.");
+}
+
+/// A builder that failed to answer once (too busy, stopped) is asked again: only an answer is kept, per program.
+#[test]
+fn a_builder_s_page_features_are_kept_once_it_answers() {
+    use super::settings::{FeaturesOf, PageFeatures};
+    let mut known = FeaturesOf::default();
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("Longshot");
+    let write = |bytes: &str, seconds: u64| {
+        std::fs::write(&program, bytes).unwrap();
+        let file = std::fs::File::options().write(true).open(&program).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    };
+    write("one", 1_000_000);
+    assert_eq!(known.or_ask(&program, || None), PageFeatures::default());
+    assert_eq!(known.or_ask(&program, || Some(BOTH)), BOTH);
+    assert_eq!(
+        known.or_ask(&program, || panic!("it answered already")),
+        BOTH
+    );
+    // (the program replaced: asked anew)
+    write("two", 2_000_000);
+    assert_eq!(
+        known.or_ask(&program, || Some(PageFeatures::default())),
+        PageFeatures::default()
+    );
+    // (replaced by one of another size with the same time, as a copy that keeps its date is: asked anew too)
+    write("three", 2_000_000);
+    assert_eq!(known.or_ask(&program, || Some(BOTH)), BOTH);
+}
+
+#[test]
+fn a_help_s_first_sentence_is_its_short_help() {
+    use super::settings::short_help;
+    assert_eq!(short_help("One. Two. Three."), ("One.", "Two. Three."));
+    assert_eq!(short_help("Just one."), ("Just one.", ""));
+    assert_eq!(
+        short_help("Version 4.2 only. Then more."),
+        ("Version 4.2 only.", "Then more.")
+    );
+    assert_eq!(short_help("Ready? Go!"), ("Ready?", "Go!"));
+    assert_eq!(
+        short_help("First line\nSecond line"),
+        ("First line", "Second line")
+    );
+    assert_eq!(short_help("最初の文。次の文。"), ("最初の文。", "次の文。"));
+    assert_eq!(short_help("  "), ("", ""));
 }
 
 #[test]

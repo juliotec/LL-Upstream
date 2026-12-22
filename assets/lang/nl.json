@@ -2714,5 +2714,10 @@
     "one": "Deze mod vraagt deze permissies als het spel start. Sta je ze hier toe, dan worden ze nu verleend en stopt het spel niet om te vragen. Je wordt opnieuw gevraagd als een latere versie om meer vraagt.",
     "other": "Deze mods vragen deze permissies als het spel start. Sta je ze hier toe, dan worden ze nu verleend en stopt het spel niet om te vragen. Je wordt opnieuw gevraagd als een latere versie om meer vraagt."
   },
-  "CONFIRMING ALSO GRANTS": "BEVESTIGEN STAAT OOK TOE"
+  "CONFIRMING ALSO GRANTS": "BEVESTIGEN STAAT OOK TOE",
+  "Other": "Overig",
+  "Show test settings": "Testinstellingen tonen",
+  "Reset": "Herstellen",
+  "More about {0}": "Meer over {0}",
+  "{0} (changed)": "{0} (gewijzigd)"
 }

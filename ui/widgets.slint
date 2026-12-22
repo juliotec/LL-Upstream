@@ -317,6 +317,8 @@ export component Button inherits Rectangle {
     in property <image> trailing-icon;
     in property <length> trailing-icon-size: root.size * 1.4;
     in property <length> horizontal-padding: 10px;
+    // Room kept between its sides and its icon and label (a label at the left of a button wider than it).
+    in property <length> content-inset;
     in property <bool> primary;
     in property <bool> sidebar-action;
     in property <bool> enabled: true;
@@ -376,7 +378,7 @@ export component Button inherits Rectangle {
         alignment: root.align-left ? start : center;
         cross-axis-alignment: center;
         spacing: 8px;
-        padding-left: root.game-style ? (root.compact ? 8px : root.quiet ? 12px : 14px) : 0px;
+        padding-left: root.game-style ? (root.compact ? 8px : root.quiet ? 12px : 14px) : root.content-inset;
         padding-right: self.padding-left;
         if root.icon.width > 0: Image {
             width: root.game-style ? 16px : 17px;
@@ -391,7 +393,7 @@ export component Button inherits Rectangle {
             color: root.primary ? Ink.on-primary : root.muted ? Ink.muted : root.game-style && root.quiet ? Ink.mustard : Ink.text;
             horizontal-alignment: root.game-style ? left : center;
             vertical-alignment: center;
-            overflow: root.game-style ? elide : clip;
+            overflow: root.game-style || root.content-inset > 0px ? elide : clip;
         }
         if root.trailing-icon.width > 0: Image {
             width: root.trailing-icon-size;

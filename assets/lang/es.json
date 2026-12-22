@@ -2765,5 +2765,10 @@
     "one": "Este mod pide estos permisos cuando se inicia el juego. Si los permites aquí, se conceden ahora y el juego no se detiene a preguntar. Se te volverá a preguntar si una versión posterior pide más.",
     "other": "Estos mods piden estos permisos cuando se inicia el juego. Si los permites aquí, se conceden ahora y el juego no se detiene a preguntar. Se te volverá a preguntar si una versión posterior pide más."
   },
-  "CONFIRMING ALSO GRANTS": "CONFIRMAR TAMBIÉN CONCEDE"
+  "CONFIRMING ALSO GRANTS": "CONFIRMAR TAMBIÉN CONCEDE",
+  "Other": "Otros",
+  "Show test settings": "Mostrar ajustes de prueba",
+  "Reset": "Restablecer",
+  "More about {0}": "Más sobre {0}",
+  "{0} (changed)": "{0} (cambiado)"
 }

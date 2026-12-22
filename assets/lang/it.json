@@ -2765,5 +2765,10 @@
     "one": "Questa mod chiede queste autorizzazioni all'avvio del gioco. Consentirle qui le concede subito, così il gioco non si ferma a chiederle. Ti verrà chiesto di nuovo se una versione successiva ne chiede altre.",
     "other": "Queste mod chiedono queste autorizzazioni all'avvio del gioco. Consentirle qui le concede subito, così il gioco non si ferma a chiederle. Ti verrà chiesto di nuovo se una versione successiva ne chiede altre."
   },
-  "CONFIRMING ALSO GRANTS": "CONFERMARE CONCEDE ANCHE"
+  "CONFIRMING ALSO GRANTS": "CONFERMARE CONCEDE ANCHE",
+  "Other": "Altro",
+  "Show test settings": "Mostra impostazioni di test",
+  "Reset": "Ripristina",
+  "More about {0}": "Altro su {0}",
+  "{0} (changed)": "{0} (modificato)"
 }

@@ -3,14 +3,76 @@
 //! value is never shown; what the builder says is not editable (a save's, a run's, while the game plays) is shown only.
 //! A slider is a slider, as in the game's menu; a slider's or a number's value is shown as the game's row shows it (times
 //! its `displayScale`, with its unit) and is sent back unscaled, on a step of the setting's.
+//!
+//! A mod may lay its page out (Longshot's docs/modding/settings.md, "A launcher's layout" and "Set by a preset"): a
+//! row's `group` is its tab, `heading` a small heading in it, `developer` keeps it behind Show test settings,
+//! `experimental` gives it a badge, `readOnly` shows its value to copy; `presetValues` names the preset that suggests its
+//! value. A preset is a suggestion: the builder fills its values in when it is chosen, every row stays the player's, and
+//! the preset's list says "(changed)" once a row it filled in differs. The page reads them only from a builder whose
+//! `version-info` lists their features ([`PageFeatures`]); a mod that uses none of them, or an older builder, shows the
+//! page as before.
 use super::{
     Screen,
     builder::{args, field, names, word},
 };
-use crate::ModSetting;
+use crate::{ModSetting, SettingTab};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// The Mod API features of a mod's settings page's layout, as a builder's `version-info` names them.
+const LAYOUT: &str = "settings.get.layout";
+const PRESET_VALUES: &str = "settings.get.presetValues";
+
+/// What the builder gives of a settings page's layout: `group`, `heading`, `developer`, `experimental` and `readOnly`
+/// (`layout`), and `presetValues` with `presetChanged` (`preset_values`). Neither for a builder from before them: they
+/// are never read then.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) struct PageFeatures {
+    pub(super) layout: bool,
+    pub(super) preset_values: bool,
+}
+
+impl PageFeatures {
+    /// From `version-info`'s `features` (a list of names; anything else: none).
+    pub(super) fn of(features: &Value) -> Self {
+        let named = names(features);
+        Self {
+            layout: named.contains(&LAYOUT),
+            preset_values: named.contains(&PRESET_VALUES),
+        }
+    }
+}
+
+/// The features each builder program said, by its path, size and time (an update in place changes them): asked until it
+/// answers, once then.
+#[derive(Default)]
+pub(super) struct FeaturesOf(Vec<(crate::game::ProgramKey, PageFeatures)>);
+
+static KNOWN_FEATURES: std::sync::Mutex<FeaturesOf> = std::sync::Mutex::new(FeaturesOf(Vec::new()));
+
+impl FeaturesOf {
+    /// What `program`, as it is on disk now, said: from an earlier answer, else `ask`ed. None of them while it gives no
+    /// answer (not kept: it may answer the next time).
+    pub(super) fn or_ask(
+        &mut self,
+        program: &Path,
+        ask: impl FnOnce() -> Option<PageFeatures>,
+    ) -> PageFeatures {
+        let Some(key) = crate::game::program_key(program) else {
+            return ask().unwrap_or_default();
+        };
+        if let Some((_, features)) = self.0.iter().find(|(known, _)| *known == key) {
+            return *features;
+        }
+        let Some(features) = ask() else {
+            return PageFeatures::default();
+        };
+        self.0.retain(|(known, _)| known.0 != key.0);
+        self.0.push((key, features));
+        features
+    }
+}
 
 impl Screen {
     /// The selected mod's settings with their values, read again.
@@ -21,8 +83,155 @@ impl Screen {
             .as_array()
             .context("The builder returned no settings.")?
             .clone();
+        self.page_features = self.page_features_of(root);
         self.showing_settings = true;
         Ok(())
+    }
+
+    /// What the profile's builder gives of a page's layout (`mod version-info`'s `features`), asked once per program:
+    /// none when it cannot say (a builder from before `version-info`, or one that failed to answer).
+    fn page_features_of(&self, root: &Path) -> PageFeatures {
+        let Ok(command) = crate::game::mod_command(root) else {
+            return PageFeatures::default();
+        };
+        let program = PathBuf::from(command.get_program());
+        let mut known = KNOWN_FEATURES.lock().unwrap_or_else(|e| e.into_inner());
+        known.or_ask(&program, || {
+            let (info, _) = self.run(root, &args(&["version-info"])).ok()?;
+            Some(PageFeatures::of(&info["features"]))
+        })
+    }
+
+    /// The page is laid out by the mod: the builder gives the fields and the mod's settings use one of them. Else the
+    /// page is the one list it was before them, each row with its notes and its Default.
+    pub(super) fn settings_laid_out(&self) -> bool {
+        let f = self.page_features;
+        self.settings.iter().any(|s| {
+            (f.layout
+                && (s["group"].is_string()
+                    || s["heading"].is_string()
+                    || s["developer"] == true
+                    || s["experimental"] == true
+                    || s["readOnly"] == true))
+                || (f.preset_values && s["presetValues"].is_object())
+        })
+    }
+
+    /// The page is in tabs: the builder gives the layout, and some row has a `group`.
+    fn has_tabs(&self) -> bool {
+        self.page_features.layout && self.settings.iter().any(|s| s["group"].is_string())
+    }
+
+    /// The page's tabs, in the order of their first rows, with the index of the one it opens on (the first with a row
+    /// shown without Show test settings). None when no row has a `group`: the page is one list. Rows with none share a tab of
+    /// their own, "Other". A tab of developer rows alone shows only with Show test settings.
+    pub(super) fn setting_tabs(&self) -> (Vec<SettingTab>, i32) {
+        if !self.has_tabs() {
+            return (Vec::new(), 0);
+        }
+        let mut tabs: Vec<(Option<&str>, bool)> = Vec::new();
+        for s in &self.settings {
+            let group = s["group"].as_str();
+            let developer = s["developer"] == true;
+            match tabs.iter_mut().find(|(g, _)| *g == group) {
+                Some((_, only_developer)) => *only_developer &= developer,
+                None => tabs.push((group, developer)),
+            }
+        }
+        let first = tabs.iter().position(|(_, dev)| !dev).unwrap_or(0) as i32;
+        let tabs = tabs
+            .into_iter()
+            .map(|(group, developer)| SettingTab {
+                name: group
+                    .map_or_else(|| self.words.t("Other"), str::to_owned)
+                    .into(),
+                developer,
+            })
+            .collect();
+        (tabs, first)
+    }
+
+    /// The tab row `s` is shown in, an index into [`Screen::setting_tabs`] (-1: the page has no tabs).
+    fn tab_of(&self, s: &Value) -> i32 {
+        if !self.has_tabs() {
+            return -1;
+        }
+        let mut seen: Vec<Option<&str>> = Vec::new();
+        for row in &self.settings {
+            let group = row["group"].as_str();
+            if !seen.contains(&group) {
+                seen.push(group);
+            }
+        }
+        seen.iter()
+            .position(|g| *g == s["group"].as_str())
+            .map_or(-1, |i| i as i32)
+    }
+
+    /// Preset row `s`'s chosen option, as its list shows it: "Beginner (changed)" when a row the option fills in now
+    /// differs from it. The builder's own `presetChanged` says it; a builder that gives `presetValues` without it, the
+    /// rows' values compared with the option's (as JSON values: `10.0` is `10`). None for a row no preset names, or one at
+    /// an option no row names (Custom).
+    fn preset_changed(&self, s: &Value) -> bool {
+        if !self.page_features.preset_values {
+            return false;
+        }
+        if let Some(said) = s["presetChanged"].as_bool() {
+            return said;
+        }
+        let key = field(s, "id");
+        let Some(option) = s["value"]
+            .as_u64()
+            .and_then(|at| usize::try_from(at).ok())
+            .and_then(|at| names(&s["options"]).get(at).copied())
+        else {
+            return false;
+        };
+        self.settings.iter().any(|row| {
+            let p = &row["presetValues"];
+            p["setting"].as_str() == Some(key)
+                && p["values"]
+                    .get(option)
+                    .is_some_and(|value| !same_value(value, &row["value"]))
+        })
+    }
+
+    /// Each row's heading on a laid-out page, without the test rows and with them: a row's `heading` when it starts a run
+    /// of rows with it in its tab (the row before it there has another, or none). A developer row has none without them.
+    fn headings(&self) -> Vec<(String, String)> {
+        if !self.page_features.layout {
+            return vec![(String::new(), String::new()); self.settings.len()];
+        }
+        let tabs = self.has_tabs();
+        fn tab(tabs: bool, s: &Value) -> Option<&str> {
+            if tabs { s["group"].as_str() } else { None }
+        }
+        let start = |i: usize, all: bool| {
+            let s = &self.settings[i];
+            let heading = s["heading"].as_str().filter(|h| !h.trim().is_empty());
+            let before = self.settings[..i]
+                .iter()
+                .rev()
+                .filter(|r| all || r["developer"] != true)
+                .find(|r| tab(tabs, r) == tab(tabs, s));
+            match heading {
+                Some(h) if before.is_none_or(|r| r["heading"].as_str() != Some(h)) => h.to_owned(),
+                _ => String::new(),
+            }
+        };
+        (0..self.settings.len())
+            .map(|i| {
+                let developer = self.settings[i]["developer"] == true;
+                (
+                    if developer {
+                        String::new()
+                    } else {
+                        start(i, false)
+                    },
+                    start(i, true),
+                )
+            })
+            .collect()
     }
 
     /// A slider's value at its step `k`, as `--set` takes it (the slider moves by steps; its value is worked out here,
@@ -51,7 +260,8 @@ impl Screen {
             self.words.t("This setting is changed in the game.")
         );
         // (even when it fails: a list shows its saved option again, a secret's box is emptied)
-        self.relist_settings.set(!slider_row(&setting));
+        self.relist_settings
+            .set((!slider_row(&setting)).then_some(index));
         let id = word(field(self.selected(), "id"))?.to_owned();
         let key = word(field(&setting, "id"))?.to_owned();
         let command = match &value {
@@ -84,15 +294,21 @@ impl Screen {
     /// The settings as rows for the page.
     pub(super) fn setting_rows(&self) -> Vec<ModSetting> {
         let w = &self.words;
+        let laid_out = self.settings_laid_out();
+        let headings = self.headings();
         self.settings
             .iter()
-            .map(|s| {
+            .zip(headings)
+            .map(|(s, (heading, heading_tests))| {
+                // (the mod writes it, the player reads and copies it)
+                let read_only = self.page_features.layout && s["readOnly"] == true;
                 let kind = field(s, "type");
                 let secret = s["secret"] == true;
                 let default = s["is_default"] == true;
+                // (on a laid-out page these are behind the row's "?")
                 let mut notes = vec![match (field(s, "store"), field(s, "scope")) {
-                    ("options", _) => w.t("Kept with this profile's game settings."),
                     ("run", _) => w.t("For this run of the game only: changed in the game."),
+                    ("options", _) => w.t("Kept with this profile's game settings."),
                     (_, "global") => w.t("Kept once on this PC."),
                     (_, "profile") => w.t("Kept with this profile."),
                     _ => w.t("Kept with each save: changed in the game."),
@@ -100,7 +316,8 @@ impl Screen {
                 if s["restart"] == true {
                     notes.push(w.t("Applies at the next start."));
                 }
-                if !default && !secret {
+                // (a laid-out page marks a changed row beside its label instead)
+                if !default && !secret && !laid_out {
                     notes.push(w.t("Changed from its default."));
                 }
                 if secret {
@@ -161,15 +378,59 @@ impl Screen {
                 } else {
                     field(s, "label")
                 };
+                // (a laid-out page shows a row's first sentence; the rest of its help and its notes are behind "?")
+                let (help, detail) = if laid_out {
+                    let (short, rest) = short_help(field(s, "help"));
+                    let detail = [rest.to_owned(), notes.join(" ")]
+                        .into_iter()
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    notes.clear();
+                    (short.to_owned(), detail)
+                } else {
+                    (field(s, "help").to_owned(), String::new())
+                };
+                let features = self.page_features;
+                // (a preset's list: its chosen option says "(changed)" once a row it filled in differs from it)
+                let mut options: Vec<slint::SharedString> = names(&s["options"])
+                    .into_iter()
+                    .map(slint::SharedString::from)
+                    .collect();
+                if self.preset_changed(s)
+                    && let Some(at) = s["value"].as_u64().and_then(|at| usize::try_from(at).ok())
+                    && let Some(option) = options.get_mut(at)
+                {
+                    *option = w.f("{0} (changed)", &[option.as_str()]).into();
+                }
+                let editable =
+                    s["editable"] == true && !read_only && !matches!(kind, "button" | "binding");
                 ModSetting {
                     label: if unit.is_empty() {
                         label.into()
                     } else {
                         format!("{label} ({unit})").into()
                     },
-                    help: field(s, "help").into(),
+                    help: help.into(),
+                    detail: detail.into(),
+                    tab: self.tab_of(s),
+                    developer: features.layout && s["developer"] == true,
+                    badge: if features.layout && s["experimental"] == true {
+                        w.t("Experimental").into()
+                    } else {
+                        "".into()
+                    },
+                    heading: heading.into(),
+                    heading_tests: heading_tests.into(),
+                    read_only,
+                    // (a laid-out page's mark of a row changed from its default: never a secret's, nor one the player
+                    // cannot change; its Reset is on the row whether marked or not)
+                    marked: laid_out && !default && !secret && editable,
                     note: notes.join(" ").into(),
-                    kind: if matches!(kind, "toggle" | "choice" | "keybind" | "slider") {
+                    // (a read-only row has no control of its own: its value as text, and Copy)
+                    kind: if !read_only
+                        && matches!(kind, "toggle" | "choice" | "keybind" | "slider")
+                    {
                         kind
                     } else {
                         "field"
@@ -204,19 +465,42 @@ impl Screen {
                     }
                     .into(),
                     placeholder: placeholder.into(),
-                    options: slint::ModelRc::from(
-                        names(&s["options"])
-                            .into_iter()
-                            .map(slint::SharedString::from)
-                            .collect::<Vec<_>>()
-                            .as_slice(),
-                    ),
-                    // (a native mod's button, the Controls page's bindings: the game's alone)
-                    editable: s["editable"] == true && !matches!(kind, "button" | "binding"),
+                    options: slint::ModelRc::from(options.as_slice()),
+                    // (a native mod's button, the Controls page's bindings: the game's alone; a read-only row the mod's)
+                    editable,
                     is_default: default,
+                    // (the page counts it on: `view::show_settings`)
+                    renewed: 0,
                 }
             })
             .collect()
+    }
+}
+
+/// The same JSON value, a number by its value (`10.0` is `10`).
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// A help's first sentence or line, and the rest of it (trimmed; empty when there is no more). A sentence ends at `.`,
+/// `!` or `?` before a space, or at `。`, `！` or `？`, whatever the language.
+pub(super) fn short_help(help: &str) -> (&str, &str) {
+    let help = help.trim();
+    let end = help.char_indices().find_map(|(i, c)| {
+        let next = help[i + c.len_utf8()..].chars().next();
+        match c {
+            '\n' => Some(i),
+            '。' | '！' | '？' => Some(i + c.len_utf8()),
+            '.' | '!' | '?' if next.is_some_and(char::is_whitespace) => Some(i + 1),
+            _ => None,
+        }
+    });
+    match end {
+        Some(end) => (help[..end].trim_end(), help[end..].trim()),
+        None => (help, ""),
     }
 }
 

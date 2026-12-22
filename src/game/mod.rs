@@ -2,6 +2,7 @@
 //! selected profile, validates release downloads and presents the builder's v1 JSON events.
 mod autocheck;
 mod builder_cli;
+pub(crate) use builder_cli::{Key as ProgramKey, key as program_key};
 mod catalog;
 mod channel;
 mod chooser;

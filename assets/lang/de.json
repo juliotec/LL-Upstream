@@ -2714,5 +2714,10 @@
     "one": "Diese Mod verlangt diese Berechtigungen, wenn das Spiel startet. Erlaubst du sie hier, werden sie jetzt erteilt und das Spiel hält nicht an, um zu fragen. Verlangt eine spätere Version mehr, wirst du erneut gefragt.",
     "other": "Diese Mods verlangen diese Berechtigungen, wenn das Spiel startet. Erlaubst du sie hier, werden sie jetzt erteilt und das Spiel hält nicht an, um zu fragen. Verlangt eine spätere Version mehr, wirst du erneut gefragt."
   },
-  "CONFIRMING ALSO GRANTS": "BESTÄTIGEN ERTEILT AUCH"
+  "CONFIRMING ALSO GRANTS": "BESTÄTIGEN ERTEILT AUCH",
+  "Other": "Sonstiges",
+  "Show test settings": "Testeinstellungen anzeigen",
+  "Reset": "Zurücksetzen",
+  "More about {0}": "Mehr zu {0}",
+  "{0} (changed)": "{0} (geändert)"
 }

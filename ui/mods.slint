@@ -82,9 +82,30 @@ export struct RepoCard {
     key-short: string,
     added: bool
 }
+// A tab of a mod's settings page (its rows' `group`), and whether its rows are all developer rows (shown only with
+// Show test settings).
+export struct SettingTab {
+    name: string,
+    developer: bool
+}
 export struct ModSetting {
     label: string,
     help: string,
+    // A laid-out page's: the rest of the help and the notes, shown with "?", and the tab the row is in (an index into
+    // Mods.settings-tabs; -1: the page has no tabs).
+    detail: string,
+    tab: int,
+    // A developer's or a test's row, shown with Show test settings; "Experimental" when the mod marks it so.
+    developer: bool,
+    badge: string,
+    // A laid-out page's small heading drawn above the row, which starts a run of rows under it in its tab: without the
+    // test rows (`heading`) and with them (`heading-tests`); "" for none.
+    heading: string,
+    heading-tests: string,
+    // The mod writes it, the player reads and copies it: its value and Copy, no box.
+    read-only: bool,
+    // A laid-out page's mark of a row changed from its default (a bar beside it; never a secret's).
+    marked: bool,
     note: string,
     kind: string,
     value: string,
@@ -102,7 +123,10 @@ export struct ModSetting {
     // update) the slider let go at `index` saves it.
     exact: bool,
     editable: bool,
-    is-default: bool
+    is-default: bool,
+    // Counts on when the row is read again after its box's or its list's save: they show the value read, not what was
+    // typed or picked.
+    renewed: int
 }
 export struct ChipLine {
     items: [string]
@@ -227,6 +251,15 @@ export global Mods {
     in property <string> settings-label;
     in property <bool> showing-settings;
     in property <[ModSetting]> settings;
+    // The mod lays its page out (tabs, Show test settings, short help with "?", headings, a bar and Reset on changed
+    // rows): else one list, as before the fields that do it.
+    in property <bool> settings-laid-out;
+    in property <[SettingTab]> settings-tabs;
+    // The tab the page opens on.
+    in property <int> settings-first-tab;
+    // Some rows are developer rows: the page has Show test settings, and they are shown.
+    in property <bool> settings-tests;
+    in-out property <bool> settings-show-tests;
     in property <string> notes;
     in property <string> review-title;
     in property <string> review-subtitle;
@@ -1669,6 +1702,336 @@ component GameBananaFiles inherits VerticalLayout {
     }
 }
 
+// A setting's on/off switch: the row's value is the builder's, read again once saved, so a press asks for the other
+// value and the switch moves only then.
+component SettingSwitch inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled();
+    width: 44px;
+    height: 30px;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { if root.enabled { root.toggled(); } }
+    forward-focus: keys;
+
+    knob := ToggleSwitch {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        on: root.on;
+    }
+    if Ink.focus-visible && keys.has-focus: Rectangle {
+        x: knob.x - 3px;
+        y: knob.y - 3px;
+        width: knob.width + 6px;
+        height: knob.height + 6px;
+        border-radius: 13px;
+        border-width: 2px;
+        border-color: Ink.mustard;
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        // (in a list that scrolls, a switch the focus comes to is brought into view)
+        focus-changed-event => { if self.has-focus { root.ensure-visible(ScrollBehavior.smooth); } }
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.toggled();
+                return accept;
+            }
+            reject
+        }
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: MouseCursor.pointer;
+            clicked => {
+                Ink.focus-visible = false;
+                keys.focus();
+                root.toggled();
+            }
+        }
+    }
+}
+
+// A value the mod writes and the player copies (a seed's share code): the value, and Copy.
+component CopyValue inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> label;
+    private property <bool> copied;
+    spacing: 8px;
+    alignment: start;
+
+    // (the value, for Copy: selected and copied from a TextInput, the one way Slint reaches the clipboard)
+    everything := TextInput {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        read-only: true;
+        text: root.text;
+    }
+    Timer {
+        interval: 1600ms;
+        running: root.copied;
+        triggered => { root.copied = false; }
+    }
+    Text {
+        text: root.text;
+        color: Ink.text;
+        font-family: Typography.mono-family;
+        font-size: 15px;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 1;
+        min-width: 40px;
+    }
+    Action {
+        label: root.copied ? Locale.t("Copied") : Locale.t("Copy");
+        accessible-label: Locale.t("Copy") + " · " + root.label;
+        icon: @image-url("icons/copy.svg");
+        quiet: true;
+        size: 13px;
+        clicked => {
+            everything.select-all();
+            everything.copy();
+            root.copied = true;
+        }
+    }
+}
+
+// A laid-out row's control, as wide on every row: lists the same width.
+component SettingControl inherits HorizontalLayout {
+    in property <ModSetting> setting;
+    in property <int> index;
+    // What its boxes hold, typed or saved: the page's row keeps it, for when this is not there.
+    in-out property <string> draft;
+    in-out property <string> draft-pad;
+    horizontal-stretch: 0;
+    alignment: start;
+
+    VerticalLayout {
+        width: 260px;
+        alignment: start;
+
+        if root.setting.kind == "toggle": HorizontalLayout {
+            // (in the middle of a list's or a box's height, beside its name)
+            min-height: 44px;
+            alignment: start;
+            cross-axis-alignment: center;
+            SettingSwitch {
+                on: root.setting.value == "true";
+                label: root.setting.label;
+                enabled: !Mods.busy && root.setting.editable;
+                toggled => { Mods.set-setting(root.index, root.setting.value == "true" ? "false" : "true", ""); }
+            }
+        }
+        if root.setting.kind == "choice": Dropdown {
+            private property <int> renewed: root.setting.renewed;
+            changed renewed => { self.current-index = root.setting.value.to-float(); }
+            enabled: !Mods.busy && root.setting.editable;
+            model: root.setting.options;
+            current-index: root.setting.value.to-float();
+            selected => { Mods.set-setting(root.index, self.current-index, ""); }
+        }
+        if root.setting.editable && root.setting.kind == "slider": HorizontalLayout {
+            min-height: 44px;
+            spacing: 10px;
+            cross-axis-alignment: center;
+
+            slider := Slider {
+                horizontal-stretch: 1;
+                steps: root.setting.steps;
+                saved: root.setting.index;
+                saved-text: root.setting.shown;
+                label: root.setting.label;
+                busy: Mods.busy;
+                text-of(k) => { Mods.slider-text(root.index, k) }
+                released(k) => {
+                    if k != root.setting.index || !root.setting.exact { Mods.set-slider(root.index, k); }
+                }
+            }
+
+            Text {
+                min-width: 56px;
+                text: slider.value-text;
+                color: Ink.text;
+                font-size: 15px;
+                horizontal-alignment: right;
+            }
+        }
+        // (a box saves on Enter)
+        if root.setting.editable && (root.setting.kind == "field" || root.setting.kind == "keybind"): HorizontalLayout {
+            spacing: 6px;
+
+            field := TextField {
+                horizontal-stretch: 1;
+                text <=> root.draft;
+                placeholder-text: root.setting.placeholder;
+                enabled: !Mods.busy;
+                accepted => { Mods.set-setting(root.index, self.text, root.setting.kind == "keybind" ? pad.text : ""); }
+            }
+
+            pad := TextField {
+                visible: root.setting.kind == "keybind";
+                width: root.setting.kind == "keybind" ? 110px : 0px;
+                text <=> root.draft-pad;
+                placeholder-text: Locale.t("Controller");
+                enabled: !Mods.busy;
+                accepted => { Mods.set-setting(root.index, field.text, self.text); }
+            }
+        }
+        if root.setting.read-only && root.setting.shown != "": CopyValue {
+            text: root.setting.shown;
+            label: root.setting.label;
+        }
+        if !root.setting.editable && !root.setting.read-only && root.setting.shown != ""
+            && root.setting.kind != "toggle" && root.setting.kind != "choice": Text {
+            text: root.setting.shown;
+            color: Ink.sand;
+            wrap: word-wrap;
+            min-height: 44px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// One row of a laid-out settings page: its heading when it starts a run, a bar when it is changed from its default; its
+// name, "?" (the rest of its help), its badge and its Reset on the left, its control in the one column on the right, or under them
+// (`stacked`) where the page is too narrow for both.
+component LaidOutSetting inherits VerticalLayout {
+    in property <ModSetting> setting;
+    in property <int> index;
+    in property <bool> show-tests;
+    // Its "?" is open.
+    in property <bool> open;
+    in property <bool> stacked;
+    in-out property <string> draft;
+    in-out property <string> draft-pad;
+    callback more();
+    private property <string> heading: root.show-tests ? root.setting.heading-tests : root.setting.heading;
+    padding-bottom: 12px;
+    spacing: 6px;
+
+    if root.heading != "": VerticalLayout {
+        padding-top: root.index == 0 ? 0px : 10px;
+        spacing: 6px;
+        Kicker {
+            text: root.heading;
+            color: Ink.sand;
+        }
+        Rectangle {
+            height: 1px;
+            background: Ink.line;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+
+        // (changed from its default: a bar beside the row)
+        Rectangle {
+            width: 3px;
+            border-radius: 1.5px;
+            background: root.setting.marked ? Ink.sand : transparent;
+        }
+
+        // (one control, in the cell beside the text or in the one under it: made anew when the window is resized, it would
+        // lose what is typed in it, its focus and its cursor)
+        GridLayout {
+            spacing-horizontal: 12px;
+            spacing-vertical: 7px;
+
+            VerticalLayout {
+                row: 0;
+                col: 0;
+                horizontal-stretch: 1;
+                alignment: start;
+                spacing: 3px;
+
+                // (as tall as a list or a box, whose middle is its name's: with a "?" beside it or not)
+                HorizontalLayout {
+                    min-height: 44px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    alignment: start;
+
+                    Text {
+                        text: root.setting.label;
+                        color: Ink.text;
+                        font-weight: 700;
+                        font-size: 16px;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+
+                    // (the rest of its help and its notes)
+                    if root.setting.detail != "": Action {
+                        label: "?";
+                        accessible-label: Locale.fill(Locale.t("More about {0}"), root.setting.label, "");
+                        width: 28px;
+                        size: 13px;
+                        quiet: true;
+                        selected: root.open;
+                        clicked => { root.more(); }
+                    }
+
+                    if root.setting.badge != "": Rectangle {
+                        height: 20px;
+                        width: badge.preferred-width + 14px;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Ink.sand;
+                        badge := Text {
+                            text: root.setting.badge;
+                            color: Ink.sand;
+                            font-size: 11px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // (back to its default; a secret with a value set has it too, though no bar)
+                    if root.setting.editable && !root.setting.is-default: Action {
+                        label: Locale.t("Reset");
+                        accessible-label: Locale.t("Reset") + " · " + root.setting.label;
+                        quiet: true;
+                        size: 12px;
+                        compact: true;
+                        enabled: !Mods.busy;
+                        clicked => { Mods.reset-setting(root.index); }
+                    }
+                }
+
+                if root.setting.help != "": CopyText {
+                    text: root.setting.help;
+                    color: Ink.muted;
+                    font-size: 13px;
+                }
+
+                if root.open && root.setting.detail != "": CopyText {
+                    text: root.setting.detail;
+                    color: Ink.muted;
+                    font-size: 13px;
+                }
+            }
+
+            SettingControl {
+                row: root.stacked ? 1 : 0;
+                col: root.stacked ? 0 : 1;
+                setting: root.setting;
+                index: root.index;
+                draft <=> root.draft;
+                draft-pad <=> root.draft-pad;
+            }
+        }
+    }
+}
+
 export component ModsPage inherits Rectangle {
     private property <length> discovery-preview-width: clamp(root.width * 0.11, 56px, 112px);
     private property <bool> online-selection: Mods.section == "discover" && Mods.online-selected-index >= 0;
@@ -1683,9 +2046,24 @@ export component ModsPage inherits Rectangle {
     HorizontalLayout {
         Rectangle {
             width: root.width - Ink.detail-width(root.width);
-            if Mods.showing-settings: VerticalLayout {
+            if Mods.showing-settings: settings-pane := VerticalLayout {
+                // (a laid-out page's: the tab chosen, -1 until one is; the row whose "?" is open)
+                private property <int> tab: -1;
+                private property <int> expanded: -1;
+                private property <bool> has-tabs: Mods.settings-laid-out && Mods.settings-tabs.length > 0;
+                private property <int> current: self.tab >= 0 ? self.tab : Mods.settings-first-tab;
+                // (the inside of a laid-out page's panel)
+                private property <length> inset: Mods.settings-laid-out ? 18px : 0px;
+                // (the page's room beside its margins, the panel's inside and the tabs, when they are there)
+                private property <bool> has-column: Mods.settings-laid-out && (self.has-tabs || Mods.settings-tests);
+                private property <length> room: root.width - Ink.detail-width(root.width) - 56px - 2 * self.inset
+                    - (self.has-column ? 186px : 0px);
+                changed current => {
+                    self.expanded = -1;
+                    settings-scroll.content-y = 0px;
+                }
                 padding: 28px;
-                spacing: 15px;
+                spacing: Mods.settings-laid-out ? 12px : 15px;
 
                 HorizontalLayout {
                     spacing: 8px;
@@ -1704,7 +2082,7 @@ export component ModsPage inherits Rectangle {
                     StateTitle {
                         horizontal-stretch: 1;
                         text: Mods.selected-name;
-                        font-size: 43px;
+                        font-size: Mods.settings-laid-out ? 28px : 43px;
                     }
                 }
 
@@ -1712,123 +2090,228 @@ export component ModsPage inherits Rectangle {
                     text: Locale.t("Settings");
                 }
 
-                CopyText {
+                // (a laid-out page leaves it out: each row says where it is kept behind its "?")
+                if !Mods.settings-laid-out: CopyText {
                     text: Locale.t("Global settings are kept once on this PC; profile settings with this profile. Settings kept with each save are changed in the game.");
                     color: Ink.muted;
                     font-size: 13px;
                 }
 
-                ScrollView {
+                HorizontalLayout {
                     vertical-stretch: 1;
+                    // (the tabs' scrollbar takes 14px more of the 16px between them and the rows)
+                    spacing: 2px;
 
-                    VerticalLayout {
-                        alignment: start;
-                        spacing: 14px;
+                    // (the mod's tabs, in its order; a tab of developer rows alone, and those rows, with Show test settings,
+                    // a switch under the tabs)
+                    if settings-pane.has-column: ScrollView {
+                        // (its scrollbar's strip lies in the space before the rows)
+                        width: 170px + self.gutter;
+                        gutter: 14px;
+                        horizontal-stretch: 0;
+                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
-                        for setting[i] in Mods.settings: VerticalLayout {
-                            spacing: 5px;
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 4px;
 
-                            HorizontalLayout {
-                                spacing: 10px;
-                                cross-axis-alignment: center;
-
-                                Text {
-                                    text: setting.label;
-                                    color: Ink.text;
-                                    font-weight: 700;
-                                    font-size: 16px;
-                                    horizontal-stretch: 1;
-                                    wrap: word-wrap;
-                                }
-
-                                if setting.kind == "toggle": Action {
-                                    label: setting.value == "true" ? Locale.t("On") : Locale.t("Off");
-                                    selected: setting.value == "true";
-                                    enabled: !Mods.busy && setting.editable;
-                                    clicked => { Mods.set-setting(i, setting.value == "true" ? "false" : "true", ""); }
-                                }
-                                if setting.kind == "choice": Dropdown {
-                                    enabled: !Mods.busy && setting.editable;
-                                    model: setting.options;
-                                    current-index: setting.value.to-float();
-                                    selected => { Mods.set-setting(i, self.current-index, ""); }
-                                }
-                                if !setting.editable && setting.shown != "": Text {
-                                    text: setting.shown;
-                                    color: Ink.sand;
+                            for tab[t] in Mods.settings-tabs: VerticalLayout {
+                                if !tab.developer || Mods.settings-show-tests: Action {
+                                    label: tab.name;
+                                    align-left: true;
+                                    constrain-width: true;
+                                    content-inset: self.horizontal-padding;
+                                    changed keyboard-focused => {
+                                        if self.keyboard-focused { self.ensure-visible(ScrollBehavior.smooth); }
+                                    }
+                                    selected: settings-pane.current == t;
+                                    quiet: !self.selected;
+                                    clicked => { settings-pane.tab = t; }
                                 }
                             }
 
-                            if setting.help != "": CopyText {
-                                text: setting.help;
-                                font-size: 13px;
-                            }
-
-                            if setting.editable && setting.kind == "slider": HorizontalLayout {
-                                spacing: 14px;
+                            if Mods.settings-tests: HorizontalLayout {
+                                padding-top: 14px;
+                                padding-left: 4px;
+                                spacing: 8px;
                                 cross-axis-alignment: center;
 
-                                slider := Slider {
-                                    steps: setting.steps;
-                                    saved: setting.index;
-                                    saved-text: setting.shown;
-                                    label: setting.label;
-                                    busy: Mods.busy;
-                                    text-of(k) => { Mods.slider-text(i, k) }
-                                    released(k) => {
-                                        if k != setting.index || !setting.exact { Mods.set-slider(i, k); }
+                                SettingSwitch {
+                                    on: Mods.settings-show-tests;
+                                    label: Locale.t("Show test settings");
+                                    toggled => {
+                                        Mods.settings-show-tests = !Mods.settings-show-tests;
+                                        // (out of a tab of developer rows alone, which hides with them)
+                                        if !Mods.settings-show-tests && settings-pane.has-tabs
+                                            && Mods.settings-tabs[settings-pane.current].developer {
+                                            settings-pane.tab = Mods.settings-first-tab;
+                                        }
                                     }
                                 }
-
                                 Text {
-                                    min-width: 64px;
-                                    text: slider.value-text;
-                                    color: Ink.text;
-                                    font-size: 16px;
-                                    horizontal-alignment: right;
-                                }
-                            }
-
-                            if setting.editable && (setting.kind == "field" || setting.kind == "keybind"): HorizontalLayout {
-                                spacing: 8px;
-
-                                field := TextField {
-                                    text: setting.value;
-                                    placeholder-text: setting.placeholder;
-                                    enabled: !Mods.busy;
-                                    accepted => { Mods.set-setting(i, self.text, setting.kind == "keybind" ? pad.text : ""); }
-                                }
-
-                                pad := TextField {
-                                    visible: setting.kind == "keybind";
-                                    width: setting.kind == "keybind" ? self.preferred-width : 0px;
-                                    text: setting.pad;
-                                    placeholder-text: Locale.t("Controller");
-                                    enabled: !Mods.busy;
-                                }
-
-                                Action {
-                                    label: Locale.t("Save");
-                                    enabled: !Mods.busy;
-                                    clicked => { Mods.set-setting(i, field.text, setting.kind == "keybind" ? pad.text : ""); }
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: 8px;
-
-                                CopyText {
-                                    text: setting.note;
+                                    text: Locale.t("Show test settings");
                                     color: Ink.muted;
-                                    font-size: 12px;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
                                     horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                            }
+                        }
+                    }
+
+                    // (a laid-out page's rows in a panel of their own, with room inside it)
+                    settings-scroll := ScrollView {
+                        horizontal-stretch: 1;
+                        background: Mods.settings-laid-out ? Ink.well : transparent;
+                        border-radius: Mods.settings-laid-out ? 12px : 0px;
+                        border-width: Mods.settings-laid-out ? 1px : 0px;
+                        border-color: Ink.line;
+                        fade-color: Mods.settings-laid-out ? Ink.well : Ink.page;
+                        horizontal-inset: settings-pane.inset;
+                        end-padding: Mods.settings-laid-out ? settings-pane.inset : 8px;
+
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: settings-pane.inset;
+
+                            for setting[i] in Mods.settings: VerticalLayout {
+                                // (a laid-out row's boxes: what is typed stays while its tab, or the test settings, are
+                                // hidden, until the row is read again with another value)
+                                private property <string> draft: setting.value;
+                                private property <string> draft-pad: setting.pad;
+                                private property <int> renewed: setting.renewed;
+                                changed renewed => {
+                                    self.draft = setting.value;
+                                    self.draft-pad = setting.pad;
+                                }
+                                if Mods.settings-laid-out && (!settings-pane.has-tabs || setting.tab == settings-pane.current)
+                                    && (!setting.developer || Mods.settings-show-tests): LaidOutSetting {
+                                    setting: setting;
+                                    index: i;
+                                    show-tests: Mods.settings-show-tests;
+                                    open: settings-pane.expanded == i;
+                                    stacked: settings-pane.room < 540px;
+                                    draft <=> parent.draft;
+                                    draft-pad <=> parent.draft-pad;
+                                    more => { settings-pane.expanded = settings-pane.expanded == i ? -1 : i; }
                                 }
 
-                                if setting.editable && !setting.is-default: Action {
-                                    label: Locale.t("Default");
-                                    quiet: true;
-                                    enabled: !Mods.busy;
-                                    clicked => { Mods.reset-setting(i); }
+                                // (a page that is one list: each row as before the layout, its notes and its Default)
+                                if !Mods.settings-laid-out: VerticalLayout {
+                                    spacing: 5px;
+                                    padding-bottom: 14px;
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        cross-axis-alignment: center;
+
+                                        Text {
+                                            text: setting.label;
+                                            color: Ink.text;
+                                            font-weight: 700;
+                                            font-size: 16px;
+                                            horizontal-stretch: 1;
+                                            wrap: word-wrap;
+                                        }
+
+                                        if setting.kind == "toggle": Action {
+                                            label: setting.value == "true" ? Locale.t("On") : Locale.t("Off");
+                                            selected: setting.value == "true";
+                                            enabled: !Mods.busy && setting.editable;
+                                            clicked => { Mods.set-setting(i, setting.value == "true" ? "false" : "true", ""); }
+                                        }
+                                        if setting.kind == "choice": Dropdown {
+                                            private property <int> renewed: setting.renewed;
+                                            changed renewed => { self.current-index = setting.value.to-float(); }
+                                            enabled: !Mods.busy && setting.editable;
+                                            model: setting.options;
+                                            current-index: setting.value.to-float();
+                                            selected => { Mods.set-setting(i, self.current-index, ""); }
+                                        }
+                                        if !setting.editable && setting.shown != "": Text {
+                                            text: setting.shown;
+                                            color: Ink.sand;
+                                        }
+                                    }
+
+                                    if setting.help != "": CopyText {
+                                        text: setting.help;
+                                        font-size: 13px;
+                                    }
+
+                                    if setting.editable && setting.kind == "slider": HorizontalLayout {
+                                        spacing: 14px;
+                                        cross-axis-alignment: center;
+
+                                        slider := Slider {
+                                            steps: setting.steps;
+                                            saved: setting.index;
+                                            saved-text: setting.shown;
+                                            label: setting.label;
+                                            busy: Mods.busy;
+                                            text-of(k) => { Mods.slider-text(i, k) }
+                                            released(k) => {
+                                                if k != setting.index || !setting.exact { Mods.set-slider(i, k); }
+                                            }
+                                        }
+
+                                        Text {
+                                            min-width: 64px;
+                                            text: slider.value-text;
+                                            color: Ink.text;
+                                            font-size: 16px;
+                                            horizontal-alignment: right;
+                                        }
+                                    }
+
+                                    if setting.editable && (setting.kind == "field" || setting.kind == "keybind"): HorizontalLayout {
+                                        spacing: 8px;
+
+                                        field := TextField {
+                                            private property <int> renewed: setting.renewed;
+                                            changed renewed => { self.text = setting.value; }
+                                            text: setting.value;
+                                            placeholder-text: setting.placeholder;
+                                            enabled: !Mods.busy;
+                                            accepted => { Mods.set-setting(i, self.text, setting.kind == "keybind" ? pad.text : ""); }
+                                        }
+
+                                        pad := TextField {
+                                            private property <int> renewed: setting.renewed;
+                                            changed renewed => { self.text = setting.pad; }
+                                            visible: setting.kind == "keybind";
+                                            width: setting.kind == "keybind" ? self.preferred-width : 0px;
+                                            text: setting.pad;
+                                            placeholder-text: Locale.t("Controller");
+                                            enabled: !Mods.busy;
+                                        }
+
+                                        Action {
+                                            label: Locale.t("Save");
+                                            enabled: !Mods.busy;
+                                            clicked => { Mods.set-setting(i, field.text, setting.kind == "keybind" ? pad.text : ""); }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        CopyText {
+                                            text: setting.note;
+                                            color: Ink.muted;
+                                            font-size: 12px;
+                                            horizontal-stretch: 1;
+                                        }
+
+                                        if setting.editable && !setting.is-default: Action {
+                                            label: Locale.t("Default");
+                                            quiet: true;
+                                            enabled: !Mods.busy;
+                                            clicked => { Mods.reset-setting(i); }
+                                        }
+                                    }
                                 }
                             }
                         }

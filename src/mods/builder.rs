@@ -135,8 +135,8 @@ fn command_timeout(words: &[OsString]) -> std::time::Duration {
     let second = words.get(1).and_then(|w| w.to_str());
     match words.first().and_then(|w| w.to_str()) {
         Some(
-            "installed" | "resolve" | "permissions" | "tags" | "settings" | "save-progress"
-            | "save-progress-mark",
+            "installed" | "resolve" | "permissions" | "tags" | "settings" | "version-info"
+            | "save-progress" | "save-progress-mark",
         ) => std::time::Duration::from_secs(60),
         Some("search" | "details") => std::time::Duration::from_secs(120),
         // (reading GameBanana's pages; an install or an adopt is the builder's download, the action's own time)
