@@ -23,6 +23,12 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    /// The mod pack it builds (none: the profile's own mods).
+    pub(super) fn pack(&self) -> Option<String> {
+        let (_, name) = crate::modpacks::split(self.intent.scope(&self.ctx).ok()?)?;
+        Some(name.to_owned())
+    }
+
     fn installed_folder(&self) -> Option<&Path> {
         self.intent
             .instance()
@@ -374,6 +380,15 @@ fn finish(ui: &MainWindow, state: &SharedWork, home_dir: &Path, result: Result<P
             g.set_status_error(true);
         }
     }
+    if g.get_step() == crate::GameStep::Problem {
+        // (its Open Mods: shown when a mod of the player's was in the build)
+        let mods_on = state
+            .guard()
+            .prepared
+            .as_ref()
+            .is_some_and(|p| p.intent.scope(&p.ctx).is_ok_and(crate::mods::local::any_on));
+        g.set_problem_mods(mods_on);
+    }
 }
 
 #[cfg(test)]
@@ -559,6 +574,54 @@ mod tests {
             assert_eq!(versions::for_profile(home, &profile)?.tag, tag);
             assert_eq!(versions::for_profile(home, &pack)?.tag, pack_tag);
         }
+
+        // A build that stopped offers Mods when a mod was on in what it built: the profile, or the pack.
+        let stopped = |of: &dyn Fn(), mods: serde_json::Value| -> Result<bool> {
+            let doc = serde_json::json!({"v":1,"mods":mods});
+            of();
+            let folder = match state.guard().prepared.as_ref().unwrap().pack() {
+                Some(_) => &pack,
+                None => &profile,
+            };
+            crate::home::write_json(&folder.join("profile.json"), &doc)?;
+            let game = ui.global::<Game>();
+            game.set_step(crate::GameStep::Building);
+            finish(&ui, &state, home, Err(anyhow::anyhow!("Stopped")));
+            assert!(game.get_step() == crate::GameStep::Problem);
+            Ok(game.get_problem_mods())
+        };
+        let on = || serde_json::json!([{"id":"a/code","on":true}]);
+        let off = || serde_json::json!([{"id":"a/code","on":false}]);
+        let requested_own = || requested(&profile, tag);
+        assert!(stopped(&requested_own, on())?);
+        assert!(!stopped(&requested_own, off())?);
+        assert!(stopped(&requested_pack, on())?);
+        let pack_built = state.guard().prepared.as_ref().unwrap().pack();
+        assert_eq!(pack_built.as_deref(), Some("local.demo"));
+        assert!(!stopped(&requested_pack, off())?);
+        // (a mod put in its folder that its list does not name yet was read too, and Mods shows it)
+        std::fs::create_dir_all(pack.join("mods/dropped/romfs"))?;
+        assert!(stopped(&requested_pack, off())?);
+        let named = serde_json::json!([{"id":"local/dropped","path":"mods/dropped","on":false}]);
+        assert!(!stopped(&requested_pack, named)?);
+
+        // Its Open Mods asks for that pack's mods, and for nothing while something runs (no page opens then).
+        let went = Rc::new(Cell::new(0));
+        let count = went.clone();
+        ui.on_navigate(move |page| {
+            assert!(page == crate::Page::Mods);
+            count.set(count.get() + 1);
+        });
+        let (game, packs) = (ui.global::<Game>(), ui.global::<crate::Packs>());
+        game.set_busy(true);
+        super::super::actions::open_mods(&ui, &state);
+        assert_eq!((packs.get_open_editor().as_str(), went.get()), ("", 0));
+        game.set_busy(false);
+        super::super::actions::open_mods(&ui, &state);
+        assert_eq!(
+            (packs.get_open_editor().as_str(), went.get()),
+            ("local.demo", 1)
+        );
         Ok(())
     }
 

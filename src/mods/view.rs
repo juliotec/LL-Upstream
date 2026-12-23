@@ -1,7 +1,7 @@
 //! What the page shows of the builder's documents: each row, the selected mod's lines, and the list's notes. Every fact is
 //! the builder's (`installed`, `resolve`, `search`, `details`, `permissions`); only the words are the launcher's.
 use super::{
-    CatalogSource, Dependency, Part, Screen, Section,
+    CatalogSource, Dependency, Part, Reach, Screen, Section,
     builder::{args, field, name, names, word},
 };
 use crate::{MainWindow, ModRow, Mods, RepoCard};
@@ -226,7 +226,11 @@ impl Screen {
             // (code that waits for a build is said as what applies it, not as the resolver's reason)
             let waits = build["needs_build"] == true || count(&build["exefs"]["waiting"]) > 0;
             if waits {
-                lines.push(w.t("Press Play to build it into the game."));
+                lines.push(if self.reach == Reach::Full {
+                    w.t("Press Play to build it into the game.")
+                } else {
+                    w.t("The next build puts it into the game.")
+                });
             } else if let Some(off) = self.off_of(id) {
                 lines.push(w.f("It will not load: {0}", &[field(off, "text")]));
             }
@@ -661,11 +665,22 @@ impl Screen {
                 &[],
             ));
         }
-        if self.code_changed
-            || self
-                .rows
-                .iter()
-                .any(|m| m["on"] == true && m["build"]["needs_build"] == true)
+        // (the profile's own list does not say which mods still ask)
+        let asks = |m: &Value| m["on"] == true && m["trust"]["asks"] == true;
+        if matches!(self.reach, Reach::OwnList { .. }) && !self.rows.is_empty()
+            || self.reach == Reach::Switches && self.rows.iter().any(asks)
+        {
+            notes.push(
+                w.t("Before the next build, the launcher asks for your approval of mods with their own code."),
+            );
+        }
+        // (with no version there is no game to rebuild: each such mod says the next build puts it in)
+        if self.reach == Reach::Full
+            && (self.code_changed
+                || self
+                    .rows
+                    .iter()
+                    .any(|m| m["on"] == true && m["build"]["needs_build"] == true))
         {
             notes.push(
                 w.t("Code mods changed: the next Play rebuilds the game to apply your mods."),
@@ -723,11 +738,12 @@ impl Screen {
     }
 
     pub(super) fn reselect(&mut self, key: Option<(Value, Value)>) {
-        if let Some((id, path)) = key
-            && let Some(i) = self
-                .rows
-                .iter()
-                .position(|r| r["id"] == id && r["path"] == path)
+        let Some((id, path)) = key else { return };
+        let at =
+            |same: &dyn Fn(&Value) -> bool| self.rows.iter().position(|r| r["id"] == id && same(r));
+        // (the launcher's own list can write a mod down without its path, or have none where a builder gave one)
+        let own = matches!(self.reach, Reach::OwnList { .. });
+        if let Some(i) = at(&|r| r["path"] == path).or_else(|| own.then(|| at(&|_| true)).flatten())
         {
             self.select(i);
         }
@@ -970,13 +986,23 @@ impl Screen {
         self.total = 0;
         self.linked = None;
         self.revision.clear();
+        let builder = self.identity.as_ref().map(|(_, exe)| exe.as_os_str());
+        match self.reach {
+            Reach::OwnList { folders } => return self.load_own_list(root, folders),
+            Reach::Switches if builder.is_none_or(|exe| exe.is_empty()) => {
+                return self.load_own_list(root, false);
+            }
+            _ => (),
+        }
         if self.permissions.is_empty()
             && let Ok((table, _)) = self.run(root, &args(&["permissions"]))
         {
             self.permissions = super::words::Permissions::parse(&table);
         }
         // (whether the builder has GameBanana, and whether it is on: Add mods and the repositories' sheet both say)
-        self.read_gamebanana(root);
+        if self.reach == Reach::Full {
+            self.read_gamebanana(root);
+        }
         let cmd = match section {
             Section::Installed => args(&["installed"]),
             Section::Discover => self.search_command(0),
@@ -988,7 +1014,19 @@ impl Screen {
             } else {
                 self.run(root, &cmd)
             };
+        let response = response.and_then(|reply| {
+            anyhow::ensure!(
+                self.reach == Reach::Full || reply.0["mods"].is_array(),
+                "The builder returned an unreadable mod list."
+            );
+            Ok(reply)
+        });
         let (data, notes) = match response {
+            // (a build that failed can leave a builder that lists nothing: its mods are still switched off)
+            Err(e) if self.reach == Reach::Switches => {
+                eprintln!("the builder a failed build left could not list the mods: {e:#}");
+                return self.load_own_list(root, e.is::<super::builder::MissingTools>());
+            }
             Ok(reply) => {
                 self.basic = false;
                 reply
@@ -1014,7 +1052,8 @@ impl Screen {
             .as_array()
             .context("The builder returned an unreadable mod list.")?
             .clone();
-        if matches!(section, Section::Installed | Section::Discover)
+        if self.reach == Reach::Full
+            && matches!(section, Section::Installed | Section::Discover)
             && let Ok((list, _)) = self.run(root, &args(&["source", "list"]))
         {
             self.old_sources = super::sources::old(&list, chrono::Utc::now());
@@ -1050,7 +1089,9 @@ impl Screen {
                         Value::Null
                     }
                 };
-                self.preview_needs(root);
+                if self.reach == Reach::Full {
+                    self.preview_needs(root);
+                }
             }
             Section::Discover => {
                 self.total = data["total"]
@@ -1097,6 +1138,32 @@ impl Screen {
         if section != Section::Sources {
             self.load_origin_pictures(root);
         }
+        Ok(())
+    }
+
+    /// Whether the mod's switch shows on: it runs at the next start ([`on`]). With no version nothing runs, and a mod
+    /// that is on but still asks can only be turned off here (the next build asks), so the switch is the list's own.
+    pub(super) fn shown_on(&self, row: &Value) -> bool {
+        on(row) || self.reach != Reach::Full && row["on"] == true
+    }
+
+    /// Whether the mod has a switch. One whose files are gone has none, but with no version (nor Uninstall then) it is
+    /// still turned off.
+    fn switchable(&self, row: &Value) -> bool {
+        if builtin(row) {
+            !always_on(row) && field(row, "state") != "broken"
+        } else {
+            field(row, "state") != "missing" || self.reach != Reach::Full && row["on"] == true
+        }
+    }
+
+    pub(super) fn load_own_list(&mut self, root: &Path, folders: bool) -> Result<()> {
+        self.reach = Reach::OwnList { folders };
+        self.basic = false;
+        self.resolution = Value::Null;
+        self.rows = super::local::listed(&crate::modpacks::editing(root)?, folders)?;
+        self.profile_mods = self.rows.clone();
+        self.select(0);
         Ok(())
     }
 
@@ -1151,6 +1218,7 @@ impl Screen {
         self.paint_online(ui);
         m.set_choosing_default_sources(self.choosing_default_sources);
         m.set_basic(self.basic);
+        m.set_switches_only(self.reach != Reach::Full);
         // (the repositories are a sheet over Discover: the page under it keeps what it showed)
         m.set_sheet_open(self.section == Section::Sources);
         if self.section == Section::Sources {
@@ -1244,13 +1312,18 @@ impl Screen {
             .or(row["version"].as_str())
             .or(row["latest"]["version"].as_str())
             .unwrap_or("");
-        let source = if self.section == Section::Installed && !row.is_null() {
+        // (the profile's list does not say where a mod is from)
+        let source = if self.section == Section::Installed
+            && !row.is_null()
+            && !matches!(self.reach, Reach::OwnList { .. })
+        {
             self.source_name(row)
         } else {
             String::new()
         };
         // (a mod a source offers: its version is a link to its list of versions)
-        let sourced = origin.is_none()
+        let sourced = self.reach == Reach::Full
+            && origin.is_none()
             && !builtin(row)
             && !field(row, "source").is_empty()
             && (self.section == Section::Discover || row["sha256"].is_string());
@@ -1297,14 +1370,8 @@ impl Screen {
         );
         let mine = self.installed_row(row);
         m.set_selected_installed(mine.is_some());
-        m.set_selected_on(mine.is_some_and(on));
-        m.set_selected_switchable(mine.is_some_and(|r| {
-            if builtin(r) {
-                !always_on(r) && field(r, "state") != "broken"
-            } else {
-                field(r, "state") != "missing"
-            }
-        }));
+        m.set_selected_on(mine.is_some_and(|r| self.shown_on(r)));
+        m.set_selected_switchable(mine.is_some_and(|r| self.switchable(r)));
         let own = self.rows.iter().filter(|r| !builtin(r)).count();
         m.set_own_count(own as i32);
         m.set_own_split(
@@ -1321,7 +1388,7 @@ impl Screen {
         });
         m.set_can_earlier(self.can_move(self.selection.checked_sub(1)));
         m.set_can_later(self.can_move(self.selection.checked_add(1)));
-        m.set_selected_pinned(row["pinned"].is_string());
+        m.set_selected_pinned(self.reach == Reach::Full && row["pinned"].is_string());
         // (betas and what is held back: a mod a source offers, installed from it or not)
         m.set_selected_sourced(sourced);
         m.set_selected_beta(row["beta"] == true);
@@ -1345,10 +1412,14 @@ impl Screen {
         m.set_asks_again(
             // (the builder's own switch: `on` counts a mod that asks as off)
             mine.is_some_and(|r| {
-                r["on"] == true && r["trust"]["asks"] == true && r["warning"].is_string()
+                self.reach == Reach::Full
+                    && r["on"] == true
+                    && r["trust"]["asks"] == true
+                    && r["warning"].is_string()
             }),
         );
         let settings = mine
+            .filter(|_| self.reach == Reach::Full)
             .and_then(|r| r["manifest"]["settings"].as_array())
             .map_or(0, Vec::len);
         m.set_settings_label(
@@ -1360,7 +1431,11 @@ impl Screen {
             .into(),
         );
         m.set_dependency_action(
-            match &self.dependency {
+            match self
+                .dependency
+                .as_ref()
+                .filter(|_| self.reach == Reach::Full)
+            {
                 Some(Dependency::Enable(ids)) => {
                     w.f("Switch on what it needs ({0})", &[&ids.join(", ")])
                 }
@@ -1740,7 +1815,7 @@ impl Screen {
             detail: detail.into(),
             badge: badge.into(),
             initials: initials.into(),
-            active: on(r),
+            active: self.shown_on(r),
             tone: id
                 .bytes()
                 .fold(0u32, |acc, byte| {
@@ -1769,16 +1844,15 @@ impl Screen {
                 String::new()
             }
             .into(),
-            switchable: if r["system"] == true {
-                !always_on(r) && field(r, "state") != "broken"
-            } else {
-                field(r, "state") != "missing"
-            },
+            switchable: self.switchable(r),
         }
     }
 
     /// The version an installed mod can update to: its repository's, else GameBanana's (empty: none).
     fn update_of(&self, row: &Value) -> String {
+        if self.reach != Reach::Full {
+            return String::new();
+        }
         let update = field(&row["update"], "version");
         if !update.is_empty() {
             return update.to_owned();
@@ -2578,6 +2652,68 @@ mod settings_page_tests {
         window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         window.dispatch_event(WindowEvent::KeyReleased { text });
         slint::platform::update_timers_and_animations();
+    }
+
+    /// Where a row's switch is drawn (37 wide, short of the three dots or, without them, of the row's padding), a click
+    /// turns the mod off or on; left of it, it chooses the row.
+    #[test]
+    fn a_row_s_switch_is_pressed_where_it_is_drawn() {
+        for switches_only in [false, true] {
+            let _ = slint::platform::set_platform(Box::new(TestDisplay));
+            let ui = MainWindow::new().unwrap();
+            let window = WINDOW.with(|w| w.borrow().clone()).unwrap();
+            window.set_size(slint::PhysicalSize::new(1280, 800));
+            ui.set_page(crate::Page::Mods);
+            let m = ui.global::<Mods>();
+            m.set_section("installed".into());
+            m.set_switches_only(switches_only);
+            m.set_own_count(1);
+            m.set_own_rows(ModelRc::from(
+                [crate::ModRow {
+                    name: "Example".into(),
+                    active: true,
+                    switchable: true,
+                    ..Default::default()
+                }]
+                .as_slice(),
+            ));
+            let (chosen, toggled) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+            let flag = chosen.clone();
+            m.on_select(move |_| flag.set(true));
+            let flag = toggled.clone();
+            m.on_action(move |action| flag.set(flag.get() || action == "toggle"));
+            ui.show().unwrap();
+            slint::platform::update_timers_and_animations();
+            let press = |x: i32, y: i32| {
+                chosen.set(false);
+                toggled.set(false);
+                // (the three dots open their menu over the page)
+                ui.global::<crate::Shell>().set_popup(crate::Popup::Closed);
+                click(&window, slint::LogicalPosition::new(x as f32, y as f32));
+                chosen.get().then_some(toggled.get())
+            };
+            // (the row's places, left to right: whether a click there, which chooses it, turned it)
+            let y = (100..780)
+                .step_by(8)
+                .find(|y| press(300, *y).is_some())
+                .expect("the mod's row")
+                + 16;
+            let places: Vec<_> = (300..1270)
+                .filter_map(|x| Some((x, press(x, y)?)))
+                .collect();
+            let edge = places.last().unwrap().0 + 1;
+            let end = edge - if switches_only { 16 } else { 58 };
+            let turns = |from: i32, to: i32| {
+                places
+                    .iter()
+                    .filter(|(x, _)| (from..to).contains(x))
+                    .map(|(_, toggled)| *toggled)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(turns(end - 37, end), [true; 37], "{switches_only}");
+            assert_eq!(turns(end - 97, end - 67), [false; 30], "{switches_only}");
+            ui.hide().unwrap();
+        }
     }
 
     fn laid_out_row(label: &str, kind: &str, value: &str) -> crate::ModSetting {

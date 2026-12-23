@@ -142,8 +142,14 @@ fn navigate(ui: &MainWindow, root: &Path, page: Page) {
     if busy(ui) {
         return;
     }
-    if ui.get_page() == Page::Build && page != Page::Build {
-        let game = ui.global::<Game>();
+    let game = ui.global::<Game>();
+    let from = ui.get_page();
+    let waited = from == Page::Mods && game.get_build_waits();
+    // (a build that failed waits behind Mods, what stopped it still said: a mod is turned off there, then it is tried
+    // again)
+    let waits = page == Page::Mods
+        && (waited || from == Page::Build && game.get_step() == GameStep::Problem);
+    if (from == Page::Build || waited) && page != Page::Build && !waits {
         game.set_play_after_build(false);
         game.set_status("".into());
     }
@@ -155,6 +161,7 @@ fn navigate(ui: &MainWindow, root: &Path, page: Page) {
         ui.set_notice(error.to_string().into());
         return;
     }
+    game.set_build_waits(waits);
     ui.set_page(page);
     let result = match page {
         Page::ModPacks => Ok(()),
@@ -351,6 +358,7 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
             Page::ChoosePlayer => {}
             Page::Mods if mods::back(&ui) => (),
             Page::Saves if players.get_save_details_open() => players.set_save_details_open(false),
+            Page::Mods if game.get_build_waits() => ui.invoke_navigate(Page::Build),
             Page::Mods | Page::Saves if !ui.global::<Packs>().get_editing().is_empty() => {
                 ui.invoke_navigate(Page::ModPacks)
             }
@@ -892,6 +900,109 @@ mod navigation_tests {
         game.set_status("Could not check for versions".into());
         navigate(&ui, home.path(), Page::Versions);
         assert_eq!(game.get_status(), "Could not check for versions");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_build_waits_behind_mods() -> Result<()> {
+        struct TestDisplay;
+        impl Platform for TestDisplay {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+        slint::platform::set_platform(Box::new(TestDisplay)).unwrap();
+
+        let home = tempfile::tempdir()?;
+        players::initialize(home.path())?;
+        let ui = MainWindow::new()?;
+        let game = ui.global::<Game>();
+        let fail = || {
+            ui.set_page(Page::Build);
+            game.set_step(GameStep::Problem);
+            game.set_status("A mod does not fit".into());
+        };
+
+        // To the mods and back: the failure is still said, and can be tried again.
+        fail();
+        navigate(&ui, home.path(), Page::Mods);
+        assert_eq!(ui.get_page(), Page::Mods);
+        assert!(game.get_build_waits());
+        navigate(&ui, home.path(), Page::Build);
+        assert!(!game.get_build_waits());
+        assert!(game.get_step() == GameStep::Problem);
+        assert_eq!(game.get_status(), "A mod does not fit");
+
+        // Anywhere else drops it, from the build and from the mods.
+        navigate(&ui, home.path(), Page::Versions);
+        assert!(game.get_status().is_empty());
+        fail();
+        navigate(&ui, home.path(), Page::Mods);
+        navigate(&ui, home.path(), Page::Versions);
+        assert!(game.get_status().is_empty());
+        navigate(&ui, home.path(), Page::Mods);
+        assert!(!game.get_build_waits());
+
+        // A build that did not fail leaves nothing to go back to.
+        ui.set_page(Page::Build);
+        game.set_step(GameStep::Files);
+        game.set_status("Pick your game files".into());
+        navigate(&ui, home.path(), Page::Mods);
+        assert!(!game.get_build_waits() && game.get_status().is_empty());
+        Ok(())
+    }
+
+    /// Open Mods is pressed and gone with its page: the next key (Escape, which a controller's Back sends) must still
+    /// reach the window.
+    #[test]
+    fn the_mods_behind_a_failed_build_have_the_keyboard() -> Result<()> {
+        struct TestDisplay(Rc<MinimalSoftwareWindow>);
+        impl Platform for TestDisplay {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        window.set_size(slint::PhysicalSize::new(1280, 800));
+        slint::platform::set_platform(Box::new(TestDisplay(window.clone()))).unwrap();
+        let home = tempfile::tempdir()?;
+        players::initialize(home.path())?;
+        let ui = MainWindow::new()?;
+        ui.show()?;
+        window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let game = ui.global::<Game>();
+        ui.set_page(Page::Build);
+        game.set_step(GameStep::Problem);
+        game.set_status("A mod does not fit".into());
+        game.set_problem_mods(true);
+        let (weak, root) = (ui.as_weak(), home.path().to_owned());
+        game.on_open_mods(move || navigate(&weak.unwrap(), &root, Page::Mods));
+        let backs = Rc::new(Cell::new(0));
+        let count = backs.clone();
+        ui.on_go_back(move || count.set(count.get() + 1));
+        slint::platform::update_timers_and_animations();
+
+        // (its button, found by pressing down the left of the page)
+        let button = PointerEventButton::Left;
+        for (x, y) in (100..780)
+            .step_by(8)
+            .flat_map(|y| (20..260).step_by(8).map(move |x| (x as f32, y as f32)))
+        {
+            let position = slint::LogicalPosition::new(x, y);
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+            slint::platform::update_timers_and_animations();
+            if ui.get_page() == Page::Mods {
+                break;
+            }
+        }
+        assert_eq!(ui.get_page(), Page::Mods);
+        let text = slint::SharedString::from(Key::Escape);
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        assert_eq!(backs.get(), 1);
+        ui.hide()?;
         Ok(())
     }
 

@@ -15,6 +15,19 @@ use std::{
     sync::{Arc, Mutex},
     thread,
 };
+
+/// From a build that stopped to the mods of what it built: a pack's own, else the profile's.
+pub(super) fn open_mods(ui: &MainWindow, work: &super::jobs::SharedWork) {
+    // (no page opens now, and a pack asked for would wait for the next time Mods opens)
+    if crate::busy(ui) {
+        return;
+    }
+    let pack = work.guard().prepared.as_ref().and_then(|p| p.pack());
+    ui.global::<crate::Packs>()
+        .set_open_editor(pack.unwrap_or_default().into());
+    ui.invoke_navigate(crate::Page::Mods);
+}
+
 fn set_upscaler(g: &Game<'_>, key: &str, enabled: bool) {
     match key {
         "dlss" => {
@@ -283,6 +296,10 @@ fn bind_builder(game: &Game<'_>, session: &Rc<Bindings>) {
         let game = ui.global::<Game>();
         let warning = wizard::save_nvidia_cache_choice(home, game.get_nvidia_cache_on_build());
         game.set_nvidia_cache_save_warning(warning.into());
+        Ok(())
+    }));
+    game.on_open_mods(session.action(|ui, _, work| {
+        open_mods(ui, work);
         Ok(())
     }));
     game.on_review_mods(session.action(super::mod_review::review));

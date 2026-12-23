@@ -785,7 +785,7 @@ export component MainWindow inherits Window {
                 key-label: "↑↓";
                 label: Locale.t("Move");
             }
-            if root.page == Page.mods && root.shortcuts-available && !Mods.grabbing && Mods.section == "installed" && !Mods.basic && Mods.own-count > 1: HintKey {
+            if root.page == Page.mods && root.shortcuts-available && !Mods.grabbing && Mods.section == "installed" && Mods.managed && Mods.own-count > 1: HintKey {
                 key-label: "Y";
                 label: Locale.t("Reorder");
             }

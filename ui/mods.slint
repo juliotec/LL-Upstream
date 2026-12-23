@@ -184,6 +184,10 @@ export global Mods {
     in property <[string]> changed-switches;
     callback filter-category(int);
     in property <bool> basic;
+    // No version is installed: the mods are listed and switched, and the rest of the page waits for one.
+    in property <bool> switches-only;
+    // The builder's mod tools order and remove the mods.
+    out property <bool> managed: !root.basic && !root.switches-only;
     in property <bool> needs-import;
     pure callback review-paragraphs(string) -> [string];
     in property <bool> busy;
@@ -451,7 +455,8 @@ component ModListRow inherits ListCard {
     callback nudge(int);
     callback drop();
     callback cancel();
-    private property <bool> has-menu: Mods.section == "installed";
+    // (with no version its menu would be empty)
+    private property <bool> has-menu: Mods.section == "installed" && !Mods.switches-only;
     private property <bool> discovery: Mods.section == "discover";
     private property <bool> online: root.install-choice != OnlineInstall.native;
     // (a GameBanana mod installed in this profile is offered again only as its update)
@@ -675,7 +680,7 @@ component ModListRow inherits ListCard {
 
     if Mods.section == "installed" && root.entry.switchable: TouchArea {
         // (the switch's end of the row, short of the three dots)
-        x: parent.width - 112px;
+        x: parent.width - (root.has-menu ? 112px : 70px);
         width: 62px;
         enabled: !Mods.busy && !root.lifted;
         mouse-cursor: pointer;
@@ -1544,7 +1549,7 @@ component ModActions inherits VerticalLayout {
             label: Mods.showing-settings ? Locale.t("Hide settings") : Locale.t("Settings");
             command: "settings";
         }
-        if !Mods.selected-system && !Mods.basic: ModButton {
+        if !Mods.selected-system && Mods.managed: ModButton {
             horizontal-stretch: 1;
             min-width: 0px;
             preferred-width: 0px;
@@ -1553,7 +1558,7 @@ component ModActions inherits VerticalLayout {
             danger: true;
         }
     }
-    if Mods.selected-installed && Mods.section == "installed" && !Mods.selected-system && !Mods.basic: HorizontalLayout {
+    if Mods.selected-installed && Mods.section == "installed" && !Mods.selected-system && Mods.managed: HorizontalLayout {
         spacing: 8px;
 
         ModButton {
@@ -2361,11 +2366,18 @@ export component ModsPage inherits Rectangle {
                         text: Locale.t("Mod changes apply on restart.");
                     }
 
-                    if Mods.section == "installed": ModButton {
+                    if Mods.section == "installed" && Game.build-waits: GameAction {
+                        text: Locale.t("Back to the build");
+                        primary: true;
+                        // (Open Mods had the focus and went with its page: keys and a controller go on from here)
+                        init => { self.focus(); }
+                        clicked => { Shell.navigate(Page.build); }
+                    }
+                    if Mods.section == "installed" && !Mods.switches-only: ModButton {
                         icon: @image-url("icons/plus.svg");
                         label: Locale.t("Add mods");
                         command: "discover";
-                        primary: true;
+                        primary: !Game.build-waits;
                         always: true;
                     }
                     if Mods.section == "installed": ModButton {
@@ -2477,9 +2489,11 @@ export component ModsPage inherits Rectangle {
                         if Game.version-rows.length == 0 && !Mods.busy: EmptyStateCard {
                             kind: EmptyKind.warning;
                             title: Locale.t("No version installed");
-                            detail: Locale.t("Mods belong to a game version. Add a version first, then you can install and manage mods here.");
+                            detail: Mods.switches-only && Mods.own-count > 0
+                                ? Locale.t("You can turn your mods on and off here. Adding mods and changing their settings needs a finished version.")
+                                : Locale.t("Mods belong to a game version. Add a version first, then you can install and manage mods here.");
 
-                            GameAction {
+                            if !Game.build-waits: GameAction {
                                 text: Locale.t("Add version");
                                 primary: true;
                                 clicked => { Shell.navigate(Page.versions); }
@@ -2526,7 +2540,7 @@ export component ModsPage inherits Rectangle {
                             split: Mods.own-split;
                             row-height: Mods.list-row-height;
                             spacing: 10px;
-                            enabled: Mods.section == "installed" && !Mods.basic && Mods.own-count > 1 && Mods.free;
+                            enabled: Mods.section == "installed" && Mods.managed && Mods.own-count > 1 && Mods.free;
                             scroll-y <=> page-list.viewport-y;
                             content-height: page-list.content-height;
                             view-top: page-list.absolute-position.y;
@@ -2548,7 +2562,7 @@ export component ModsPage inherits Rectangle {
                                     entry: row;
                                     i: i;
                                     discovery-preview-width: root.discovery-preview-width;
-                                    reorderable: Mods.section == "installed" && !Mods.basic && Mods.own-count > 1;
+                                    reorderable: Mods.section == "installed" && Mods.managed && Mods.own-count > 1;
                                     reorder-enabled: list.enabled;
                                     lifted: list.lifted(i);
                                     following: list.dragging(i);
@@ -2615,7 +2629,7 @@ export component ModsPage inherits Rectangle {
                         }
                         // (under the list, in short: the load order and how to change it, then what the page has to say)
                         // (the keys' way too, once keys or a controller are in use)
-                        if Mods.section == "installed" && !Mods.basic && Mods.own-count > 1: CopyText {
+                        if Mods.section == "installed" && Mods.managed && Mods.own-count > 1: CopyText {
                             text: Ink.focus-visible
                                 ? Locale.t("Drag to reorder: lower mods win.") + " " + Locale.t("With keys or a controller, Ctrl+Space or Y grabs a mod, then Up and Down move it.")
                                 : Locale.t("Drag to reorder: lower mods win.");

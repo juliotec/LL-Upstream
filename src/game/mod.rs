@@ -248,6 +248,9 @@ pub(crate) fn selected_tag(home: &Path) -> Option<String> {
         .map(|version| version.tag)
 }
 
+/// What needs a version says with none installed.
+pub(crate) const NO_VERSION: &str = "Pick your game files and build a version of Longshot first.";
+
 pub fn mod_command(home: &Path) -> Result<std::process::Command> {
     mod_command_in(home, &crate::modpacks::editing(home)?)
 }
@@ -256,6 +259,45 @@ pub(crate) fn mod_command_in(home: &Path, profile: &Path) -> Result<std::process
     let version = versions::for_profile(home, profile)?;
     let ctx = process::Context::for_scope(home, profile)?;
     ctx.mod_command(&version.folder.join(process::executable()))
+}
+
+/// The builder the Mods page works with.
+pub(crate) enum PageBuilder {
+    /// The profile's version's.
+    Version(std::path::PathBuf),
+    /// No version is installed: one that a build which did not finish left, enough to turn a mod off.
+    LeftBehind(std::path::PathBuf),
+    /// No version is installed, and no builder in the launcher's folders runs.
+    None,
+}
+
+/// The builder the Mods page works with for `profile`: its version's whenever one is installed. Only the page asks this;
+/// everything else needs a version ([`mod_command_in`]). May start a builder to ask it its protocol: off the window's
+/// thread. `open`: what a page opened with no version works with (empty: no builder ran). While that still holds no
+/// builder is asked anything, since one that hangs is waited for each time it is asked.
+pub(crate) fn page_builder(
+    home: &Path,
+    profile: &Path,
+    open: Option<&Path>,
+) -> Result<PageBuilder> {
+    if let Some(version) = versions::find_for_profile(home, profile)? {
+        return Ok(PageBuilder::Version(
+            version.folder.join(process::executable()),
+        ));
+    }
+    let left = versions::left_behind(home)?;
+    match open {
+        Some(exe) if exe.as_os_str().is_empty() => return Ok(PageBuilder::None),
+        Some(exe) if left.iter().any(|l| l == exe) => {
+            return Ok(PageBuilder::LeftBehind(exe.to_owned()));
+        }
+        _ => (),
+    }
+    let ctx = process::Context::for_scope(home, profile)?;
+    Ok(left
+        .into_iter()
+        .find(|exe| builder_cli::speaks(&ctx, exe))
+        .map_or(PageBuilder::None, PageBuilder::LeftBehind))
 }
 
 /// Whether the builder of the profile being edited lists `capability` in its `info` (asked once per program, as

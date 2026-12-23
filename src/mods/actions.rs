@@ -1,12 +1,15 @@
 //! The page's actions: each asks the builder, and each change is shown first when it needs the player's yes (an add, an
 //! install, an update, a removal, a code warning).
 use super::{
-    CatalogSource, Dependency, Part, Review, Screen, Section,
+    CatalogSource, Dependency, Part, Reach, Review, Screen, Section,
     builder::{args, field, name, names, sourced, word},
     mod_import_stage, pick,
-    view::{has_code, on, shown_name},
+    view::{has_code, shown_name},
 };
-use crate::{game, players};
+use crate::{
+    game::{self, PageBuilder},
+    players,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::Value;
 use std::{
@@ -113,12 +116,35 @@ pub(super) fn no_release(id: &str) -> String {
 }
 
 pub(super) fn identity(root: &Path) -> Result<(PathBuf, PathBuf)> {
+    page_identity(root, None).map(|(identity, _)| identity)
+}
+
+/// The profile and the builder of the page (an empty path: none), and whether no version is installed. `open`: what a
+/// page opened with no version works with, kept while it holds.
+fn page_identity(
+    root: &Path,
+    open: Option<&(PathBuf, PathBuf)>,
+) -> Result<((PathBuf, PathBuf), bool)> {
     let profile = crate::modpacks::editing(root)?;
-    let builder = game::mod_command(root)
-        .ok()
-        .map(|cmd| PathBuf::from(cmd.get_program()))
-        .unwrap_or_default();
-    Ok((profile, builder))
+    let open = open
+        .filter(|(of, _)| *of == profile)
+        .map(|(_, program)| program.as_path());
+    // (a library that cannot be read, or an SD card that is out, is said by the page's first command)
+    let (builder, no_version) = match game::page_builder(root, &profile, open) {
+        Ok(PageBuilder::Version(exe)) => (exe, false),
+        Ok(PageBuilder::LeftBehind(exe)) => (exe, true),
+        Ok(PageBuilder::None) => (PathBuf::new(), true),
+        Err(_) => (PathBuf::new(), false),
+    };
+    Ok(((profile, builder), no_version))
+}
+
+/// What the page does with no version installed: show the mods, switch them, and answer the questions a switch asks.
+fn needs_no_version(action: &str) -> bool {
+    matches!(
+        action,
+        "installed" | "disk-refresh" | "toggle" | "confirm" | "cancel" | "back-to-list" | "to-top"
+    )
 }
 
 impl Screen {
@@ -1687,20 +1713,42 @@ impl Screen {
             open::that_detached(dir)?;
             return Ok(());
         }
-        let identity = identity(root)?;
-        if self.identity.as_ref() != Some(&identity) {
+        // (opening the page asks for a builder again: one that did not answer may now)
+        let open = self
+            .identity
+            .as_ref()
+            .filter(|_| self.reach != Reach::Full && action != "installed");
+        let (identity, no_version) = page_identity(root, open)?;
+        let changed = self.identity.as_ref() != Some(&identity);
+        if changed {
             *self = Self {
                 identity: Some(identity),
                 words: std::mem::take(&mut self.words),
                 ..Default::default()
             };
-            if !matches!(
+        }
+        self.reach = match (no_version, self.reach) {
+            (false, _) => Reach::Full,
+            (true, own @ Reach::OwnList { .. }) if action != "installed" => own,
+            (true, _) => Reach::Switches,
+        };
+        // (whatever asks: a dropped file and a mod link come here past the page's buttons)
+        if no_version && !needs_no_version(action) {
+            if self.rows.is_empty() {
+                self.load(root, Section::Installed)?;
+            }
+            bail!(self.words.t(
+                "This needs a finished version of Longshot. You can turn your mods on and off here."
+            ));
+        }
+        if changed
+            && !matches!(
                 action,
                 "installed" | "disk-refresh" | "discover" | "open-mod" | "add" | "sources"
-            ) {
-                self.load(root, Section::Installed)?;
-                bail!("The active profile or game version changed. Select the mod again.")
-            }
+            )
+        {
+            self.load(root, Section::Installed)?;
+            bail!("The active profile or game version changed. Select the mod again.")
         }
         if action == "disk-refresh" && !self.plain_installed() {
             // (a change on disk must not take a review, a page or a permission question from the player)
@@ -1808,6 +1856,18 @@ impl Screen {
             .get(self.selection)
             .context("Choose a mod first.")?
             .clone();
+        if matches!(self.reach, Reach::OwnList { .. }) {
+            ensure!(action == "toggle", "Choose a mod first.");
+            let (profile, on) = (crate::modpacks::editing(root)?, row["on"] != true);
+            match row["folder"].as_str() {
+                Some(folder) => super::local::set_switch(&profile, Path::new(folder), on)?,
+                None => super::local::switch_listed(&profile, &row, on)?,
+            }
+            let selected = self.selected_key();
+            self.load(root, Section::Installed)?;
+            self.reselect(selected);
+            return Ok(());
+        }
         if self.basic && self.section == Section::Installed {
             match action {
                 "toggle" | "import" if row["loose"] == true => {
@@ -1852,10 +1912,16 @@ impl Screen {
                 if super::view::always_on(&row) {
                     bail!(self.words.t("This built-in mod is required: it stays on."));
                 }
-                if !on(&row) && row["trust"]["asks"] == true {
+                if !self.shown_on(&row) && row["trust"]["asks"] == true {
                     return self.review_code(root, &row);
                 }
                 self.code_pending = has_code(&row);
+                let turns_off =
+                    self.reach == Reach::Switches && row["on"] == true && row["system"] != true;
+                if turns_off {
+                    // (a builder that hangs must not hold the switch for an action's long limit)
+                    self.deadline = Some(std::time::Instant::now() + super::builder::READ_TIMEOUT);
+                }
                 let switched = self.change(
                     root,
                     &args(&[
@@ -1867,6 +1933,23 @@ impl Screen {
                         id,
                     ]),
                 );
+                // (a builder a failed build left that does not turn the mod off: the launcher does, in the list)
+                if let Err(error) = &switched
+                    && turns_off
+                    && let Some((profile, _)) = &self.identity
+                {
+                    eprintln!(
+                        "the builder a failed build left could not turn the mod off: {error:#}"
+                    );
+                    // (one the launcher does not find itself: the builder's own words say why)
+                    let own = super::local::listed(profile, false)?;
+                    if let Some(own) = own.iter().find(|r| r["id"] == row["id"]) {
+                        super::local::switch_listed(profile, own, false)?;
+                        self.load_own_list(root, false)?;
+                        self.reselect(Some((row["id"].clone(), row["path"].clone())));
+                        return Ok(());
+                    }
+                }
                 if let Err(error) = &switched
                     && old_builtin_switch(&row, error)
                 {

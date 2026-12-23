@@ -11,6 +11,8 @@ use serde_json::json;
 #[cfg(unix)]
 use std::fs;
 
+mod no_version;
+
 /// What a review says: its sections' lines, in order.
 pub(super) fn says(review: &super::Review) -> String {
     review

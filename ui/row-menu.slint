@@ -81,7 +81,7 @@ export component RowMenu inherits Rectangle {
         {
             command: "remove",
             label: Locale.t("Uninstall"),
-            shown: root.for-mod && Mods.selected-installed && !Mods.selected-system && !Mods.basic,
+            shown: root.for-mod && Mods.selected-installed && !Mods.selected-system && Mods.managed,
             enabled: root.mod-free,
             danger: true
         },

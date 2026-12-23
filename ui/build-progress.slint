@@ -156,11 +156,20 @@ export component BuildProgress inherits Rectangle {
                         clicked => { Game.open-note-link(Game.problem-link); }
                     }
 
+                    if Game.problem-mods: GameAction {
+                        text: Locale.t("Open Mods");
+                        enabled: !BuildReport.reporting && !Game.busy;
+                        clicked => { Game.open-mods(); }
+                    }
+
                     GameAction {
                         text: Locale.t("Review build settings");
                         enabled: !BuildReport.reporting;
                         clicked => { Game.step = GameStep.settings; Game.status = ""; }
                     }
+                }
+                if root.problem && Game.problem-mods: Note {
+                    text: Locale.t("If a mod stopped the build, turn it off in Mods, then try again.");
                 }
                 // (what went wrong sits here, below the actions, and not in the side panel)
                 if root.problem && Game.status != "": ErrorCard {

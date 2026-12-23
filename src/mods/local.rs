@@ -154,6 +154,15 @@ impl Import {
                 .context("Invalid profile mod list.")?;
             let relative = relative_folder(profile, &self.destination)?;
             let pin_path = format!("mods/{relative}");
+            // (written down as the folder is named, as a builder with mod tools does: it goes by its manifest's id now)
+            let named = format!("local/{relative}");
+            if !pins.iter().any(|v| v["id"] == self.id)
+                && let Some(pin) = pins
+                    .iter_mut()
+                    .find(|v| v["id"] == named && v["path"] == pin_path)
+            {
+                pin["id"] = json!(self.id);
+            }
             let existing = pins
                 .iter()
                 .find(|v| v["id"] == self.id || v["path"] == pin_path);
@@ -310,6 +319,17 @@ impl Switches {
         }
         self.dirty = true;
         Ok(row)
+    }
+
+    /// The mod in `folder` turned on or off by the player: on, code that was not approved waits for its review.
+    fn turn(&mut self, folder: &Path, relative: &str, on: bool) -> Result<()> {
+        let waiting = on
+            && exefs_hash(folder, relative)?.is_some_and(|h| {
+                self.get(relative)
+                    .is_none_or(|r| r["launcherPatchHash"] != h)
+            });
+        self.set(relative, on && !waiting, waiting)?;
+        Ok(())
     }
 
     fn save(self, profile: &Path) -> Result<()> {
@@ -550,13 +570,7 @@ pub(crate) fn set_switch(profile: &Path, folder: &Path, on: bool) -> Result<()> 
             requested(pin.as_deref(), switches.get(&relative)) != on,
             "This mod’s setting changed. Open Mods again."
         );
-        let waiting = on
-            && exefs_hash(folder, &relative)?.is_some_and(|h| {
-                switches
-                    .get(&relative)
-                    .is_none_or(|r| r["launcherPatchHash"] != h)
-            });
-        switches.set(&relative, on && !waiting, waiting)?;
+        switches.turn(folder, &relative, on)?;
         switches.save(profile)?;
         if let Some(pin) = pin {
             pin["on"] = json!(on);
@@ -567,6 +581,211 @@ pub(crate) fn set_switch(profile: &Path, folder: &Path, on: bool) -> Result<()> 
         {
             pins.push(json!({"id":id,"path":path,"on":on}));
         }
+        Ok(())
+    })
+}
+
+/// The player's own mods in a `profile.json`'s list, each mod once: the first entry of an id is the mod's, as the game
+/// reads the list.
+fn own_entries(doc: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    let mut seen = std::collections::BTreeSet::new();
+    doc["mods"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((entry["id"].as_str()?, entry)))
+        .filter(move |(id, _)| !id.starts_with("system/") && seen.insert(id.to_owned()))
+}
+
+fn listed_on(entry: &Value) -> bool {
+    entry["on"] != false
+}
+
+/// Whether a mod of the player's own can have been in a build of the profile, so that turning one off can help: one the
+/// Mods page then shows as on, whichever builder answers it.
+pub(crate) fn any_on(profile: &Path) -> bool {
+    listed(profile, false).is_ok_and(|rows| rows.iter().any(|row| row["on"] == true))
+}
+
+/// The player's own mods as the profile lists them, for the Mods page when no builder can say more of them, and those in
+/// its `mods` folder that a build reads though the list does not name them (`unlisted`). `folders` (the builder has no
+/// mod tools): as such a builder reads them, with its own switches ([`Switches`]). A mod with a `folder` is switched by
+/// [`set_switch`], the others by [`switch_listed`].
+pub(super) fn listed(profile: &Path, folders: bool) -> Result<Vec<Value>> {
+    let doc = players::read_profile(profile)?;
+    let mut rows: Vec<_> = own_entries(&doc)
+        .map(|(id, entry)| {
+            json!({"id":id,"version":entry["version"],"on":listed_on(entry),"path":entry["path"],
+                "manifest":{"name":folder_name(profile, entry)}})
+        })
+        .collect();
+    if !folders {
+        // (once a builder wrote the folders down, one the list does not name was put there since, and is off)
+        if doc["mods_recorded"].is_null() {
+            unlisted(&profile.join("mods"), "", 0, &mut rows);
+        }
+        return Ok(rows);
+    }
+    // (a folder that cannot be read must not take the list away)
+    let found = installed_rows(profile).unwrap_or_else(|e| {
+        eprintln!("the profile's mod folders could not be read: {e:#}");
+        Vec::new()
+    });
+    for mut row in found {
+        if row["loose"] == true {
+            // (such a builder has it written down before the build, and on: [`pending`])
+            let name = super::builder::field(&row, "name");
+            row = json!({"id":format!("local/{name}"),"path":format!("mods/{name}"),
+                "on":true,"unlisted":true,"manifest":{"name":name}});
+            if rows.iter().any(|r| r["path"] == row["path"]) {
+                continue;
+            }
+        }
+        match rows.iter_mut().find(|r| r["path"] == row["path"]) {
+            // (off in the switches such a builder keeps: off for it, whatever the list says)
+            Some(listed) => listed["on"] = row["on"].clone(),
+            None => rows.push(row),
+        }
+    }
+    Ok(rows)
+}
+
+/// The mods in `dir` (`relative` from the profile's `mods`) that `rows` does not name, found as the game finds them:
+/// folders of the emulators' layout, on until the list says otherwise. One with a `mod.toml` is off until then, so it
+/// is left out.
+fn unlisted(dir: &Path, relative: &str, depth: u8, rows: &mut Vec<Value>) {
+    let is_dir = |name: &str| players::is_dir(&dir.join(name));
+    if depth > 0 {
+        let romfs = ["romfs", "romfslite", "romfs_ext"].into_iter().any(is_dir);
+        let manifest = dir.join("mod.toml");
+        if manifest.is_file() {
+            // (one that cannot be read, beside a romfs, is read as an emulator's)
+            let read = fs::read_to_string(manifest).unwrap_or_default();
+            let text = read.trim_start_matches('\u{feff}');
+            if !romfs || !text.is_empty() && text.parse::<toml::Table>().is_ok() {
+                return;
+            }
+        }
+        if romfs || is_dir("exefs") || is_dir("cheats") || is_patch_set(dir) {
+            let (id, path) = (format!("local/{relative}"), format!("mods/{relative}"));
+            // (told by the id alone, as the game does: its folder under another id is an older builder's entry)
+            if !rows.iter().any(|r| r["id"] == id) {
+                let name = relative.rsplit('/').next();
+                rows.push(
+                    json!({"id":id,"path":path,"on":true,"unlisted":true,"manifest":{"name":name}}),
+                );
+            }
+            return;
+        }
+    }
+    if depth == 4 {
+        return;
+    }
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with(['-', '_', '.']) && is_dir(name))
+        .collect();
+    names.sort();
+    for name in names {
+        let below = if depth == 0 {
+            name.clone()
+        } else {
+            format!("{relative}/{name}")
+        };
+        unlisted(&dir.join(name), &below, depth + 1, rows);
+    }
+}
+
+/// Atmosphere's patch sets: a folder in `exefs_patches` with patch files directly in it.
+fn is_patch_set(dir: &Path) -> bool {
+    let parent = dir.parent().and_then(Path::file_name);
+    parent.is_some_and(|name| name.eq_ignore_ascii_case("exefs_patches"))
+        && fs::read_dir(dir).into_iter().flatten().flatten().any(|f| {
+            f.path()
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("ips") || e.eq_ignore_ascii_case("pchtxt"))
+        })
+}
+
+/// The name a mod kept in the profile's own `mods` folder gives itself in its manifest.
+fn folder_name(profile: &Path, entry: &Value) -> Option<String> {
+    let folder = Path::new(entry["path"].as_str()?)
+        .strip_prefix("mods")
+        .ok()?;
+    if !folder
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let folder = profile.join("mods").join(folder);
+    match fs::read_to_string(folder.join("mod.toml")) {
+        Ok(text) => {
+            let manifest = text
+                .trim_start_matches('\u{feff}')
+                .parse::<toml::Table>()
+                .ok()?;
+            Some(manifest.get("name")?.as_str()?.to_owned())
+        }
+        Err(_) => {
+            let manifest = home::read_json(&folder.join("mod.json")).ok()?;
+            Some(manifest["name"].as_str()?.to_owned())
+        }
+    }
+}
+
+/// Turn a mod of [`listed`] on or off in the profile's list, as a builder's switch does: its `on`, and `copied` (the
+/// builder's mark of a mod the player has not switched yet) gone. On, the switch a builder without mod tools keeps
+/// besides is turned too (off, the list's is enough for it). One the list does not name yet is written down in it, as a
+/// builder writes it (its `path` when it is directly in `mods`). This accepts no code: the next build asks for it.
+pub(super) fn switch_listed(profile: &Path, row: &Value, on: bool) -> Result<()> {
+    players::edit_profile(profile, |doc| {
+        let mut found = false;
+        // (an id listed twice is switched in each entry: no reader of the list finds it the other way)
+        for entry in doc
+            .get_mut("mods")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry["id"] == row["id"])
+        {
+            found = true;
+            if on
+                && let Some(relative) = entry["path"].as_str().and_then(|p| p.strip_prefix("mods/"))
+            {
+                let mut switches = Switches::load(profile)?;
+                if switches.get(relative).is_some() {
+                    switches.turn(&profile.join("mods").join(relative), relative, on)?;
+                    switches.save(profile)?;
+                }
+            }
+            if listed_on(entry) != on
+                && let Some(entry) = entry.as_object_mut()
+            {
+                entry.insert("on".into(), json!(on));
+                entry.remove("copied");
+            }
+        }
+        if !found && let Some(path) = row["path"].as_str().filter(|_| row["unlisted"] == true) {
+            ensure!(
+                players::is_dir(&profile.join(path)),
+                tr("This mod is no longer in the profile.")
+            );
+            let mut entry = json!({"id":row["id"],"on":on});
+            if path.matches('/').count() == 1 {
+                entry["path"] = json!(path);
+            }
+            doc.entry("mods")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .context("Invalid profile mod list.")?
+                .push(entry);
+            return Ok(());
+        }
+        ensure!(found, tr("This mod is no longer in the profile."));
         Ok(())
     })
 }

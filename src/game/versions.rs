@@ -290,6 +290,11 @@ fn by_folder(home_dir: &Path, folder: &Path) -> Result<Version> {
 }
 
 pub(super) fn for_profile(home_dir: &Path, profile: &Path) -> Result<Version> {
+    find_for_profile(home_dir, profile)?.context(super::NO_VERSION)
+}
+
+/// [`for_profile`], or none when no version is installed at all.
+pub(super) fn find_for_profile(home_dir: &Path, profile: &Path) -> Result<Option<Version>> {
     let prefs = crate::modpacks::record(profile)?;
     let versions = listed(home_dir)?;
     if let Some(id) = prefs["version"].as_str()
@@ -298,9 +303,19 @@ pub(super) fn for_profile(home_dir: &Path, profile: &Path) -> Result<Version> {
         // A version on a removed SD card is missing from the scan.
         require_deck_card(&super::install_root(home_dir, &home::settings(home_dir)?))?;
     }
-    current(&versions, &prefs)
-        .cloned()
-        .context("Pick your game files and build a version of Longshot first.")
+    Ok(current(&versions, &prefs).cloned())
+}
+
+/// The builders of the launcher's own version folders with no complete version in them (a build that failed or was not
+/// started leaves its folder), the newest first.
+pub(super) fn left_behind(home_dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut found: Vec<_> = installed(home_dir)?
+        .into_iter()
+        .filter(|version| !version.described)
+        .map(|version| version.folder.join(executable()))
+        .collect();
+    found.sort_by_key(|exe| std::cmp::Reverse(fs::metadata(exe).and_then(|m| m.modified()).ok()));
+    Ok(found)
 }
 
 pub fn select_folder(home_dir: &Path, folder: &Path) -> Result<()> {

@@ -1,5 +1,8 @@
 //! The builder's versioned CLI is the sole interface to the mod store.
-use crate::{game, players};
+use crate::{
+    game::{self, PageBuilder},
+    players,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
@@ -113,14 +116,22 @@ pub(super) fn run(
     expected: Option<&(PathBuf, PathBuf)>,
     deadline: Option<std::time::Instant>,
 ) -> Result<(Value, String)> {
-    let command = game::mod_command(home)?;
-    if let Some((profile, program)) = expected {
-        let active = crate::modpacks::editing(home)?;
-        ensure!(
-            command.get_program() == program.as_os_str() && &active == profile,
-            "The active game or profile changed. Reopen Mods before continuing."
-        );
-    }
+    let command = match expected {
+        // (the page's own: with no version installed, one a failed build left)
+        Some((profile, program)) => {
+            let active = crate::modpacks::editing(home)?;
+            let builder = match game::page_builder(home, &active, Some(program))? {
+                PageBuilder::Version(exe) | PageBuilder::LeftBehind(exe) => exe,
+                PageBuilder::None => bail!(game::NO_VERSION),
+            };
+            ensure!(
+                &builder == program && &active == profile,
+                "The active game or profile changed. Reopen Mods before continuing."
+            );
+            game::mod_command_for(home, &builder, &active)?
+        }
+        None => game::mod_command(home)?,
+    };
     let remaining = deadline.map_or(ACTION_TIMEOUT, |end| {
         end.saturating_duration_since(std::time::Instant::now())
     });
@@ -129,6 +140,7 @@ pub(super) fn run(
 }
 
 pub(super) const ACTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+pub(super) const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn command_timeout(words: &[OsString]) -> std::time::Duration {
     // (reads answer fast: a hung builder must not keep every button on the page disabled for the long action limit)
@@ -137,7 +149,7 @@ fn command_timeout(words: &[OsString]) -> std::time::Duration {
         Some(
             "installed" | "resolve" | "permissions" | "tags" | "settings" | "version-info"
             | "save-progress" | "save-progress-mark",
-        ) => std::time::Duration::from_secs(60),
+        ) => READ_TIMEOUT,
         Some("search" | "details") => std::time::Duration::from_secs(120),
         // (reading GameBanana's pages; an install or an adopt is the builder's download, the action's own time)
         Some("gamebanana") if !matches!(second, Some("install" | "adopt")) => {

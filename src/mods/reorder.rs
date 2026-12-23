@@ -4,7 +4,7 @@
 //! command that sets a place outright, so a move from place `from` to place `to` is `|to - from|` one-place steps of the
 //! same mod. Only the player's own mods are ordered: the built-in ones load first and keep their place.
 use super::{
-    Screen, Section,
+    Reach, Screen, Section,
     builder::{args, field},
     view::{has_code, loads_last},
 };
@@ -115,6 +115,7 @@ impl Screen {
         let row = self.rows.get(from)?;
         if self.section != Section::Installed
             || self.basic
+            || self.reach != Reach::Full
             || self.review.is_some()
             || from >= own
             || to >= own

@@ -109,6 +109,7 @@ struct Screen {
     catalog_icons: std::collections::HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
     /// The builder has no mod tools: local folder mods only (#284's basic mode).
     basic: bool,
+    reach: Reach,
     pending_permissions: Vec<trust::Grant>,
     rows: Vec<Value>,
     catalog: Vec<Value>,
@@ -185,6 +186,7 @@ impl Default for Screen {
             sort: online::Sort::default(),
             catalog_icons: Default::default(),
             basic: false,
+            reach: Reach::default(),
             deadline: None,
             pending_permissions: Vec::new(),
             rows: Vec::new(),
@@ -224,6 +226,20 @@ impl Default for Screen {
             overwriting: false,
         }
     }
+}
+
+/// How far the page goes with the profile's mods.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+enum Reach {
+    /// A version is installed: its builder does all of it.
+    #[default]
+    Full,
+    /// No version is installed: the mods are listed and switched by the builder a failed build left.
+    Switches,
+    /// No version is installed, and no builder that can list the mods: the launcher reads and switches the profile's
+    /// own list ([`local::listed`]).
+    /// `folders`: of a builder without mod tools, which has switches of its own and reads folders the list does not name.
+    OwnList { folders: bool },
 }
 
 enum Dependency {
@@ -329,6 +345,7 @@ impl Screen {
             source_names: self.source_names.clone(),
             source_keys: self.source_keys.clone(),
             code_changed: self.code_changed,
+            reach: self.reach,
             message: self.message.clone(),
             failed: self.failed,
             ..Default::default()
@@ -737,6 +754,12 @@ fn read_in_background(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>,
     let profile = crate::modpacks::editing(root).ok();
     let discover = action == "discover";
     let new_sources = action == "new-sources";
+    // (a change on disk is read as one: with no version, no builder that did not answer is asked again for it)
+    let read_as = match action {
+        "discover" => "discover",
+        "disk-refresh" => "disk-refresh",
+        _ => "installed",
+    };
     let mut read = {
         let mut state = screen.guard();
         state.words = Words { lang };
@@ -782,14 +805,7 @@ fn read_in_background(ui: &MainWindow, root: &Path, screen: &Arc<Mutex<Screen>>,
     let weak = ui.as_weak();
     let screen = Arc::clone(screen);
     std::thread::spawn(move || {
-        let _ = read.run_job(|state| {
-            state.act(
-                &root,
-                if discover { "discover" } else { "installed" },
-                "",
-                None,
-            )
-        });
+        let _ = read.run_job(|state| state.act(&root, read_as, "", None));
         let _ = weak.upgrade_in_event_loop(move |ui| {
             if JOBS.load(Ordering::Acquire) != job {
                 if new_sources {

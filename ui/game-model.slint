@@ -74,6 +74,11 @@ export global Game {
         return row.title + (row.subtitle == "" ? "" : " · " + row.subtitle) + row.copy-suffix;
     }
     in-out property <bool> first-run;
+    // The build that stopped had mods of the player's own on: its screen offers Mods.
+    in property <bool> problem-mods;
+    callback open-mods();
+    // That build is behind the Mods page, to go back to and try again.
+    in property <bool> build-waits;
     in-out property <string> build-space;
     in-out property <string> first-build-space;
     in-out property <bool> low-build-space;
