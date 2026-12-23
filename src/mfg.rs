@@ -399,6 +399,7 @@ fn official_by(
 pub(crate) fn fetch(url: &str, time: Duration) -> anyhow::Result<String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
+        .proxy(crate::proxy::current()?)
         .timeout_global(Some(time))
         .build()
         .into();

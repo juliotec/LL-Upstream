@@ -33,6 +33,7 @@ mod mods;
 mod players;
 mod preferences;
 mod progress;
+mod proxy;
 mod renderer;
 mod shell;
 mod storage;

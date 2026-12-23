@@ -19,13 +19,16 @@ const WORKERS: usize = 3;
 static NEXT_BATCH: AtomicI32 = AtomicI32::new(1);
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
-fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+fn agent(timeout: Duration) -> Option<ureq::Agent> {
+    let proxy = crate::proxy::current().ok()?;
+    let agent = ureq::Agent::config_builder()
         .max_redirects(0)
         .http_status_as_error(false)
+        .proxy(proxy)
         .timeout_global(Some(timeout))
         .build()
-        .into()
+        .into();
+    Some(agent)
 }
 
 /// A picture the launcher may fetch: on GameBanana's image host, over HTTPS, nothing else in its address.
@@ -59,7 +62,7 @@ fn fetch(agent: &ureq::Agent, url: &Url) -> Option<Pixels> {
 
 /// A preview fetched on its own (a mod installed before the list's picture came).
 pub(super) fn picture(url: &Url) -> Option<Pixels> {
-    fetch(&agent(Duration::from_secs(8)), url)
+    fetch(&agent(Duration::from_secs(8))?, url)
 }
 
 pub(crate) fn decode(bytes: &[u8], (width, height): (u32, u32)) -> Option<Pixels> {
@@ -179,7 +182,9 @@ impl Batch {
             let decoded = Arc::downgrade(&self.decoded);
             let id = self.id;
             std::thread::spawn(move || {
-                let agent = agent(Duration::from_secs(8));
+                let Some(agent) = agent(Duration::from_secs(8)) else {
+                    return;
+                };
                 for (index, url) in targets {
                     // Paging away drops the batch and leaves the rest of these requests unstarted.
                     if decoded.strong_count() == 0 {

@@ -160,12 +160,18 @@ fn not_open_why(forge: Option<&Value>) -> NotOpenWhy {
     }
 }
 
+fn request(url: &str) -> Result<ureq::RequestBuilder<ureq::typestate::WithoutBody>> {
+    let proxy = crate::proxy::current()?;
+    Ok(ureq::get(url)
+        .config()
+        .proxy(proxy)
+        .build()
+        .header("Accept", "application/json"))
+}
+
 /// A pull request's description from the forge (Beanstalk's list has none). Best effort: empty when it can't say.
 fn pull_body(number: u64) -> String {
-    let Ok(mut response) = ureq::get(&format!("{FORGE_PULLS}/{number}"))
-        .header("Accept", "application/json")
-        .call()
-    else {
+    let Ok(Ok(mut response)) = request(&format!("{FORGE_PULLS}/{number}")).map(|r| r.call()) else {
         return String::new();
     };
     response
@@ -181,10 +187,10 @@ fn pull_body(number: u64) -> String {
 
 /// Ask the forge why a number Beanstalk does not list is not open. Best effort: Unknown when it can't say.
 fn ask_why(number: u64) -> NotOpenWhy {
-    match ureq::get(&format!("{FORGE_PULLS}/{number}"))
-        .header("Accept", "application/json")
-        .call()
-    {
+    let Ok(request) = request(&format!("{FORGE_PULLS}/{number}")) else {
+        return NotOpenWhy::Unknown;
+    };
+    match request.call() {
         Ok(mut response) => response
             .body_mut()
             .with_config()
@@ -232,8 +238,7 @@ pub(super) fn latest(track: &str) -> Result<String> {
 }
 
 fn json_url(url: &str) -> Result<Value> {
-    let bytes = ureq::get(url)
-        .header("Accept", "application/json")
+    let bytes = request(url)?
         .call()?
         .body_mut()
         .with_config()
@@ -895,6 +900,14 @@ fn install_builder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pull_request_lists_go_through_the_proxy_set_in_windows() {
+        let asked = crate::proxy::tests::asked_of_proxy(|| {
+            assert!(json_url("https://pulls.invalid/list").is_err());
+        });
+        assert_eq!(asked, ["CONNECT pulls.invalid:443 HTTP/1.1"]);
+    }
 
     #[cfg(unix)]
     #[test]

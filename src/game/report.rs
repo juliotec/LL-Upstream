@@ -139,6 +139,7 @@ pub(super) fn send(preview: &str) -> Result<()> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .max_redirects(0)
         .http_status_as_error(false)
+        .proxy(crate::proxy::current()?)
         .timeout_global(Some(Duration::from_secs(20)))
         .build()
         .into();

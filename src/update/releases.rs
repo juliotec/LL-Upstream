@@ -68,7 +68,8 @@ static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| agent(ureq::config::IpFami
 /// wait out its own connect timeout, and a connection over IPv4 alone reaches the same server.
 static HTTP_V4: LazyLock<ureq::Agent> = LazyLock::new(|| agent(ureq::config::IpFamily::Ipv4Only));
 
-/// The connection itself failed (no answer, no route, the name did not resolve), as opposed to a server that answered.
+/// The connection itself failed (no answer, no route, the name did not resolve, the proxy refused), as opposed to a
+/// server that answered.
 fn not_reached(error: &ureq::Error) -> bool {
     matches!(
         error,
@@ -76,6 +77,7 @@ fn not_reached(error: &ureq::Error) -> bool {
             | ureq::Error::Io(_)
             | ureq::Error::HostNotFound
             | ureq::Error::ConnectionFailed
+            | ureq::Error::ConnectProxyFailed(_)
     )
 }
 
@@ -87,21 +89,27 @@ fn host(url: &str) -> &str {
         .unwrap_or(url)
 }
 
-/// One request: over IPv4 alone when the first try did not connect. A failure names the server and what to check, because
-/// "timeout: connect" alone says neither which of the launcher's servers cannot be reached nor what to change.
+/// One request: over IPv4 alone when the first try did not connect. A failure names the server, the proxy on the way
+/// and what to check, because "timeout: connect" alone says neither which of the launcher's servers cannot be reached
+/// nor what to change.
 fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
+    let proxy = crate::proxy::current()?;
     let send = |agent: &ureq::Agent| {
         agent
             .get(url)
+            .config()
+            .proxy(proxy.clone())
+            .build()
             .header("User-Agent", "LongshotLauncher")
             .call()
     };
     match send(&HTTP) {
         Err(first) if not_reached(&first) => match send(&HTTP_V4) {
             Err(second) if not_reached(&second) => Err(anyhow::anyhow!(
-                "Could not connect to {} ({first}; over IPv4 only: {second}). Check the internet connection, a VPN or proxy, and \
+                "Could not connect to {}{} ({first}; over IPv4 only: {second}). Check the internet connection, a VPN or proxy, and \
                  that a firewall or antivirus lets the launcher reach it.",
-                host(url)
+                host(url),
+                crate::proxy::named(proxy.as_ref(), url)
             )),
             other => Ok(other?),
         },
