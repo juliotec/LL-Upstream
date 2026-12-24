@@ -167,13 +167,24 @@ impl BuilderGrant {
         exe: &Path,
         profile: &Path,
         row: &Value,
-        permissions: Vec<String>,
+        mut permissions: Vec<String>,
         table: &Permissions,
     ) -> Result<Self> {
         ensure!(
             !permissions.is_empty(),
             "The builder reports no pending permission request."
         );
+        // (a yes given before was for the files as they were: with no hash of its own in the row, every unsafe one the
+        // mod requires is named, as an older builder's `allow` grants them all)
+        if !row["sha256"].is_string() {
+            for p in names(&row["trust"]["unsafe"]["required"]) {
+                if !permissions.iter().any(|named| named == p)
+                    && !(p == "exefs" && row["code_hash"].is_string())
+                {
+                    permissions.push(p.to_owned());
+                }
+            }
+        }
         Self::new(home, exe, profile, row, "", permissions, table)
     }
 
@@ -209,6 +220,15 @@ impl BuilderGrant {
             // (a mod the builder found copied into the folder, off and never switched since, is not one an `add` would
             // replace: its plan says so, with no `same_content` to give)
             if plan["id"] != id || (plan["same_content"] != true && plan["replaces"] != false) {
+                return Err(Unchecked.into());
+            }
+            // (the plan read the permissions with the hash: they are the ones the question shows, whatever the list
+            // says before and after. Not its `code`: that leaves out a mod's `sites.toml`, which `code_hash` covers)
+            let mut held = names(&plan["permissions"]);
+            let mut shown = names(&row["manifest"]["permissions"]["required"]);
+            held.sort_unstable();
+            shown.sort_unstable();
+            if held != shown {
                 return Err(Unchecked.into());
             }
             field(&plan, "sha256").to_owned()

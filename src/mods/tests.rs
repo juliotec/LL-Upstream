@@ -2455,6 +2455,65 @@ fn a_copied_mod_that_changed_since_the_list_was_read_is_not_asked_about() -> any
     Ok(())
 }
 
+/// The hash's own reading of a copied mod has the permissions the question shows, even when the list says the same
+/// before and after it. Its `code` is no measure: it leaves out a mod's own hook sites, which the list counts.
+#[cfg(unix)]
+#[test]
+fn a_copied_mod_is_asked_about_as_its_hash_was_read() -> anyhow::Result<()> {
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    fs::write(
+        profile.join("permissions.json"),
+        json!({"ok":true,"result":{"format":1,"permissions":[
+            {"name":"memory.read","risk":"unsafe","told":""},
+            {"name":"memory.write","risk":"unsafe","told":""}]}})
+        .to_string(),
+    )?;
+    let both = ["memory.read", "memory.write"];
+    let asked = |code_hash: Option<&str>, code: bool, permissions: &[&str]| {
+        // (one of the two allowed before, for the files the list read)
+        let row = json!({"id":"demo","name":"Copied","on":false,"path":"mods/copied","in_profile":true,
+            "manifest":{"permissions":{"required":both,"optional":[]}},"code_hash":code_hash,
+            "trust":{"asks":false,"unsafe":{"required":both,"missing":["memory.write"]}}});
+        fs::write(
+            profile.join("installed.json"),
+            json!({"ok":true,"result":{"mods":[row]}}).to_string(),
+        )?;
+        fs::write(
+            profile.join("plan.json"),
+            json!({"ok":true,"result":{"id":"demo","replaces":false,"same_content":false,
+                "sha256":"dc".repeat(32),"code":code,"permissions":permissions}})
+            .to_string(),
+        )?;
+        let mut screen = Screen::default();
+        screen.act(home, "installed", "", None)?;
+        screen.act(home, "toggle", "", None)?;
+        let args = &screen.review.as_ref().unwrap().args;
+        Ok::<_, anyhow::Error>(args.last().unwrap().clone())
+    };
+    // (an older builder's `mod allow` grants every unsafe one it requires, so both are named)
+    for (code_hash, code) in [(None, false), (None, true), (Some("sha256:ab"), false)] {
+        let named = asked(code_hash, code, &both)?;
+        assert!(
+            both.iter().all(|p| named.to_string_lossy().contains(p)),
+            "{named:?}"
+        );
+    }
+    for held in [
+        &["memory.read"][..],
+        &["memory.read", "memory.write", "exefs"],
+    ] {
+        let said = asked(None, false, held).map_err(|e| e.to_string());
+        assert!(
+            said.as_ref()
+                .is_err_and(|e| e.contains("could not be checked")),
+            "{held:?}: {said:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The same before Play, for a mod with code: its files change between the list and its hash.
 #[cfg(unix)]
 #[test]
