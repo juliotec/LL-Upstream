@@ -295,6 +295,7 @@ export component VersionsPage inherits Rectangle {
 
                 PageActionHeader {
                     page-width: root.width;
+                    actions-width: add-button.min-width + check-button.min-width + folder-button.min-width + 2 * self.gap;
                     text: Locale.t("Versions");
                     value: Game.version-rows.length > 0 ? Game.version-rows.length : "";
                     value-label: self.value + " " + Locale.t("versions");
@@ -316,14 +317,14 @@ export component VersionsPage inherits Rectangle {
                         }
                     }
 
-                    GameAction {
+                    check-button := GameAction {
                         icon: @image-url("icons/refresh.svg");
                         text: Game.checking ? Locale.t("Checking") : Locale.t("Check for updates");
                         compact: root.width < 1120px;
                         enabled: !Game.busy && !Game.checking && Game.version-rows.length > 0;
                         clicked => { Game.check-updates(); }
                     }
-                    GameAction {
+                    folder-button := GameAction {
                         icon: @image-url("icons/folder.svg");
                         text: Locale.t("Open versions folder");
                         compact: root.width < 1120px;
@@ -468,6 +469,8 @@ export component VersionsPage inherits Rectangle {
                             }
                             GameAction {
                                 text: Game.runtime-files-busy ? Locale.t("Checking the files…") : Locale.t("Add files you downloaded");
+                                constrain-width: true;
+                                compact: root.width < 960px;
                                 enabled: !Game.runtime-files-busy && !Game.busy && !Game.playing;
                                 clicked => { Game.add-runtime-files(); }
                             }
@@ -496,6 +499,7 @@ export component VersionsPage inherits Rectangle {
                 SideFooter {
                     GameAction {
                         text: root.update-and-play ? Locale.t("Update and play") : root.inspected >= 0 ? Locale.t("Play") + " " + root.entry.title : Locale.t("Build Longshot");
+                        constrain-width: true;
                         primary: true;
                         sidebar-action: true;
                         // (not while files are added to the cache: the play would build without them)

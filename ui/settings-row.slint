@@ -1,5 +1,5 @@
 import { Preferences } from "settings-model.slint";
-import { Ink, Locale, Pressable } from "widgets.slint";
+import { Ink, Locale, Pressable, Space } from "widgets.slint";
 
 export component Hint inherits Text {
     font-size: 13px;
@@ -41,7 +41,7 @@ export component OptionRow inherits HorizontalLayout {
         horizontal-stretch: 3;
         min-width: 0px;
         preferred-width: 0px;
-        spacing: 4px;
+        spacing: Space.help;
 
         HorizontalLayout {
             spacing: 10px;

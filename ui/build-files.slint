@@ -219,13 +219,14 @@ component BuildField inherits VerticalLayout {
     spacing: 5px;
     HorizontalLayout {
         spacing: 8px;
-        min-height: 40px;
+        // (a value of many lines makes its row higher)
+        min-height: max(40px, label.preferred-height, value.preferred-height);
         cross-axis-alignment: center;
-        Label {
+        label := Label {
             width: 92px;
             text: root.name;
         }
-        VerticalLayout {
+        value := VerticalLayout {
             min-width: 0px;
             horizontal-stretch: 1;
             spacing: 5px;
@@ -664,6 +665,7 @@ export component FilesStep inherits Rectangle {
                                         }
                                         if Game.tools-failed: GameAction {
                                             text: Locale.t("Retry download");
+                                            constrain-width: true;
                                             quiet: true;
                                             clicked => { Game.prepare-tools(); }
                                         }
@@ -697,6 +699,7 @@ export component FilesStep inherits Rectangle {
                                     padding-top: 8px;
                                     GameAction {
                                         text: Locale.t("Data and cache folders");
+                                        constrain-width: true;
                                         icon: @image-url("icons/folder.svg");
                                         quiet: true;
                                         muted: true;

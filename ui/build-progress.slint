@@ -251,6 +251,8 @@ export component BuildProgress inherits Rectangle {
                             padding-top: 10px;
                             GameAction {
                                 text: Locale.t("Show build log") + "  ›";
+                                constrain-width: true;
+                                compact: root.width < 960px;
                                 align-left: true;
                                 quiet: true;
                                 clicked => { Game.show-log = true; }
@@ -306,6 +308,8 @@ export component BuildProgress inherits Rectangle {
 
                     GameAction {
                         text: Locale.t("Save local diagnostics");
+                        constrain-width: true;
+                        compact: root.width < 960px;
                         quiet: true;
                         clicked => { BuildReport.save-diagnostic(); }
                     }
@@ -316,6 +320,8 @@ export component BuildProgress inherits Rectangle {
                 }
                 if root.problem && !BuildReport.can-report: GameAction {
                     text: Locale.t("Save local diagnostics");
+                    constrain-width: true;
+                    compact: root.width < 960px;
                     clicked => { BuildReport.save-diagnostic(); }
                 }
                 if Game.step == GameStep.building && root.can-play: VerticalLayout {

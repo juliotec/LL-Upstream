@@ -108,7 +108,8 @@ component Category inherits Rectangle {
     in property <string> detail;
     in property <bool> selected;
     callback clicked;
-    height: 54px;
+    // (a long name takes a second line, and its card grows with it)
+    height: max(54px, words.preferred-height + 2 * 8px);
     border-radius: 10px;
     background: root.selected || key.hovered ? Ink.selected : transparent;
     border-width: (Ink.focus-visible && key.has-focus) ? 3px : 1px;
@@ -130,17 +131,21 @@ component Category inherits Rectangle {
             background: root.selected ? Ink.mustard : Ink.muted;
         }
 
-        VerticalLayout {
+        words := VerticalLayout {
+            horizontal-stretch: 1;
             alignment: center;
 
             Text {
+                min-width: 0px;
                 text: root.label;
                 color: Ink.text;
                 font-size: 16px;
                 font-weight: 700;
+                wrap: word-wrap;
             }
 
             Hint {
+                min-width: 0px;
                 text: root.detail;
                 overflow: elide;
                 wrap: no-wrap;

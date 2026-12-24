@@ -201,11 +201,12 @@ export component SavePage inherits HorizontalLayout {
         padding-bottom: root.details ? 24px : 0px;
         if !root.details: PageActionHeader {
             page-width: root.width;
+            actions-width: new-button.min-width + import-button.min-width + folder-button.min-width + 2 * self.gap;
             text: Locale.t("Saves");
             value: Players.slots.length;
             value-label: self.value + " " + Locale.t("saves");
 
-            GameAction {
+            new-button := GameAction {
                 icon: @image-url("icons/plus.svg");
                 text: Locale.t("New save");
                 primary: true;
@@ -214,7 +215,7 @@ export component SavePage inherits HorizontalLayout {
                 clicked => { Players.action("new-save",""); }
             }
 
-            GameAction {
+            import-button := GameAction {
                 icon: @image-url("icons/upload.svg");
                 text: Locale.t("Import");
                 compact: root.width < 1120px;
@@ -222,7 +223,7 @@ export component SavePage inherits HorizontalLayout {
                 clicked => { Players.action("import-menu",""); }
             }
 
-            GameAction {
+            folder-button := GameAction {
                 icon: @image-url("icons/folder.svg");
                 text: Locale.t("Open save folder");
                 compact: root.width < 1120px;
@@ -405,6 +406,7 @@ export component SavePage inherits HorizontalLayout {
 
                 GameAction {
                     text: root.has-save ? Locale.t("Continue from here") : Locale.t("Select new save");
+                    constrain-width: true;
                     primary: true;
                     sidebar-action: true;
                     enabled: !Players.busy;

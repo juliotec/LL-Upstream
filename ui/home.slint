@@ -185,7 +185,10 @@ component Fact inherits Rectangle {
         alignment: start;
         padding-top: 14px;
         spacing: 8px;
-        Kicker { text: root.label; }
+        Kicker {
+            text: root.label;
+            overflow: elide;
+        }
         FactValue {
             text: root.value;
             color: root.value-color;
@@ -232,11 +235,16 @@ component UpdateFact inherits Rectangle {
         alignment: start;
         padding-top: 14px;
         spacing: 8px;
-        Kicker { text: Locale.t("Update").to-uppercase(); }
-        HorizontalLayout {
+        Kicker {
+            text: Locale.t("Update").to-uppercase();
+            overflow: elide;
+        }
+        // (the link goes under the words where both don't fit; the user of this component sets its width)
+        FlexboxLayout {
             alignment: start;
             cross-axis-alignment: center;
-            spacing: 7px;
+            spacing-horizontal: 7px;
+            spacing-vertical: 4px;
             FactValue {
                 text: Game.checking ? Locale.t("Checking") + "…" : Game.last-version-check == ""
                     ? Locale.t("Not checked yet")
@@ -245,13 +253,13 @@ component UpdateFact inherits Rectangle {
                 min-width: 0px;
             }
             VerticalLayout {
-                width: check-link.preferred-width;
+                width: min(check-link.preferred-width, root.width);
                 check-link := Text {
                     private property <bool> available: !Game.checking && !Game.busy;
                     text: Game.last-version-check == "" ? Locale.t("Check now") : Locale.t("Check again?");
                     font-size: 14px;
                     color: !self.available ? Ink.muted : key.hovered || key.has-focus ? Ink.text : Ink.gold;
-                    width: self.preferred-width;
+                    wrap: word-wrap;
                     forward-focus: key;
                     accessible-role: button;
                     accessible-label: self.text;
@@ -598,28 +606,32 @@ export component HomePage inherits Rectangle {
                 wrap: word-wrap;
             }
 
-            HorizontalLayout {
+            // (its buttons go under the title where the panel is too narrow for both on one line)
+            FlexboxLayout {
                 spacing: 6px;
+                alignment: space-between;
                 cross-axis-alignment: center;
 
                 PanelTitle {
                     text: Locale.t("News");
                     font-size: 28px;
-                    horizontal-stretch: 1;
                 }
 
-                Action {
-                    width: self.min-width;
-                    quiet: true;
-                    size: 14px;
-                    label: Locale.t("All posts") + "  ↗";
-                    clicked => { Shell.open-posts(); }
-                }
-                if root.narrow: Action {
-                    quiet: true;
-                    size: 14px;
-                    label: Locale.t("Close");
-                    clicked => { Shell.news-open = false; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Action {
+                        width: self.min-width;
+                        quiet: true;
+                        size: 14px;
+                        label: Locale.t("All posts") + "  ↗";
+                        clicked => { Shell.open-posts(); }
+                    }
+                    if root.narrow: Action {
+                        quiet: true;
+                        size: 14px;
+                        label: Locale.t("Close");
+                        clicked => { Shell.news-open = false; }
+                    }
                 }
             }
         }

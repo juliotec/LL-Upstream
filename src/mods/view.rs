@@ -2524,9 +2524,10 @@ mod settings_page_tests {
             delta_y: -600.,
         });
         slint::platform::update_timers_and_animations();
+        // (short of the scrollbar, where a click scrolls the page)
         let (at, index) = (300..760)
             .step_by(10)
-            .flat_map(|y| (200..1200).step_by(10).map(move |x| (x, y)))
+            .flat_map(|y| (200..790).step_by(10).map(move |x| (x, y)))
             .map(|(x, y)| slint::LogicalPosition::new(x as f32, y as f32))
             .find_map(|at| row_at(&window, &pressed, at).map(|i| (at, i)))
             .expect("a switch on the page");
@@ -3298,6 +3299,497 @@ mod settings_page_tests {
                 (name - control).abs() <= 4,
                 "{kind} (a ? beside its name: {more}): name {top}..{bottom}, control {c_top}..{c_bottom}"
             );
+            ui.hide().unwrap();
+        }
+    }
+
+    /// A text the page shows, and where its words are drawn (its box can be higher and wider).
+    #[derive(Debug)]
+    struct Shown {
+        text: String,
+        left: f32,
+        right: f32,
+        top: f32,
+        bottom: f32,
+        /// What shows of a scrolled page it is on, top and bottom.
+        view: (f32, f32),
+        /// The right edge of what cuts it off: that page, or its card or panel.
+        edge: f32,
+        /// How much of it its own box cuts off, with no "…" to say so.
+        lost: f32,
+    }
+
+    /// Texts drawn over another, a line for each two, and texts cut off: by their own box, or past the right edge of the
+    /// page they are on.
+    fn out_of_place(texts: &[Shown]) -> Vec<String> {
+        let mut faults = Vec::new();
+        for (i, a) in texts.iter().enumerate() {
+            if a.right > a.edge + 0.6 {
+                faults.push(format!("{} px past its panel: {a:?}", a.right - a.edge));
+            }
+            if a.lost > 0.6 {
+                faults.push(format!("{} px cut off by its box: {a:?}", a.lost));
+            }
+            for b in &texts[i + 1..] {
+                let across = a.right.min(b.right) - a.left.max(b.left);
+                let top = a.top.max(b.top).max(a.view.0).max(b.view.0);
+                let bottom = a.bottom.min(b.bottom).min(a.view.1).min(b.view.1);
+                if across > 0.6 && bottom - top > 0.6 {
+                    faults.push(format!("{} px of {a:?} over {b:?}", bottom - top));
+                }
+            }
+        }
+        faults
+    }
+
+    /// The texts the page shows, each as wide as its words or, cut short, its box; and how much wider than its view
+    /// the widest scrolled content is (but for the header's tabs, which scroll sideways).
+    fn shown_texts(window: &Rc<MinimalSoftwareWindow>) -> (Vec<Shown>, f32) {
+        use i_slint_core::item_rendering::RenderText;
+        use i_slint_core::item_tree::ParentItemTraversalMode;
+        use i_slint_core::items::{Clip, ComplexText, Flickable, ItemRef, SimpleText};
+        use i_slint_core::items::{TextHorizontalAlignment, TextVerticalAlignment};
+        use i_slint_core::items::{TextOverflow, TextWrap};
+        use i_slint_core::layout::Orientation;
+        let adapter: Rc<dyn WindowAdapter> = window.clone();
+        let page = i_slint_core::window::WindowInner::from_pub(window.window()).component();
+        let (mut texts, mut sideways) = (Vec::new(), 0f32);
+        i_slint_core::item_tree::ItemRc::new_root(page).visit_descendants(|item| {
+            let place = item.geometry();
+            if let Some(view) = ItemRef::downcast_pin::<Flickable>(item.borrow())
+                && item.map_to_window(place.origin).y >= 76.
+            {
+                sideways = sideways.max(view.content_width().get() - place.size.width);
+            }
+            macro_rules! text_of {
+                ($kind:ty) => {
+                    ItemRef::downcast_pin::<$kind>(item.borrow()).map(|t| {
+                        (
+                            t.text().to_string(),
+                            t.horizontal_alignment(),
+                            t.vertical_alignment(),
+                            RenderText::wrap(t.as_ref()) == TextWrap::NoWrap
+                                && RenderText::overflow(t.as_ref()) == TextOverflow::Clip,
+                        )
+                    })
+                };
+            }
+            if let Some((text, across, down, one_line)) =
+                text_of!(ComplexText).or_else(|| text_of!(SimpleText))
+                && item.is_visible()
+                && !text.is_empty()
+            {
+                let at = item.map_to_window(place.origin);
+                let needs = |orientation, other| {
+                    item.borrow()
+                        .as_ref()
+                        .layout_info(orientation, other, &adapter, item)
+                        .preferred
+                };
+                let height = needs(Orientation::Vertical, place.size.width);
+                let words = needs(Orientation::Horizontal, -1.);
+                let width = words.min(place.size.width);
+                // (words that wrap or end in "…" need some room too)
+                let lost = if one_line || width < 1. {
+                    words - width
+                } else {
+                    0.
+                };
+                let left = at.x
+                    + match across {
+                        TextHorizontalAlignment::Center => (place.size.width - width) / 2.,
+                        TextHorizontalAlignment::Right => place.size.width - width,
+                        _ => 0.,
+                    };
+                let top = at.y
+                    + match down {
+                        TextVerticalAlignment::Center => (place.size.height - height) / 2.,
+                        TextVerticalAlignment::Bottom => place.size.height - height,
+                        _ => 0.,
+                    };
+                let (mut view, mut edge) = ((f32::MIN, f32::MAX), f32::MAX);
+                let mut seen = (left, left + width);
+                let mut around = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+                while let Some(outer) = around {
+                    if ItemRef::downcast_pin::<Flickable>(outer.borrow()).is_some()
+                        || ItemRef::downcast_pin::<Clip>(outer.borrow()).is_some_and(|c| c.clip())
+                    {
+                        let shows = outer.geometry();
+                        let corner = outer.map_to_window(shows.origin);
+                        let (top, right) = (corner.y, corner.x + shows.size.width);
+                        view = (view.0.max(top), view.1.min(top + shows.size.height));
+                        if top >= 76. {
+                            edge = edge.min(right);
+                        } else {
+                            // (the header's tabs scroll sideways)
+                            seen = (seen.0.max(corner.x), seen.1.min(right));
+                        }
+                    }
+                    around = outer.parent_item(ParentItemTraversalMode::StopAtPopups);
+                }
+                texts.push(Shown {
+                    view,
+                    edge,
+                    lost,
+                    text,
+                    left: seen.0,
+                    right: seen.1.max(seen.0),
+                    top,
+                    bottom: top + height,
+                });
+            }
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+        (texts, sideways)
+    }
+
+    /// Help, or a value, of many lines in any column of the page.
+    const MANY_LINES: &str = "How long the light goes on once you put the lantern away, before it \
+        fades out, and then more words, so that it takes many lines in any column of the page.";
+
+    /// A changed setting with everything on its row: "?", a badge and Reset.
+    fn full_row(label: &str, kind: &str, help: &str) -> crate::ModSetting {
+        let mut row = laid_out_row(label, kind, "0");
+        row.help = help.into();
+        row.detail = MANY_LINES.into();
+        row.badge = "Experimental".into();
+        row.is_default = false;
+        row.marked = true;
+        // (its control's own text, which nothing may run under)
+        row.shown = "4".into();
+        row.options = ModelRc::from([slint::SharedString::from("The value picked")].as_slice());
+        row
+    }
+
+    /// Rows whose names, help and values take many lines, short ones between them.
+    fn long_rows() -> Vec<crate::ModSetting> {
+        let name = "Experimental: Turn the view back slowly when the lantern goes out";
+        let mut value = laid_out_row("Oil", "field", "");
+        value.editable = false;
+        value.shown = MANY_LINES.into();
+        value.help = MANY_LINES.into();
+        let mut amount = full_row("Amount", "slider", "How much.");
+        amount.shown = MANY_LINES.into();
+        let mut rows = vec![
+            full_row("Light", "toggle", MANY_LINES),
+            laid_out_row("Lamp", "toggle", "false"),
+            full_row(name, "slider", "The view turns back by itself."),
+            full_row(name, "choice", MANY_LINES),
+            amount,
+            value,
+            laid_out_row("Last", "toggle", "false"),
+        ];
+        rows[0].heading = "Light".into();
+        rows[3].heading = "Camera".into();
+        rows
+    }
+
+    /// `laid_out_page` in a window `width` wide, and high enough to show every row.
+    fn high_page(
+        rows: Vec<crate::ModSetting>,
+        width: u32,
+    ) -> (MainWindow, Rc<MinimalSoftwareWindow>) {
+        let (ui, window, _) = laid_out_page(rows, false);
+        window.set_size(slint::PhysicalSize::new(width, 3000));
+        slint::platform::update_timers_and_animations();
+        (ui, window)
+    }
+
+    #[test]
+    fn no_text_of_a_laid_out_page_is_drawn_over_another() {
+        let mut faults = Vec::new();
+        for width in [900, 1000, 1190, 1280, 1400, 1920] {
+            let (ui, window) = high_page(long_rows(), width);
+            // (the first setting's "?" open: its long text under its long help)
+            let (texts, _) = shown_texts(&window);
+            let more = texts.iter().find(|t| t.text == "?").expect("a ?");
+            let at = slint::LogicalPosition::new(
+                (more.left + more.right) / 2.,
+                (more.top + more.bottom) / 2.,
+            );
+            click(&window, at);
+            let (texts, _) = shown_texts(&window);
+            let long = texts.iter().filter(|t| t.text == MANY_LINES).count();
+            assert_eq!(long, 6, "three helps, the open ?'s text and two values");
+            for fault in out_of_place(&texts) {
+                faults.push(format!("{width} wide: {fault}"));
+            }
+            ui.hide().unwrap();
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    /// Pages with a side panel or a row of buttons by their title, as narrow as a page gets (Home as the window, the
+    /// others 900 px), in languages with long words for them.
+    #[test]
+    fn no_text_of_a_narrow_page_is_drawn_over_another() {
+        use crate::{Game, GameStep, Page};
+        let mut faults = Vec::new();
+        for (page, language, width) in [
+            (Page::Home, "de", 900),
+            (Page::Home, "fr", 900),
+            (Page::Home, "en-US", 440),
+            (Page::Home, "de", 440),
+            (Page::Home, "fr", 440),
+            (Page::Home, "fr", 520),
+            (Page::Mods, "de", 900),
+            (Page::Mods, "ru", 900),
+            (Page::Mods, "pt-BR", 900),
+            (Page::Versions, "de", 900),
+            (Page::Versions, "fr", 900),
+            (Page::Saves, "fr", 900),
+            (Page::Saves, "ru", 900),
+            (Page::Profiles, "es", 900),
+            (Page::Build, "en-US", 900),
+            (Page::Build, "pl", 900),
+            (Page::Settings, "ru", 900),
+        ] {
+            let _ = slint::platform::set_platform(Box::new(TestDisplay));
+            let ui = MainWindow::new().unwrap();
+            let window = WINDOW.with(|w| w.borrow().clone()).unwrap();
+            window.set_size(slint::PhysicalSize::new(width, 800));
+            let locale = ui.global::<crate::Locale>();
+            locale.set_language(language.into());
+            crate::i18n::bind_messages(&locale);
+            ui.global::<Mods>().set_own_count(3);
+            if language == "pt-BR" {
+                // (Add mods, whose three buttons leave no room for its title there)
+                ui.global::<Mods>().set_section("discover".into());
+            }
+            let game = ui.global::<Game>();
+            game.set_step(GameStep::Files);
+            if language == "de" {
+                // (Home's "Checked: 2h ago." and its longer link)
+                game.set_last_version_check("before".into());
+                game.on_version_check_age(|_, _| 125);
+            }
+            let players = ui.global::<crate::Players>();
+            let player = crate::PlayerRow {
+                id: "one".into(),
+                name: "One".into(),
+                mod_count: 4,
+                save_count: 3,
+                ..Default::default()
+            };
+            players.set_profiles(ModelRc::from([player].as_slice()));
+            let left_out = crate::LeftOutModule::default();
+            let version = crate::VersionRow {
+                id: "one".into(),
+                title: "A pull request with a long title".into(),
+                left_out: ModelRc::from([left_out].as_slice()),
+                ..Default::default()
+            };
+            game.set_version_rows(ModelRc::from([version].as_slice()));
+            game.set_selected(0);
+            game.set_inspected_index(0);
+            game.set_build_space(MANY_LINES.into());
+            game.set_requirements(MANY_LINES.into());
+            game.set_tools_note(MANY_LINES.into());
+            game.set_tools_failed(true);
+            ui.set_page(page);
+            ui.show().unwrap();
+            slint::platform::update_timers_and_animations();
+            let (texts, sideways) = shown_texts(&window);
+            assert!(
+                texts.len() > 10,
+                "{page:?}, {language}, {width} wide: {texts:?}"
+            );
+            for fault in out_of_place(&texts) {
+                faults.push(format!("{page:?}, {language}, {width} wide: {fault}"));
+            }
+            // (two lines at most: beside its link it was broken letter by letter)
+            if let Some(t) = texts.iter().find(|t| t.text == "Not checked yet")
+                && t.bottom - t.top > 50.
+            {
+                faults.push(format!(
+                    "{page:?}, {language}, {width} wide: broken up: {t:?}"
+                ));
+            }
+            if sideways > 0.6 {
+                faults.push(format!(
+                    "{page:?}, {language}, {width} wide: {sideways} px past a panel"
+                ));
+            }
+            ui.hide().unwrap();
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    /// The step of a failed build: its panel's buttons are as wide as the panel.
+    #[test]
+    fn the_buttons_of_a_failed_build_stay_inside_their_panel() {
+        use crate::{BuildReport, Game, GameStep, Page};
+        for can_report in [false, true] {
+            for language in ["nl", "ru"] {
+                let _ = slint::platform::set_platform(Box::new(TestDisplay));
+                let ui = MainWindow::new().unwrap();
+                let window = WINDOW.with(|w| w.borrow().clone()).unwrap();
+                window.set_size(slint::PhysicalSize::new(900, 800));
+                let locale = ui.global::<crate::Locale>();
+                locale.set_language(language.into());
+                crate::i18n::bind_messages(&locale);
+                ui.global::<BuildReport>().set_can_report(can_report);
+                ui.global::<Game>().set_step(GameStep::Problem);
+                ui.set_page(Page::Build);
+                ui.show().unwrap();
+                slint::platform::update_timers_and_animations();
+                let label = locale.invoke_t("Save local diagnostics".into());
+                let (texts, _) = shown_texts(&window);
+                let mut buttons = texts.iter().filter(|t| t.text == label.as_str());
+                let button = buttons.next().expect("the button");
+                // (the panel's edge is 16 px from the window's, and its padding as wide)
+                assert!(button.right <= 900. - 32., "{language}: {button:?}");
+                ui.hide().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_word_or_heading_does_not_make_a_laid_out_page_wider_than_its_panel() {
+        let word = "Laternenhelligkeitsvoreinstellungsauswahlliste";
+        let mut heading = laid_out_row("Lamp", "toggle", "false");
+        heading.heading = "A heading that a mod wrote as a whole sentence, "
+            .repeat(3)
+            .into();
+        let mut faults = Vec::new();
+        for (what, row) in [
+            ("a word", full_row(word, "choice", "One word.")),
+            (
+                "a word in the help",
+                full_row("Lamp", "choice", &word.repeat(3)),
+            ),
+            ("a heading", heading),
+        ] {
+            for width in [900, 1280, 1920] {
+                let (ui, window) = high_page(vec![row.clone()], width);
+                let (texts, sideways) = shown_texts(&window);
+                if sideways > 0.6 {
+                    faults.push(format!(
+                        "{what}, {width} wide: {sideways} px past its panel"
+                    ));
+                }
+                for fault in out_of_place(&texts) {
+                    faults.push(format!("{what}, {width} wide: {fault}"));
+                }
+                ui.hide().unwrap();
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    /// The page of a mod that lays none of its settings out.
+    #[test]
+    fn a_long_word_or_value_does_not_make_a_plain_page_wider_than_its_panel() {
+        let mut value = laid_out_row("Oil", "field", "");
+        value.editable = false;
+        value.shown = MANY_LINES.into();
+        let word = "Laternenhelligkeitsvoreinstellungsauswahlliste".repeat(2);
+        let mut amount = laid_out_row("Amount", "slider", "0");
+        amount.shown = MANY_LINES.into();
+        let mut help = laid_out_row("Lamp", "toggle", "false");
+        help.help = word.as_str().into();
+        for row in [value, amount, help, laid_out_row(&word, "toggle", "false")] {
+            for width in [900, 1280] {
+                let (ui, window) = high_page(vec![row.clone()], width);
+                ui.global::<Mods>().set_settings_laid_out(false);
+                slint::platform::update_timers_and_animations();
+                let (texts, sideways) = shown_texts(&window);
+                assert!(sideways <= 0.6, "{width} wide: {sideways} px, {texts:?}");
+                assert_eq!(out_of_place(&texts), Vec::<String>::new());
+                ui.hide().unwrap();
+            }
+        }
+    }
+
+    /// The status beside the title comes with the first mod switched while the game runs.
+    #[test]
+    fn the_mods_do_not_move_when_one_is_switched_while_the_game_runs() {
+        // (with a build that waits for the player its button is there too: the header at its fullest)
+        for (language, build_waits) in [
+            ("en-US", false),
+            ("de", false),
+            ("fr", false),
+            ("en-US", true),
+            ("de", true),
+            ("fr", true),
+        ] {
+            for width in [900, 1100, 1280, 1500] {
+                let _ = slint::platform::set_platform(Box::new(TestDisplay));
+                let ui = MainWindow::new().unwrap();
+                let window = WINDOW.with(|w| w.borrow().clone()).unwrap();
+                window.set_size(slint::PhysicalSize::new(width, 800));
+                let locale = ui.global::<crate::Locale>();
+                locale.set_language(language.into());
+                crate::i18n::bind_messages(&locale);
+                let m = ui.global::<Mods>();
+                let mods = [crate::ModRow {
+                    name: "Lantern".into(),
+                    ..Default::default()
+                }];
+                m.set_own_count(1);
+                m.set_own_rows(ModelRc::from(mods.as_slice()));
+                m.set_active_profile("default".into());
+                m.set_playing_profile("default".into());
+                let game = ui.global::<crate::Game>();
+                game.set_version_rows(ModelRc::from([crate::VersionRow::default()].as_slice()));
+                game.set_playing(true);
+                game.set_build_waits(build_waits);
+                ui.set_page(crate::Page::Mods);
+                ui.show().unwrap();
+                slint::platform::update_timers_and_animations();
+                let place = || {
+                    let (texts, _) = shown_texts(&window);
+                    let mut rows = texts.iter().filter(|t| t.text == "Lantern");
+                    let top = rows.next().expect("the mod's row").top;
+                    (top, texts)
+                };
+                let (before, texts) = place();
+                let changed = [slint::SharedString::from("lantern")];
+                m.set_changed_switches(ModelRc::from(changed.as_slice()));
+                slint::platform::update_timers_and_animations();
+                let (after, with_status) = place();
+                assert_eq!(with_status.len(), texts.len() + 1, "the status is shown");
+                assert_eq!(after, before, "{language}, {width} wide");
+                assert!(
+                    after < 350.,
+                    "{language}, {width} wide: the list at {after}"
+                );
+                let faults = out_of_place(&with_status);
+                assert!(faults.is_empty(), "{language}, {width} wide: {faults:?}");
+                ui.hide().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_on_a_laid_out_page_moves_when_a_setting_is_changed() {
+        for width in [900, 1280] {
+            let mut rows = long_rows();
+            for row in &mut rows {
+                row.is_default = true;
+                row.marked = false;
+            }
+            let (ui, window) = high_page(rows.clone(), width);
+            // (every text but Reset, which only a changed setting has)
+            let places = || {
+                let (texts, _) = shown_texts(&window);
+                let (resets, others): (Vec<_>, Vec<_>) =
+                    texts.into_iter().partition(|t| t.text == "Reset");
+                let others: Vec<_> = others
+                    .into_iter()
+                    .map(|t| (t.text, t.left, t.top, t.bottom))
+                    .collect();
+                (resets.len(), others)
+            };
+            let (resets, before) = places();
+            assert_eq!(resets, 0, "no Reset at its default");
+            rows[2].is_default = false;
+            rows[2].marked = true;
+            show_settings(&ui.global::<Mods>(), rows, Some(2));
+            slint::platform::update_timers_and_animations();
+            let (resets, after) = places();
+            assert_eq!(resets, 1, "the changed setting's Reset");
+            assert_eq!(after, before, "{width} wide");
             ui.hide().unwrap();
         }
     }

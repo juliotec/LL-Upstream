@@ -18,8 +18,9 @@ import {
     SideCard,
     Page,
     Typography,
+    Space,
 } from "widgets.slint";
-import { PanelTitle, Note, Label, Rule, SideFooter, GameAction, HeaderStatus, ListCard, Fact, EmptyStateCard, EmptyKind } from "game-controls.slint";
+import { PanelTitle, Note, Label, Rule, SideFooter, GameAction, ListCard, Fact, EmptyStateCard, EmptyKind } from "game-controls.slint";
 import { Game } from "game-model.slint";
 import { Shell } from "shell-model.slint";
 import { MoreButton } from "more-button.slint";
@@ -340,6 +341,7 @@ export component ModTag inherits Rectangle {
     border-color: root.warn ? Ink.russet : Ink.line;
 
     tag-text := Text {
+        width: min(self.preferred-width, root.width - 18px);
         text: root.text;
         color: root.warn ? Ink.gold : Ink.sand;
         font-size: 12px;
@@ -1860,8 +1862,10 @@ component SettingControl inherits HorizontalLayout {
                 }
             }
 
+            // (a mod's own words can be long: they are cut short, and the slider keeps its room)
             Text {
                 min-width: 56px;
+                overflow: elide;
                 text: slider.value-text;
                 color: Ink.text;
                 font-size: 15px;
@@ -1894,19 +1898,52 @@ component SettingControl inherits HorizontalLayout {
             label: root.setting.label;
         }
         if !root.setting.editable && !root.setting.read-only && root.setting.shown != ""
-            && root.setting.kind != "toggle" && root.setting.kind != "choice": Text {
-            text: root.setting.shown;
-            color: Ink.sand;
-            wrap: word-wrap;
-            min-height: 44px;
-            vertical-alignment: center;
+            && root.setting.kind != "toggle" && root.setting.kind != "choice": VerticalLayout {
+            // (its first line beside its name's)
+            padding-top: 12px;
+            padding-bottom: 12px;
+            Text {
+                text: root.setting.shown;
+                color: Ink.sand;
+                wrap: word-wrap;
+                min-width: 0px;
+            }
         }
     }
 }
 
+// A button on a name's line: it reaches over the line, which is only as tall as the name, up to the help under it, so that
+// the help stays near its name.
+component NameAction inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> enabled: true;
+    in property <bool> selected;
+    in property <length> size: 13px;
+    // (0: as wide as its label)
+    in property <length> fixed-width;
+    callback clicked();
+    width: root.fixed-width > 0px ? root.fixed-width : action.min-width;
+    height: 28px;
+
+    action := Action {
+        y: (parent.height - self.height) / 2;
+        width: root.width;
+        height: 36px;
+        label: root.label;
+        accessible-label: root.description;
+        constrain-width: root.fixed-width > 0px;
+        quiet: true;
+        selected: root.selected;
+        enabled: root.enabled;
+        size: root.size;
+        clicked => { root.clicked(); }
+    }
+}
+
 // One row of a laid-out settings page: its heading when it starts a run, a bar when it is changed from its default; its
-// name, "?" (the rest of its help), its badge and its Reset on the left, its control in the one column on the right, or under them
-// (`stacked`) where the page is too narrow for both.
+// name, "?" (the rest of its help) and its Reset, its badge and its help on the left, its control in the one column on the
+// right, or under them (`stacked`) where the page is too narrow for both.
 component LaidOutSetting inherits VerticalLayout {
     in property <ModSetting> setting;
     in property <int> index;
@@ -1918,15 +1955,18 @@ component LaidOutSetting inherits VerticalLayout {
     in-out property <string> draft-pad;
     callback more();
     private property <string> heading: root.show-tests ? root.setting.heading-tests : root.setting.heading;
-    padding-bottom: 12px;
-    spacing: 6px;
+    padding-bottom: Space.setting;
+    spacing: Space.heading;
 
+    // (every text may be narrower than its longest word, which then breaks: the page is never wider than its panel)
     if root.heading != "": VerticalLayout {
-        padding-top: root.index == 0 ? 0px : 10px;
-        spacing: 6px;
+        padding-top: root.index == 0 ? 0px : Space.group;
+        spacing: Space.heading;
         Kicker {
             text: root.heading;
             color: Ink.sand;
+            wrap: word-wrap;
+            min-width: 0px;
         }
         Rectangle {
             height: 1px;
@@ -1944,47 +1984,66 @@ component LaidOutSetting inherits VerticalLayout {
             background: root.setting.marked ? Ink.sand : transparent;
         }
 
-        // (one control, in the cell beside the text or in the one under it: made anew when the window is resized, it would
-        // lose what is typed in it, its focus and its cursor)
-        GridLayout {
-            spacing-horizontal: 12px;
-            spacing-vertical: 7px;
+        // (placed by hand, not by a GridLayout: in a row made by `for`, that one works its height out with the texts as
+        // wide as the whole row, so a help text beside a control got too few lines and ran into the next row)
+        body := Rectangle {
+            horizontal-stretch: 1;
+            height: root.stacked ? words.height + Space.control + control.height : max(words.height, control.height);
 
-            VerticalLayout {
-                row: 0;
-                col: 0;
-                horizontal-stretch: 1;
+            words := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: root.stacked ? body.width : body.width - control.width - Space.control;
+                height: self.preferred-height;
+                // (the name's first line in the middle of the control beside it)
+                padding-top: root.stacked ? 0px : 8px;
                 alignment: start;
-                spacing: 3px;
+                spacing: Space.help;
 
-                // (as tall as a list or a box, whose middle is its name's: with a "?" beside it or not)
                 HorizontalLayout {
-                    min-height: 44px;
                     spacing: 8px;
-                    cross-axis-alignment: center;
                     alignment: start;
+                    cross-axis-alignment: start;
 
-                    Text {
-                        text: root.setting.label;
-                        color: Ink.text;
-                        font-weight: 700;
-                        font-size: 16px;
-                        wrap: word-wrap;
-                        vertical-alignment: center;
+                    // (a line as tall as the buttons beside it; no min-height here, which would hold a longer name to it)
+                    VerticalLayout {
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        Text {
+                            text: root.setting.label;
+                            color: Ink.text;
+                            font-weight: 700;
+                            font-size: 16px;
+                            wrap: word-wrap;
+                            min-width: 0px;
+                        }
                     }
 
                     // (the rest of its help and its notes)
-                    if root.setting.detail != "": Action {
+                    if root.setting.detail != "": NameAction {
                         label: "?";
-                        accessible-label: Locale.fill(Locale.t("More about {0}"), root.setting.label, "");
-                        width: 28px;
-                        size: 13px;
-                        quiet: true;
+                        description: Locale.fill(Locale.t("More about {0}"), root.setting.label, "");
+                        fixed-width: 28px;
                         selected: root.open;
                         clicked => { root.more(); }
                     }
 
-                    if root.setting.badge != "": Rectangle {
+                    // (back to its default; a secret with a value set has it too, though no bar. Its place is kept while it
+                    // is at its default: the name does not wrap anew, and nothing under it moves, when it is changed)
+                    if root.setting.editable: NameAction {
+                        visible: !root.setting.is-default;
+                        label: Locale.t("Reset");
+                        description: Locale.t("Reset") + " · " + root.setting.label;
+                        size: 12px;
+                        enabled: !Mods.busy;
+                        clicked => { Mods.reset-setting(root.index); }
+                    }
+                }
+
+                if root.setting.badge != "": HorizontalLayout {
+                    alignment: start;
+                    padding-bottom: Space.help;
+                    Rectangle {
                         height: 20px;
                         width: badge.preferred-width + 14px;
                         border-radius: 10px;
@@ -1999,35 +2058,30 @@ component LaidOutSetting inherits VerticalLayout {
                             vertical-alignment: center;
                         }
                     }
-
-                    // (back to its default; a secret with a value set has it too, though no bar)
-                    if root.setting.editable && !root.setting.is-default: Action {
-                        label: Locale.t("Reset");
-                        accessible-label: Locale.t("Reset") + " · " + root.setting.label;
-                        quiet: true;
-                        size: 12px;
-                        compact: true;
-                        enabled: !Mods.busy;
-                        clicked => { Mods.reset-setting(root.index); }
-                    }
                 }
 
                 if root.setting.help != "": CopyText {
                     text: root.setting.help;
                     color: Ink.muted;
                     font-size: 13px;
+                    min-width: 0px;
                 }
 
                 if root.open && root.setting.detail != "": CopyText {
                     text: root.setting.detail;
                     color: Ink.muted;
                     font-size: 13px;
+                    min-width: 0px;
                 }
             }
 
-            SettingControl {
-                row: root.stacked ? 1 : 0;
-                col: root.stacked ? 0 : 1;
+            // (one control, beside the texts or under them: made anew when the window is resized, it would lose what is
+            // typed in it, its focus and its cursor)
+            control := SettingControl {
+                x: root.stacked ? 0px : body.width - self.width;
+                y: root.stacked ? words.height + Space.control : 0px;
+                width: 260px;
+                height: self.preferred-height;
                 setting: root.setting;
                 index: root.index;
                 draft <=> root.draft;
@@ -2205,14 +2259,16 @@ export component ModsPage inherits Rectangle {
 
                                 // (a page that is one list: each row as before the layout, its notes and its Default)
                                 if !Mods.settings-laid-out: VerticalLayout {
-                                    spacing: 5px;
-                                    padding-bottom: 14px;
+                                    spacing: Space.help;
+                                    padding-bottom: Space.setting;
 
                                     HorizontalLayout {
                                         spacing: 10px;
                                         cross-axis-alignment: center;
 
+                                        // (a long name and a long value both give way, and neither goes)
                                         Text {
+                                            min-width: min(self.preferred-width, 160px);
                                             text: setting.label;
                                             color: Ink.text;
                                             font-weight: 700;
@@ -2236,14 +2292,17 @@ export component ModsPage inherits Rectangle {
                                             selected => { Mods.set-setting(i, self.current-index, ""); }
                                         }
                                         if !setting.editable && setting.shown != "": Text {
+                                            min-width: min(self.preferred-width, 160px);
                                             text: setting.shown;
                                             color: Ink.sand;
+                                            wrap: word-wrap;
                                         }
                                     }
 
                                     if setting.help != "": CopyText {
                                         text: setting.help;
                                         font-size: 13px;
+                                        min-width: 0px;
                                     }
 
                                     if setting.editable && setting.kind == "slider": HorizontalLayout {
@@ -2264,6 +2323,8 @@ export component ModsPage inherits Rectangle {
 
                                         Text {
                                             min-width: 64px;
+                                            max-width: 200px;
+                                            overflow: elide;
                                             text: slider.value-text;
                                             color: Ink.text;
                                             font-size: 16px;
@@ -2308,6 +2369,7 @@ export component ModsPage inherits Rectangle {
                                             color: Ink.muted;
                                             font-size: 12px;
                                             horizontal-stretch: 1;
+                                            min-width: 0px;
                                         }
 
                                         if setting.editable && !setting.is-default: Action {
@@ -2336,67 +2398,123 @@ export component ModsPage inherits Rectangle {
                 padding-bottom: 16px;
                 spacing: 12px;
 
-                HorizontalLayout {
-                    padding-bottom: 6px;
-                    spacing: root.width < 1050px ? 4px : 8px;
-                    cross-axis-alignment: center;
-                    if Mods.section != "installed": ModButton {
-                        icon: @image-url("icons/back.svg");
-                        accessible-label: Locale.t("Back") + " · " + Locale.t("Mods");
-                        command: "installed";
-                        quiet: true;
-                        width: 40px;
-                        size: 30px;
-                    }
-                    PageTitle {
-                        page-width: root.width;
-                        horizontal-stretch: Mods.section == "installed" ? 0 : 1;
-                        min-width: Mods.section == "installed" ? self.preferred-width : 0px;
-                        text: Mods.section == "installed" ? Locale.t("Mods") : Locale.t("Add mods");
-                        value: Mods.section == "installed" && Mods.own-count > 0 ? Mods.own-count : "";
-                    }
-                    // (mods are still being shaped: said beside the title, after its count)
-                    if Mods.section == "installed": VerticalLayout {
-                        alignment: center;
+                // (its buttons go under the title where the page is too narrow for both on one line. While the game runs with
+                // this profile the status has its room kept, shown or not: the list never moves when a mod is switched)
+                if Mods.section == "installed": header := Rectangle {
+                    private property <bool> in-play: Game.playing && Mods.playing-profile == Mods.active-profile;
+                    private property <length> gap: 8px;
+                    private property <bool> stacked: self.width < title-row.preferred-width + self.gap + buttons.preferred-width
+                        + (self.in-play ? self.gap + status.preferred-width * 0.6 : 0px);
+                    // (what is left beside the buttons under the title; too little for the status, it goes under them)
+                    private property <length> beside: self.width - buttons.width - self.gap;
+                    private property <bool> under: self.in-play && self.stacked && self.beside < status.preferred-width * 0.6;
+                    private property <length> row-height: max(buttons.preferred-height, self.in-play && !self.under ? status.height : 0px);
+                    private property <length> row-y: self.stacked ? title-row.height + self.gap : 0px;
+                    private property <length> middle: self.row-y + (self.stacked ? self.row-height : max(title-row.height, self.row-height)) / 2;
+                    height: (self.stacked ? self.row-y + self.row-height : max(title-row.height, self.row-height))
+                        + (self.under ? self.gap + status.height : 0px) + 6px;
+
+                    title-row := HorizontalLayout {
+                        x: 0px;
+                        y: header.stacked ? 0px : header.middle - self.height / 2;
+                        width: min(header.width, self.preferred-width);
+                        height: self.preferred-height;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        PageTitle {
+                            page-width: root.width;
+                            horizontal-stretch: 0;
+                            min-width: self.preferred-width;
+                            text: Locale.t("Mods");
+                            value: Mods.own-count > 0 ? Mods.own-count : "";
+                        }
+                        // (mods are still being shaped: said beside the title, after its count)
                         ModTag { text: Locale.t("Experimental"); }
                     }
-                    if Mods.section == "installed": Rectangle { horizontal-stretch: 1; }
 
-                    if Mods.section == "installed" && Game.playing && Mods.playing-profile == Mods.active-profile && Mods.changed-switches.length > 0: HeaderStatus {
+                    status := Note {
+                        x: header.under ? 0px : header.stacked ? buttons.width + header.gap : buttons.x - header.gap - self.width;
+                        y: header.under ? header.row-y + header.row-height + header.gap : header.middle - self.height / 2;
+                        width: max(0px, min(self.preferred-width, header.under ? header.width
+                            : header.beside - (header.stacked ? 0px : title-row.width + header.gap)));
+                        height: self.preferred-height;
+                        visible: header.in-play && Mods.changed-switches.length > 0;
                         text: Locale.t("Mod changes apply on restart.");
+                        font-size: 14px;
                     }
 
-                    if Mods.section == "installed" && Game.build-waits: GameAction {
-                        text: Locale.t("Back to the build");
-                        primary: true;
-                        // (Open Mods had the focus and went with its page: keys and a controller go on from here)
-                        init => { self.focus(); }
-                        clicked => { Shell.navigate(Page.build); }
+                    buttons := HorizontalLayout {
+                        x: header.stacked ? 0px : header.width - self.width;
+                        y: header.middle - self.height / 2;
+                        width: min(header.width, self.preferred-width);
+                        height: self.preferred-height;
+                        spacing: root.width < 1050px ? 4px : 8px;
+                        cross-axis-alignment: center;
+
+                        if Game.build-waits: GameAction {
+                            text: Locale.t("Back to the build");
+                            primary: true;
+                            constrain-width: true;
+                            // (Open Mods had the focus and went with its page: keys and a controller go on from here)
+                            init => { self.focus(); }
+                            clicked => { Shell.navigate(Page.build); }
+                        }
+                        if !Mods.switches-only: ModButton {
+                            icon: @image-url("icons/plus.svg");
+                            label: Locale.t("Add mods");
+                            command: "discover";
+                            primary: !Game.build-waits;
+                            always: true;
+                        }
+                        ModButton {
+                            icon: @image-url("icons/folder.svg");
+                            label: Locale.t("Open mods folder");
+                            command: "folder";
+                            always: true;
+                        }
                     }
-                    if Mods.section == "installed" && !Mods.switches-only: ModButton {
-                        icon: @image-url("icons/plus.svg");
-                        label: Locale.t("Add mods");
-                        command: "discover";
-                        primary: !Game.build-waits;
-                        always: true;
+                }
+
+                // (its buttons go under the title where the page is too narrow for both on one line)
+                if Mods.section != "installed": FlexboxLayout {
+                    padding-bottom: 6px;
+                    spacing: 8px;
+                    alignment: space-between;
+                    cross-axis-alignment: center;
+
+                    HorizontalLayout {
+                        spacing: root.width < 1050px ? 4px : 8px;
+                        cross-axis-alignment: center;
+                        ModButton {
+                            icon: @image-url("icons/back.svg");
+                            accessible-label: Locale.t("Back") + " · " + Locale.t("Mods");
+                            command: "installed";
+                            quiet: true;
+                            width: 40px;
+                            size: 30px;
+                        }
+                        PageTitle {
+                            page-width: root.width;
+                            min-width: self.preferred-width;
+                            text: Locale.t("Add mods");
+                        }
                     }
-                    if Mods.section == "installed": ModButton {
-                        icon: @image-url("icons/folder.svg");
-                        label: Locale.t("Open mods folder");
-                        command: "folder";
-                        always: true;
-                    }
-                    if Mods.section != "installed": ModButton {
-                        label: Locale.t("Add a file");
-                        command: "file";
-                    }
-                    if Mods.section != "installed": ModButton {
-                        label: Locale.t("Add a folder");
-                        command: "directory";
-                    }
-                    if !Mods.basic && Mods.section != "installed": ModButton {
-                        label: Locale.t("Manage repositories");
-                        command: "sources";
+
+                    HorizontalLayout {
+                        spacing: root.width < 1050px ? 4px : 8px;
+                        cross-axis-alignment: center;
+                        ModButton {
+                            label: Locale.t("Add a file");
+                            command: "file";
+                        }
+                        ModButton {
+                            label: Locale.t("Add a folder");
+                            command: "directory";
+                        }
+                        if !Mods.basic: ModButton {
+                            label: Locale.t("Manage repositories");
+                            command: "sources";
+                        }
                     }
                 }
 

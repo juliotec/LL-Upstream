@@ -69,18 +69,6 @@ export component Note inherits Text {
     wrap: word-wrap;
 }
 
-export component HeaderStatus inherits HorizontalLayout {
-    in property <string> text;
-    min-width: 0px;
-    padding-right: 8px;
-    cross-axis-alignment: center;
-    Note {
-        text: root.text;
-        font-size: 14px;
-        min-width: 0px;
-    }
-}
-
 export component Kicker inherits Text {
     color: Ink.sand;
     font-weight: 700;

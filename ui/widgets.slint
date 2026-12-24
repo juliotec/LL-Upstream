@@ -57,6 +57,21 @@ export component ColourStripe inherits HorizontalLayout {
     }
 }
 
+// The space around text on pages of settings: least between a name and its own help, most between two settings, so a help
+// text reads as its name's.
+export global Space {
+    // Between a name and its help, and between two texts of one setting.
+    out property <length> help: 4px;
+    // Around the line under a heading.
+    out property <length> heading: 8px;
+    // Between a setting's texts and its control, under them or beside them.
+    out property <length> control: 12px;
+    // More above a heading than between two settings.
+    out property <length> group: 16px;
+    // Between two settings.
+    out property <length> setting: 24px;
+}
+
 export global Locale {
     pure callback display-path(string) -> string;
     in property <string> language;
@@ -489,7 +504,10 @@ export component PageActionHeader inherits Rectangle {
     in property <string> text;
     in property <string> value;
     in property <string> value-label: root.value;
-    private property <bool> stacked: root.width < title.preferred-width + actions.preferred-width + 8px;
+    // The room its buttons take on one line, the gaps between them included.
+    in property <length> actions-width;
+    out property <length> gap: actions.spacing;
+    private property <bool> stacked: root.width < title.preferred-width + root.actions-width + 8px;
     height: root.stacked ? title.height + 8px + actions.height : max(title.height, actions.height);
 
     title := PageTitle {
@@ -502,10 +520,11 @@ export component PageActionHeader inherits Rectangle {
         value-label: root.value-label;
     }
 
-    actions := HorizontalLayout {
+    // (they go on to another line where the page is too narrow for them all)
+    actions := FlexboxLayout {
         x: root.width - self.width;
         y: root.stacked ? title.height + 8px : (root.height - self.height) / 2;
-        width: min(root.width, self.preferred-width);
+        width: min(root.width, root.actions-width);
         height: self.preferred-height;
         cross-axis-alignment: center;
         spacing: 8px;

@@ -41,6 +41,8 @@ component ProfileLink inherits Fact {
 component Stat inherits VerticalLayout {
     in property <string> label;
     in property <string> value;
+    // Its value is cut short ("…") where the three don't fit.
+    in property <bool> gives-way;
     spacing: 4px;
 
     Kicker {
@@ -50,6 +52,8 @@ component Stat inherits VerticalLayout {
 
     Label {
         text: root.value;
+        wrap: root.gives-way ? no-wrap : word-wrap;
+        overflow: root.gives-way ? elide : clip;
     }
 }
 
@@ -127,6 +131,7 @@ component ProfileTile inherits Rectangle {
             spacing: 8px;
 
             Stat {
+                gives-way: true;
                 label: Locale.t("OPTIONS");
                 value: player.has-options ? Locale.t("Saved") : Locale.t("Default");
             }
