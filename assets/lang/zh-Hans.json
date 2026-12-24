@@ -1889,7 +1889,7 @@
   "Select new save": "选择新存档",
   "Send report": "发送报告",
   "Set up rebuild": "设置重建",
-  "Shaders and pipelines prepared for your graphics card.": "着色器和管线已为您的显卡准备就绪。",
+  "Shaders and pipelines prepared for your graphics card, and button prompts made for your controller.": "为您的显卡准备的着色器和管线，以及为您的控制器生成的按键提示。",
   "Shared with profile": "与配置文件共享",
   "Show build log": "显示构建日志",
   "Showing the latest 1 MiB. Copy or save for the full log.": "显示最新 1 MiB。复制或保存以获取完整日志。",

@@ -47,6 +47,7 @@ pub(super) enum Kind {
     Global { instance: bool },
     Builder,
     Instance,
+    Prompts,
     Driver(driver::Layout),
 }
 
@@ -145,18 +146,24 @@ pub(super) fn locations(root: &Path, work: &Path, global: Option<&Path>) -> Resu
                 if !players::is_dir(&output) {
                     continue;
                 }
-                let label = if output == folder {
-                    format!("Game shader cache · {name}")
+                let title = if output == folder {
+                    name.to_owned()
                 } else if players::is_file(&output.join("longshot_version.txt")) {
                     // Profiles with code mods have a distinct builder-produced game folder.
                     format!(
-                        "Game shader cache · {name} · {}",
+                        "{name} · {}",
                         output.file_name().unwrap_or_default().to_string_lossy()
                     )
                 } else {
                     continue;
                 };
-                register(&mut by_path, &output.join("cache"), Kind::Instance, &label)?;
+                for (subdir, kind, what) in [
+                    ("cache", Kind::Instance, "Game shader cache"),
+                    ("cache/prompts", Kind::Prompts, "Button prompts"),
+                ] {
+                    let label = format!("{what} · {title}");
+                    register(&mut by_path, &output.join(subdir), kind, &label)?;
+                }
                 builds_with_games.push(output);
             }
         }
@@ -345,6 +352,48 @@ fn game_files(folder: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+// What Longshot writes in cache/prompts (its host/prompts.c): the patched game files, their keys and what a mod's
+// layouts held. By exact name, so a copy someone keeps beside them stays: a name a new build adds goes here too.
+const PROMPT_FILES: [&str; 15] = [
+    "Common.blarc.key",
+    "Common.blarc.zs",
+    "Common.bntx.zs",
+    "Common.guide.blarc.key",
+    "Common.guide.blarc.zs",
+    "Common.guide.bntx.zs",
+    "Common.guide.key",
+    "Common.key",
+    "Common.mod.blarc.base",
+    "Common.mod.blarc.key",
+    "Common.mod.blarc.zs",
+    "External.bfotf.zs",
+    "SystemGuide.sarc.zs",
+    "rsizetable.mod.zs",
+    "rsizetable.zs",
+];
+
+// Those files, and a write of one that was cut short. The next start makes the ones it needs again.
+fn prompt_files(folder: &Path) -> Result<Vec<PathBuf>> {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let ours = |name: &str| match name.strip_prefix(".zs-") {
+        Some(rest) => rest
+            .strip_suffix(".new")
+            .and_then(|s| s.split_once('-'))
+            .is_some_and(|(process, stamp)| number(process) && number(stamp)),
+        None => {
+            let unfinished = [".new", ".tmp"]
+                .iter()
+                .find_map(|end| name.strip_suffix(end))
+                .filter(|name| name.ends_with(".zs"));
+            PROMPT_FILES.contains(&unfinished.unwrap_or(name))
+        }
+    };
+    Ok(children(folder)?
+        .into_iter()
+        .filter(|p| players::is_file(p) && p.file_name().and_then(|s| s.to_str()).is_some_and(ours))
+        .collect())
+}
+
 // Keep unrelated unavailable rows local to their category. An unreadable
 // preparation record, however, must stop a bulk review from omitting it.
 #[derive(Debug)]
@@ -410,6 +459,7 @@ impl Cache {
                     files.extend(paths.into_iter().map(|p| (p, Kind::Global { instance })));
                 }
                 Kind::Instance => add(game_files(&self.path)?),
+                Kind::Prompts => add(prompt_files(&self.path)?),
                 Kind::Builder => {
                     for stamp in children(&self.path)? {
                         if !players::is_dir(&stamp)
@@ -568,6 +618,12 @@ impl Plan {
             }
         }
         flags
+    }
+
+    /// Nothing but button prompts: the review says neither shader nor pipeline.
+    pub(crate) fn only_prompts(&self) -> bool {
+        let mut kinds = self.targets.values().flat_map(BTreeMap::values).peekable();
+        kinds.peek().is_some() && kinds.all(|(kind, _, _)| *kind == Kind::Prompts)
     }
 
     fn selected(mut self, options: Options) -> Self {
@@ -771,7 +827,10 @@ pub(super) fn clear_reviewed(
     let mut driver_files = BTreeMap::new();
     for (folder, target) in &plan.targets {
         for (file, (kind, reviewed, _)) in target {
-            let guard = if matches!(kind, Kind::Instance | Kind::Global { instance: true }) {
+            let guard = if matches!(
+                kind,
+                Kind::Instance | Kind::Prompts | Kind::Global { instance: true }
+            ) {
                 &instances
             } else {
                 &protected
@@ -803,6 +862,9 @@ pub(super) fn clear_reviewed(
                     pairs[pos].1 = Some(entry);
                     continue;
                 }
+            } else if *kind == Kind::Prompts {
+                // The game holds it while its System Guide comes from these files.
+                lock_paths.insert(folder.join("SystemGuide.lock"));
             } else if name(file) == XESS {
                 lock_paths.insert(file.with_file_name("longshot_xess_pipelines.bin.lock"));
             } else if let Some(dir) = cache_folder(file) {
@@ -1507,6 +1569,111 @@ mod tests {
         lock.unlock()?;
         clear(t.path(), &work, None, &cache)?;
         assert!(files.iter().all(|name| !cache.join(name).exists()));
+        Ok(())
+    }
+
+    // The button prompts a game makes for the player's controller (Longshot's host/prompts.c): counted apart from the
+    // version, and cleared as its shader cache is.
+    #[test]
+    fn a_versions_button_prompts_are_counted_and_cleared() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        fs::create_dir_all(root.join("profiles"))?;
+        let version = root.join("versions/nightly-42");
+        let prompts = version.join("builds/default/cache/prompts");
+        fs::create_dir_all(prompts.join("folder"))?;
+        let made = [
+            "Common.blarc.key",
+            "Common.blarc.zs",
+            "Common.bntx.zs",
+            "Common.guide.blarc.key",
+            "Common.guide.blarc.zs",
+            "Common.guide.bntx.zs",
+            "Common.guide.key",
+            "Common.key",
+            "Common.mod.blarc.base",
+            "Common.mod.blarc.key",
+            "Common.mod.blarc.zs",
+            "External.bfotf.zs",
+            "SystemGuide.sarc.zs",
+            "rsizetable.mod.zs",
+            "rsizetable.zs",
+            "Common.bntx.zs.tmp",
+            "External.bfotf.zs.new",
+            ".zs-1234-1790000000000000000.new",
+        ];
+        // Files of someone's own, the game's endings on some of them too.
+        let kept = [
+            "notes.txt",
+            "save.dat",
+            ".zs-mine.new",
+            "backup.key",
+            "original.base",
+            "Common.old.zs",
+            "Common.backup.key",
+            "Common.key.new",
+            "Common.old.zs.new",
+            "folder/Common.key",
+        ];
+        for name in made.iter().chain(&kept) {
+            fs::write(prompts.join(name), b"12345")?;
+        }
+        let shader = prompts.with_file_name("longshot_programs.bin");
+        fs::write(&shader, b"123")?;
+        let builder_exe = if cfg!(windows) {
+            "Longshot.exe"
+        } else {
+            "Longshot.x86_64"
+        };
+        fs::write(version.join(builder_exe), b"fixture")?;
+        home::write_json(
+            &version.join(game::registry::RECORD),
+            &json!({"format":1,"id":"n","version":"nightly-42","name":"My nightly"}),
+        )?;
+        let folder = prompts.canonicalize()?;
+        let view = super::super::measure(root)?;
+        let row = view
+            .rows
+            .iter()
+            .find(|row| row.path == folder)
+            .context("no Storage row for the button prompts")?;
+        assert_eq!(
+            (row.label.as_str(), row.group, row.bytes, row.cache),
+            (
+                "Button prompts · My nightly",
+                "Shader caches",
+                Some(90),
+                Some(ACTION)
+            )
+        );
+        let installed = view.rows.iter().find(|row| row.path == version).unwrap();
+        let rest = super::super::folder_bytes(&version).unwrap() - 93;
+        assert_eq!(installed.bytes, Some(rest), "counted once");
+
+        let plan = view.shader_plan(0, folder.to_str().unwrap());
+        assert_eq!(plan.summary().0, "90 B");
+        let all = view.shader_plan(0, "");
+        assert_eq!(all.targets[&folder].len(), made.len(), "Clear all");
+        assert!(plan.only_prompts() && !all.only_prompts());
+        let options = Options::default();
+        let work = root.join("work");
+        let clear = || clear_reviewed(root, &work, None, &plan, options);
+        // A running game holds this while its System Guide comes from the folder.
+        let lock = fs::File::create(prompts.join("SystemGuide.lock"))?;
+        lock.try_lock()?;
+        assert!(clear().is_err());
+        assert!(made.iter().all(|name| prompts.join(name).is_file()));
+        drop(lock);
+        clear()?;
+        assert!(made.iter().all(|name| !prompts.join(name).exists()));
+        assert!(shader.is_file() && kept.iter().all(|name| prompts.join(name).is_file()));
+        assert!(!prompts.join("longshot_programs.bin.lock").exists());
+        assert!(
+            super::super::measure(root)?
+                .rows
+                .iter()
+                .all(|row| row.path != folder)
+        );
         Ok(())
     }
 }

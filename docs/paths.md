@@ -162,6 +162,10 @@ If the compiled shaders and their preparation records are on different drives, s
 and use **Clear** beside that cache. The launcher stops a single-drive clear before deleting any files in this case.
 An older store that standalone games may still use is listed without a Clear button and stays in place.
 
+**Button prompts** is a version's `cache/prompts`: the UI pictures, layouts and font the game makes for the player's
+controller. **Clear** and **Clear all** remove the `.zs`, `.key` and `.base` files the game made there and any
+unfinished writes, and the next launch makes the ones it needs again. Files with other names stay.
+
 The default clears compiled shaders, pipeline caches and local pipeline history. It also removes the builder's preparation
 records for every tonemapper in the selected caches. The next launch can take longer. The pipeline database shipped with
 each installed version stays in its game data. Clearing a cache leaves this database, the original game, saves and mods alone.

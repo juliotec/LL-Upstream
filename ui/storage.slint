@@ -269,7 +269,7 @@ export component StorageSection inherits Rectangle {
                 Note {
                     text: Locale.t(root.group == "Game files" ? "Your original game files, shared by versions made from the same copy." :
                         root.group == "Installed versions" ? "Programs and resources for your installed versions." :
-                        root.group == "Shader caches" ? "Shaders and pipelines prepared for your graphics card." :
+                        root.group == "Shader caches" ? "Shaders and pipelines prepared for your graphics card, and button prompts made for your controller." :
                         root.group == "Faster updates" ? "Work from your recent builds, kept so the next update only redoes what changed." :
                         root.group == "Previous launcher" ? "Generated files are listed by type and location. Choose Clean up on a row to review its files." :
                         root.group == "Build tools" ? "Downloaded build tools, builder source files and upscaler runtimes." :
@@ -366,7 +366,7 @@ export component StorageReviewDialog inherits ModalLayer {
 
         body := DialogBody {
             DialogTitle {
-                text: StorageReview.reclaiming && Preferences.reclaim-previous ? Locale.t("Remove previous launcher files?") : StorageReview.reclaiming ? Locale.t("Clean up build files?") : StorageReview.reviewing ? Locale.t("Remove launcher data") : Preferences.gc-review != "" ? Locale.t("Remove unused mod files?") : StorageReview.shaders && StorageReview.pending-path == "" ? Locale.t("Clear all listed shader caches?") : StorageReview.shaders ? Locale.t("Clear shader cache?") : Locale.t("Remove cache?");
+                text: StorageReview.reclaiming && Preferences.reclaim-previous ? Locale.t("Remove previous launcher files?") : StorageReview.reclaiming ? Locale.t("Clean up build files?") : StorageReview.reviewing ? Locale.t("Remove launcher data") : Preferences.gc-review != "" ? Locale.t("Remove unused mod files?") : StorageReview.shaders && !Preferences.only-prompts ? (StorageReview.pending-path == "" ? Locale.t("Clear all listed shader caches?") : Locale.t("Clear shader cache?")) : Locale.t("Remove cache?");
             }
 
             PageList {
@@ -384,7 +384,7 @@ export component StorageReviewDialog inherits ModalLayer {
                         color: Ink.sand;
                     }
                     Note {
-                        text: StorageReview.reclaiming && Preferences.reclaim-previous ? (Preferences.reclaim-folder != "" ? Preferences.reclaim-folder + "\n" : "") + Locale.t("Only the listed generated files will be removed. The previous launcher may need to rebuild them. Saves, mods and original game files are kept.") : StorageReview.reclaiming ? Locale.t("Restoring a previous version or playing a game used only by the stable launcher may require rebuilding it. Older tools may need to download again. Your current installed versions, saves, mods and original game files are kept.") : StorageReview.reviewing ? Locale.t("Review the folders below. Finish running builds and close Longshot before removing data.") : Preferences.gc-review != "" ? Preferences.gc-review : StorageReview.pending-cache == "shader-cache" ? Locale.t("Longshot will prepare these shaders again the next time it needs them.") : Locale.t("The next build or play may take longer.");
+                        text: StorageReview.reclaiming && Preferences.reclaim-previous ? (Preferences.reclaim-folder != "" ? Preferences.reclaim-folder + "\n" : "") + Locale.t("Only the listed generated files will be removed. The previous launcher may need to rebuild them. Saves, mods and original game files are kept.") : StorageReview.reclaiming ? Locale.t("Restoring a previous version or playing a game used only by the stable launcher may require rebuilding it. Older tools may need to download again. Your current installed versions, saves, mods and original game files are kept.") : StorageReview.reviewing ? Locale.t("Review the folders below. Finish running builds and close Longshot before removing data.") : Preferences.gc-review != "" ? Preferences.gc-review : StorageReview.shaders && !Preferences.only-prompts ? Locale.t("Longshot will prepare these shaders again the next time it needs them.") : Locale.t("The next build or play may take longer.");
                     }
 
                     if StorageReview.shaders: VerticalLayout {
@@ -457,7 +457,7 @@ export component StorageReviewDialog inherits ModalLayer {
                 }
 
                 remove := DialogAction {
-                    label: StorageReview.reclaiming ? Locale.t("Clean up") : StorageReview.reviewing ? Locale.t("Remove listed data") : Preferences.gc-review != "" ? Locale.t("Remove unused") : StorageReview.pending-cache == "shader-cache" ? Locale.t("Clear cache") : Locale.t("Remove cache");
+                    label: StorageReview.reclaiming ? Locale.t("Clean up") : StorageReview.reviewing ? Locale.t("Remove listed data") : Preferences.gc-review != "" ? Locale.t("Remove unused") : StorageReview.shaders && !Preferences.only-prompts ? Locale.t("Clear cache") : Locale.t("Remove cache");
                     danger: true;
                     enabled: StorageReview.can-clean && (!StorageReview.shaders || Preferences.shader-size != "") && (!StorageReview.reviewing || Preferences.removal-list != "") && (!StorageReview.reclaiming || Preferences.reclaim-selected);
                     clicked => {

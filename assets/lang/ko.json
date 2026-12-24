@@ -1889,7 +1889,7 @@
   "Select new save": "새 저장 파일 선택",
   "Send report": "보고서 보내기",
   "Set up rebuild": "재빌드 설정",
-  "Shaders and pipelines prepared for your graphics card.": "그래픽 카드에 맞춰 쉐이더와 파이프라인이 준비되었습니다.",
+  "Shaders and pipelines prepared for your graphics card, and button prompts made for your controller.": "그래픽 카드에 맞춰 준비한 셰이더와 파이프라인, 그리고 컨트롤러에 맞춰 만든 버튼 표시입니다.",
   "Shared with profile": "프로필과 공유됨",
   "Show build log": "빌드 로그 표시",
   "Showing the latest 1 MiB. Copy or save for the full log.": "최신 1 MiB만 표시됩니다. 전체 로그를 복사하거나 저장하세요.",

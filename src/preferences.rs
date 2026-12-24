@@ -550,6 +550,7 @@ pub fn bind(ui: &MainWindow, root: &Path) -> Result<()> {
             .zip(usize::try_from(prefs.get_drive_index()).ok())
             .map(|(view, index)| view.shader_plan(index, folder.as_str()))
             .unwrap_or_default();
+        prefs.set_only_prompts(plan.only_prompts());
         let (learning, astc, gpu) = opening.borrow_mut().begin(plan);
         prefs.set_shader_learning(learning);
         prefs.set_shader_textures(astc);

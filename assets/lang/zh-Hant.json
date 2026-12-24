@@ -1889,7 +1889,7 @@
   "Select new save": "選擇新存檔",
   "Send report": "傳送報告",
   "Set up rebuild": "設定重建",
-  "Shaders and pipelines prepared for your graphics card.": "著色器和資料流程已為您的顯示卡準備就緒。",
+  "Shaders and pipelines prepared for your graphics card, and button prompts made for your controller.": "為您的顯示卡準備的著色器和管線，以及為您的控制器產生的按鍵提示。",
   "Shared with profile": "與設定檔共用",
   "Show build log": "顯示建置日誌",
   "Showing the latest 1 MiB. Copy or save for the full log.": "顯示最新 1 MiB。複製或儲存以取得完整日誌。",
