@@ -1,6 +1,6 @@
 //! Release discovery is read-only. The builder installer verifies the player's chosen release separately.
 use super::releases::{self, PLATFORM};
-use crate::update;
+use crate::update::{self, ListedRelease};
 use anyhow::Result;
 use serde_json::Value;
 
@@ -15,8 +15,7 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
-    pub fn fetch(installed: &[String]) -> Result<Self> {
-        let releases = update::list_releases("Longshot")?;
+    pub fn new(releases: &[ListedRelease], installed: &[String]) -> Result<Self> {
         let by_channel = |channel: &str| {
             let mut rows = releases
                 .iter()

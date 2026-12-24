@@ -10,6 +10,7 @@ mod discover;
 mod forecast;
 pub(crate) mod languages;
 mod licenses;
+mod listing;
 mod preload;
 mod prune;
 pub(crate) use requirements::disk as available_bytes;
@@ -701,6 +702,14 @@ fn labels(values: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
     ))
 }
 
+/// Asks for the catalogue again when it is old: opening the Build page or changing its channel asks for nothing while the
+/// last list is recent.
+fn refresh_catalog(ui: &MainWindow, home_dir: &Path, work: &jobs::SharedWork) {
+    if CATALOG.read().unwrap().is_none() || listing::LONGSHOT.due() {
+        check_updates(ui, home_dir, work, false);
+    }
+}
+
 fn check_updates(ui: &MainWindow, home_dir: &Path, work: &jobs::SharedWork, manual: bool) {
     let g = ui.global::<Game>();
     if g.get_checking() {
@@ -720,7 +729,14 @@ fn check_updates(ui: &MainWindow, home_dir: &Path, work: &jobs::SharedWork, manu
     let dir = home_dir.to_owned();
     let work = work.clone();
     thread::spawn(move || {
-        let result = catalog::Catalog::fetch(&installed);
+        let want = if manual {
+            listing::Want::New
+        } else {
+            listing::Want::Recent
+        };
+        let result = listing::LONGSHOT
+            .get(want, None, &process::Cancel::default())
+            .and_then(|releases| catalog::Catalog::new(&releases, &installed));
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let g = ui.global::<Game>();
             g.set_checking(false);
@@ -733,10 +749,10 @@ fn check_updates(ui: &MainWindow, home_dir: &Path, work: &jobs::SharedWork, manu
                         .filter(|t| selectable_release(t))
                         .cloned()
                         .collect();
-                    if !buildable
+                    let rechosen = !buildable
                         .iter()
-                        .any(|tag| tag == g.get_release_choice().as_str())
-                    {
+                        .any(|tag| tag == g.get_release_choice().as_str());
+                    if rechosen {
                         g.set_release_choice(
                             buildable
                                 .first()
@@ -761,6 +777,18 @@ fn check_updates(ui: &MainWindow, home_dir: &Path, work: &jobs::SharedWork, manu
                     crate::modpacks::releases(&ui, &dir);
                     g.set_last_version_check(chrono::Utc::now().timestamp().to_string().into());
                     refresh(&ui, &dir);
+                    // (the Build page downloads the release its list shows)
+                    if rechosen
+                        && ui.get_page() == crate::Page::Build
+                        && matches!(
+                            g.get_step(),
+                            crate::GameStep::Files | crate::GameStep::Settings
+                        )
+                        && g.get_track() == "Earlier release"
+                        && g.get_install_tag().is_empty()
+                    {
+                        g.invoke_prepare_tools();
+                    }
                 }
                 Err(e) if manual => {
                     g.set_status(format!("Could not check for versions: {e:#}").into());

@@ -217,23 +217,24 @@ impl Target {
     }
 }
 
-pub(super) fn latest(track: &str) -> Result<String> {
+/// The newest release of a track (`stable` or `nightly`) with a builder for this system.
+pub(super) fn newest(releases: &[update::ListedRelease], track: &str) -> Result<String> {
     ensure!(
         track != "stable" || super::STABLE_BUILDS_AVAILABLE,
         super::STABLE_UNAVAILABLE
     );
-    let list = update::list_releases("Longshot")?;
-    list.into_iter()
+    releases
+        .iter()
         .filter_map(|r| {
             let key = update::channel_order(&r.tag_name, track, 3)?;
             let manifest = format!("longshot-builder-{}-{PLATFORM}.json", r.tag_name);
             (!r.draft
                 && (track == "nightly" || !r.prerelease)
                 && r.assets.iter().any(|a| a.name == manifest))
-            .then_some((key, r.tag_name))
+            .then_some((key, &r.tag_name))
         })
         .max()
-        .map(|(_, tag)| tag)
+        .map(|(_, tag)| tag.clone())
         .with_context(|| format!("No {track} release has a Longshot builder for this system."))
 }
 
@@ -346,7 +347,10 @@ pub(super) fn pull_row(row: &Value, number: u64) -> Result<Source> {
 
 pub(super) fn resolve(track: &str, number: &str) -> Result<Target> {
     match track {
-        "Stable" | "Nightly" => Ok(Target::Release(latest(&track.to_ascii_lowercase())?)),
+        "Stable" | "Nightly" => Ok(Target::Release(newest(
+            &update::list_releases("Longshot")?,
+            &track.to_ascii_lowercase(),
+        )?)),
         "Pull request" => {
             let number = pr_number(number)?;
             let mut source =

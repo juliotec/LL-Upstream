@@ -1,7 +1,8 @@
 use super::{
-    CATALOG, LANGS, check_updates, find_files,
+    LANGS, find_files,
     jobs::{Prepared, Progress, SharedWork, Work, worker},
     process::{Cancel, Context, run, validated_source},
+    refresh_catalog,
     releases::{self, Target},
     versions,
 };
@@ -125,6 +126,21 @@ fn build_source(ctx: &Context, intent: &BuildIntent) -> Result<Option<PathBuf>> 
     Ok(super::original_game(&ctx.profile, &ctx.settings)?.filter(|source| source.exists()))
 }
 
+/// The channel Add version starts on: Nightly beside a nightly, else the default one. (Never a source build: it is
+/// slower and needs the player's review.)
+fn new_track<'a>(default: &'a str, current: Option<&str>) -> &'a str {
+    if default == "Stable" && current.is_some_and(|tag| super::channel(tag) == "Nightly") {
+        "Nightly"
+    } else {
+        default
+    }
+}
+
+/// The version Home plays: the playing mod pack's, else the profile's.
+fn in_use(home: &Path) -> Result<versions::Version> {
+    versions::for_profile(home, &crate::modpacks::playing(home)?)
+}
+
 pub(super) fn open(
     ui: &MainWindow,
     home_dir: &Path,
@@ -160,7 +176,11 @@ pub(super) fn open(
             track = channel;
             SharedString::default()
         }
-        Install::New => SharedString::default(),
+        Install::New => {
+            let current = in_use(home_dir).ok();
+            track = new_track(track, current.as_ref().map(|version| version.tag.as_str()));
+            SharedString::default()
+        }
         Install::Update { play_after, target } => {
             // Both Home and Versions route here. A combined update can
             // select a different installation on the ordinary profile.
@@ -341,13 +361,13 @@ pub(super) fn open(
     #[cfg(windows)]
     super::nvidia::windows::check_for_build(ui);
     ui.set_page(crate::Page::Build);
+    // (a failed download is retried on the page it failed on; this is a new one)
+    g.set_tools_failed(false);
     g.invoke_prepare_tools();
     super::autocheck::schedule(ui, home_dir, work, false);
     find_files(ui);
-    if CATALOG.read().unwrap().is_none()
-        && (g.get_install_tag().is_empty() || ctx.settings["checkUpdates"] != false)
-    {
-        check_updates(ui, home_dir, work, false);
+    if g.get_install_tag().is_empty() || ctx.settings["checkUpdates"] != false {
+        refresh_catalog(ui, home_dir, work);
     }
     Ok(())
 }
@@ -1231,6 +1251,47 @@ cat answer
 
         fs::remove_file(other_source)?;
         assert_eq!(build_source(&prepared.ctx, &prepared.intent)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_version_starts_on_nightly_beside_a_nightly() {
+        let nightly = Some("nightly-1842-0123abcd");
+        assert_eq!(new_track("Stable", None), "Stable");
+        assert_eq!(new_track("Stable", Some("v3.1.0")), "Stable");
+        assert_eq!(new_track("Stable", nightly), "Nightly");
+        assert_eq!(new_track("Stable", Some("pr-222-0123abcd")), "Stable");
+        assert_eq!(new_track("Stable", Some("main-0123abcd")), "Stable");
+        // (a processor that runs no prebuilt version)
+        assert_eq!(new_track("Main", nightly), "Main");
+    }
+
+    #[test]
+    fn the_version_in_use_is_the_playing_packs() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path();
+        players::initialize(home)?;
+        let profile = players::current_dir(home)?;
+        let (stable, nightly) = ("v3.2.0", "nightly-1842-0123abcd");
+        for tag in [stable, nightly] {
+            crate::game::fake_listed_version(&home.join("versions").join(tag), tag)?;
+        }
+        let id = |tag: &str| -> Result<String> {
+            Ok(versions::selected(home, Some(&home.join("versions").join(tag)))?.id)
+        };
+        let mut record = players::read_profile(&profile)?;
+        record["version"] = json!(id(stable)?);
+        home::write_json(&profile.join("profile.json"), &record)?;
+        let pack = profile.join("modpacks/local.demo");
+        fs::create_dir_all(&pack)?;
+        home::write_json(&pack.join("profile.json"), &json!({"v":1}))?;
+        home::write_json(
+            &pack.join("modpack.json"),
+            &json!({"v":1,"version":id(nightly)?}),
+        )?;
+        assert_eq!(in_use(home)?.tag, stable);
+        crate::modpacks::select(home, &profile, "local.demo")?;
+        assert_eq!(in_use(home)?.tag, nightly);
         Ok(())
     }
 

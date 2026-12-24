@@ -95,6 +95,11 @@ fn detect() -> Features {
 /// This PC's features, read once. `LONGSHOT_LAUNCHER_FAKE_OLD_CPU=1` reports a processor without AVX2, FMA or BMI2,
 /// to see the launcher as such a PC does.
 pub fn this_pc() -> Features {
+    // (a test that needs a processor the prebuilt versions run on, whatever this PC's is)
+    #[cfg(test)]
+    if std::env::var_os("LONGSHOT_TEST_V3_CPU").is_some() {
+        return Features::V3;
+    }
     static FEATURES: OnceLock<Features> = OnceLock::new();
     *FEATURES.get_or_init(|| {
         if std::env::var_os("LONGSHOT_LAUNCHER_FAKE_OLD_CPU").is_some_and(|v| v == "1") {
