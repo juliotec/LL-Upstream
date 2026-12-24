@@ -1705,6 +1705,8 @@
   "Choose a slot from a detected location, or open a local save.": "Wybierz zapis z wykrytej lokalizacji lub otwórz lokalny plik zapisu.",
   "Import save slot": "Importuj zapis",
   "Selected folder": "Wybrany folder",
+  "In your save folder, but not in use": "W folderze zapisów, ale nieużywane",
+  "There are no saves here yet. Use Import to bring one in, or save once in the game.": "Nie ma tu jeszcze zapisów. Użyj opcji Importuj, aby dodać zapis, lub zapisz raz w grze.",
   "Export save slot": "Eksportuj zapis",
   "Open save file": "Otwórz plik zapisu",
   "Open save folder": "Otwórz folder zapisów",

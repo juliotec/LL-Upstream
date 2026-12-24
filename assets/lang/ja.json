@@ -1566,6 +1566,8 @@
   "Choose a slot from a detected location, or open a local save.": "検出された保存場所からスロットを選択するか、ローカルのセーブデータを開いてください。",
   "Import save slot": "セーブスロットをインポート",
   "Selected folder": "選択したフォルダー",
+  "In your save folder, but not in use": "セーブフォルダー内の未使用データ",
+  "There are no saves here yet. Use Import to bring one in, or save once in the game.": "ここにはまだセーブデータがありません。「インポート」で取り込むか、ゲーム内で一度セーブしてください。",
   "Export save slot": "セーブスロットをエクスポート",
   "Open save file": "セーブファイルを開く",
   "Open save folder": "セーブフォルダーを開く",

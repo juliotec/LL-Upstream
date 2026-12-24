@@ -1613,6 +1613,8 @@
   "Choose a slot from a detected location, or open a local save.": "Wähle einen Speicherplatz an einem gefundenen Speicherort oder öffne einen lokalen Spielstand.",
   "Import save slot": "Speicherplatz importieren",
   "Selected folder": "Ausgewählter Ordner",
+  "In your save folder, but not in use": "In deinem Spielstandordner, aber nicht verwendet",
+  "There are no saves here yet. Use Import to bring one in, or save once in the game.": "Hier gibt es noch keine Spielstände. Hole einen über „Importieren“ oder speichere einmal im Spiel.",
   "Export save slot": "Speicherplatz exportieren",
   "Open save file": "Spielstanddatei öffnen",
   "Open save folder": "Spielstandordner öffnen",

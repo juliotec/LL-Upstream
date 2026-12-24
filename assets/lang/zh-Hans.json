@@ -1566,6 +1566,8 @@
   "Choose a slot from a detected location, or open a local save.": "从检测到的位置选择存档栏位，或打开本地存档。",
   "Import save slot": "导入存档栏位",
   "Selected folder": "所选文件夹",
+  "In your save folder, but not in use": "在存档文件夹中，但未使用",
+  "There are no saves here yet. Use Import to bring one in, or save once in the game.": "这里还没有存档。请使用“导入”添加存档，或在游戏中保存一次。",
   "Export save slot": "导出存档栏位",
   "Open save file": "打开存档文件",
   "Open save folder": "打开存档文件夹",

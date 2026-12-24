@@ -1660,6 +1660,8 @@
   "Choose a slot from a detected location, or open a local save.": "Choisissez un emplacement dans un dossier détecté ou ouvrez une sauvegarde locale.",
   "Import save slot": "Importer un emplacement de sauvegarde",
   "Selected folder": "Dossier sélectionné",
+  "In your save folder, but not in use": "Dans votre dossier de sauvegarde, mais non utilisées",
+  "There are no saves here yet. Use Import to bring one in, or save once in the game.": "Il n’y a pas encore de sauvegarde ici. Utilisez Importer pour en ajouter une, ou sauvegardez une fois dans le jeu.",
   "Export save slot": "Exporter un emplacement de sauvegarde",
   "Open save file": "Ouvrir un fichier de sauvegarde",
   "Open save folder": "Ouvrir un dossier de sauvegarde",

@@ -1613,6 +1613,8 @@
   "Choose a slot from a detected location, or open a local save.": "Kies een slot uit een gevonden locatie of open een lokaal opgeslagen spel.",
   "Import save slot": "Opslagslot importeren",
   "Selected folder": "Geselecteerde map",
+  "In your save folder, but not in use": "In je opslagmap, maar niet in gebruik",
+  "There are no saves here yet. Use Import to bring one in, or save once in the game.": "Er zijn hier nog geen opgeslagen spellen. Gebruik Importeren om er een toe te voegen of sla één keer op in het spel.",
   "Export save slot": "Opslagslot exporteren",
   "Open save file": "Opslagbestand openen",
   "Open save folder": "Opslagmap openen",

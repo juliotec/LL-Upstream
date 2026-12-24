@@ -1564,6 +1564,8 @@
   "Choose a slot from a detected location, or open a local save.": "찾은 위치에서 슬롯을 선택하거나 로컬 저장 데이터를 여세요.",
   "Import save slot": "저장 슬롯 가져오기",
   "Selected folder": "선택한 폴더",
+  "In your save folder, but not in use": "저장 폴더에 있지만 사용되지 않음",
+  "There are no saves here yet. Use Import to bring one in, or save once in the game.": "아직 저장 데이터가 없습니다. 가져오기로 추가하거나 게임에서 한 번 저장하세요.",
   "Export save slot": "저장 슬롯 내보내기",
   "Open save file": "저장 파일 열기",
   "Open save folder": "저장 폴더 열기",

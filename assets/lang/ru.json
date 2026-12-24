@@ -1707,6 +1707,8 @@
   "Choose a slot from a detected location, or open a local save.": "Выберите слот в найденной папке или откройте локальное сохранение.",
   "Import save slot": "Импортировать слот сохранения",
   "Selected folder": "Выбранная папка",
+  "In your save folder, but not in use": "В папке сохранений, но не используются",
+  "There are no saves here yet. Use Import to bring one in, or save once in the game.": "Здесь пока нет сохранений. Нажмите «Импортировать», чтобы добавить их, или сохранитесь один раз в игре.",
   "Export save slot": "Экспортировать слот сохранения",
   "Open save file": "Открыть файл сохранения",
   "Open save folder": "Открыть папку сохранений",

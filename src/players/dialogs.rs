@@ -163,10 +163,27 @@ impl Dialogs<'_> {
             }
             "transfer-slot" => self.transfer_slot(id)?,
             "open-saves" => {
-                let slots = saves::slots_dir(&crate::modpacks::saves(self.ui, self.home)?)?;
-                folder(slots.parent().context("Invalid save folder.")?)?;
+                // The account's own folder: the game and the slot list read none put in the one above it.
+                let account = saves::slots_dir(&crate::modpacks::saves(self.ui, self.home)?)?;
+                // Never made here: the builder brings a player's earlier saves into a profile only while its
+                // `saves/save` is empty, and an empty folder in there would end that for good.
+                if account.try_exists()? {
+                    folder(&account)?;
+                } else {
+                    players.set_message(
+                        crate::i18n::now(
+                            "There are no saves here yet. Use Import to bring one in, or save once in the game.",
+                        )
+                        .into(),
+                    );
+                }
             }
-            "import-menu" => self.browse_imports(imports::detected(self.home)?),
+            "import-menu" => {
+                let account = saves::slots_dir(&crate::modpacks::saves(self.ui, self.home)?)?;
+                let mut sources = Vec::from_iter(imports::misplaced(&account)?);
+                sources.extend(imports::detected(self.home)?);
+                self.browse_imports(sources);
+            }
             "import-file" => self.import_file()?,
             "import-folder" => self.import_folder()?,
             "export-slot" => self.export_archive(id)?,

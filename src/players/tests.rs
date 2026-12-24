@@ -520,7 +520,7 @@ fn stable_save_upgrade(scratch: &Path) -> Result<()> {
     Ok(())
 }
 
-fn switch_after_save_store_error(home: &Path) -> Result<()> {
+fn test_window() -> Result<MainWindow> {
     use slint::platform::{
         Platform, WindowAdapter,
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -534,6 +534,10 @@ fn switch_after_save_store_error(home: &Path) -> Result<()> {
         }
     }
     slint::platform::set_platform(Box::new(TestDisplay)).unwrap();
+    Ok(MainWindow::new()?)
+}
+
+fn switch_after_save_store_error(home: &Path) -> Result<()> {
     initialize(home)?;
     profiles::new_or_rename(home, "new", "", "Healthy")?;
     let healthy = profiles::list(home)?
@@ -545,7 +549,7 @@ fn switch_after_save_store_error(home: &Path) -> Result<()> {
         "bad save directory",
     )?;
     home::patch_settings(home, &json!({"currentProfile":"default"}))?;
-    let ui = MainWindow::new()?;
+    let ui = test_window()?;
     assert!(bind(&ui, home.to_owned()).is_err());
     let players = ui.global::<Players>();
     assert_eq!(players.get_profiles().row_count(), 2);
@@ -873,4 +877,136 @@ fn heart_states_cover_every_quarter_of_a_container() {
     assert_eq!(heart_states(0, 12), vec![0, 0, 0]);
     // Clamped if now > max.
     assert_eq!(heart_states(20, 12), vec![4, 4, 4]);
+}
+
+/// #514: the folder the button opens is the one whose slots are listed, and Import finds slots copied one level above it.
+#[cfg(target_os = "linux")]
+#[test]
+fn saves_copied_in_by_hand_are_found() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    const OPENED: &str = "LONGSHOT_TEST_OPENED_FOLDER";
+    let Some(opened) = std::env::var_os(OPENED).map(PathBuf::from) else {
+        // (a file manager of the test's own, first in the PATH of a process of its own, which writes down what it opens)
+        let scratch = tempfile::tempdir()?;
+        let opener = scratch.path().join("xdg-open");
+        fs::write(
+            &opener,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"${OPENED}\"\n"),
+        )?;
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o755))?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "players::tests::saves_copied_in_by_hand_are_found",
+                "--nocapture",
+            ])
+            .env(OPENED, scratch.path().join("opened"))
+            .env("PATH", scratch.path())
+            .env("LONGSHOT_TEST_PLAYER_PROCESSES", "none")
+            .env("XDG_DATA_HOME", scratch.path())
+            .env("HOME", scratch.path())
+            .env("LONGSHOT_LAUNCHER_HOME", scratch.path().join("launcher"))
+            .status()?;
+        ensure!(status.success(), "The isolated save folder test failed.");
+        return Ok(());
+    };
+    let home = opened.with_file_name("launcher");
+    let ui = test_window()?;
+    let players = ui.global::<Players>();
+    bind(&ui, home.clone())?;
+    ui.set_page(crate::Page::Saves);
+
+    // What the file manager was asked to open last, once there are `n`.
+    let folder_opened = |n: usize| -> Result<PathBuf> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let text = fs::read_to_string(&opened).unwrap_or_default();
+            if text.ends_with('\n') && text.lines().count() >= n {
+                return Ok(text.lines().last().unwrap().into());
+            }
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "No folder was opened."
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    // Import's first location, its slot at `index`, chosen and confirmed as a player does.
+    let import = |index: i32, to: &Path, contents: &str| -> Result<()> {
+        players.invoke_action("import-menu".into(), "".into());
+        players.invoke_import_slot(0, index);
+        assert_eq!(players.get_message(), "");
+        assert_eq!(players.get_prompt(), "Import save slot");
+        players.invoke_confirm();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        // (the file is there before the import is over: it holds the save lock until the folder it replaced is gone)
+        while fs::read_to_string(to.join("progress.sav")).ok().as_deref() != Some(contents)
+            || saves::SaveLock::acquire(to).is_err()
+        {
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "{} was not imported.",
+                to.display()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        players.set_busy(false); // (the test has no event loop, which would do it)
+        refresh_saves(&ui, &home)
+    };
+
+    // A profile never played: nothing is made in saves/save, which would keep the builder from bringing earlier saves in.
+    let profile = current_dir(&home)?;
+    let above = profile.join("saves/save");
+    let account = above.join(saves::UID);
+    players.invoke_action("open-saves".into(), "".into());
+    assert!(
+        players
+            .get_message()
+            .starts_with("There are no saves here yet.")
+    );
+    assert!(!above.exists());
+
+    // Slots copied one folder too high: Import offers them, first, and the player's copies stay.
+    save(&above, "slot_03", "too high")?;
+    save(&above, "slot_100", "too high, past the game's slots")?;
+    fs::create_dir(above.join("slot_04"))?; // (no progress.sav: not a save)
+    refresh_saves(&ui, &home)?;
+    assert_eq!(players.get_slots().row_count(), 0);
+    players.invoke_action("import-menu".into(), "".into());
+    let source = players
+        .get_import_sources()
+        .row_data(0)
+        .expect("Import offers the slots copied one level too high");
+    assert_eq!(source.path, crate::home::display(&above));
+    assert_eq!(source.slots.row_count(), 2);
+    import(0, &account.join("slot_03"), "too high")?;
+    assert_eq!(players.get_slots().row_count(), 1);
+    assert_eq!(fs::read(above.join("slot_03/progress.sav"))?, b"too high");
+
+    // The profile has its folder now: the button opens it, and a slot dropped there is listed.
+    players.invoke_action("open-saves".into(), "".into());
+    let folder = folder_opened(1)?;
+    save(&folder, "slot_01", "dropped")?;
+    refresh_saves(&ui, &home)?;
+    assert_eq!(
+        players.get_slots().row_count(),
+        2,
+        "a slot dropped in {} is not listed",
+        folder.display()
+    );
+
+    // An import over a save backs it up first; a file that is no save is refused and changes nothing.
+    fs::write(above.join("slot_03/progress.sav"), "newer")?;
+    import(0, &account.join("slot_03"), "newer")?;
+    let backups = disk::dirs(&profiles::backup_root(&home)?)?;
+    assert_eq!(
+        fs::read(backups[0].join("slot_03/progress.sav"))?,
+        b"too high"
+    );
+    fs::write(above.join("slot_03/progress.sav"), [])?;
+    players.invoke_action("import-menu".into(), "".into());
+    players.invoke_import_slot(0, 0);
+    assert_ne!(players.get_message(), "");
+    assert_eq!(fs::read(account.join("slot_03/progress.sav"))?, b"newer");
+    Ok(())
 }

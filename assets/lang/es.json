@@ -1660,6 +1660,8 @@
   "Choose a slot from a detected location, or open a local save.": "Elige una ranura de una ubicación detectada o abre una partida local.",
   "Import save slot": "Importar ranura",
   "Selected folder": "Carpeta seleccionada",
+  "In your save folder, but not in use": "En tu carpeta de partidas, pero sin usar",
+  "There are no saves here yet. Use Import to bring one in, or save once in the game.": "Aquí aún no hay partidas. Usa Importar para traer una o guarda una vez en el juego.",
   "Export save slot": "Exportar ranura",
   "Open save file": "Abrir archivo de partida",
   "Open save folder": "Abrir carpeta de partidas",

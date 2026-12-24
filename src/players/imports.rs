@@ -43,6 +43,14 @@ pub(super) fn detected(home: &Path) -> Result<Vec<Location>> {
     Ok(locations)
 }
 
+/// Slots copied by hand beside the account's folder (`saves/save/slot_NN`) instead of into it, where neither the game
+/// nor the slot list looks.
+pub(super) fn misplaced(account: &Path) -> Result<Option<Location>> {
+    let above = account.parent().context("Invalid save folder.")?;
+    let found = Location::from_folder("In your save folder, but not in use", above.to_owned())?;
+    Ok((!found.slots.is_empty()).then_some(found))
+}
+
 const PLAYABLE_SLOTS: usize = 6;
 
 pub(super) fn playable_slot(id: &str) -> bool {

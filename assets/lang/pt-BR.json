@@ -1660,6 +1660,8 @@
   "Choose a slot from a detected location, or open a local save.": "Escolha um espaço em uma pasta detectada ou abra um jogo salvo local.",
   "Import save slot": "Importar espaço de salvamento",
   "Selected folder": "Pasta selecionada",
+  "In your save folder, but not in use": "Na sua pasta de jogos salvos, mas sem uso",
+  "There are no saves here yet. Use Import to bring one in, or save once in the game.": "Ainda não há jogos salvos aqui. Use Importar para trazer um ou salve uma vez no jogo.",
   "Export save slot": "Exportar espaço de salvamento",
   "Open save file": "Abrir arquivo de jogo salvo",
   "Open save folder": "Abrir pasta de jogos salvos",
