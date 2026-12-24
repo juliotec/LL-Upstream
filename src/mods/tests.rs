@@ -1380,6 +1380,8 @@ case "$1" in
    elif test -f "$profile/packed-emulator" && test "$3" = --plan; then
      echo '{"ok":false,"error":{"code":"not_found","text":"no mod.toml at its root or in its one top folder"}}'; exit 1
    elif test -f "$profile/plan.json" && test "$3" = --plan; then
+     # (the mod's files change right before the plan reads them, when the test gives the list as it is after)
+     if test -f "$profile/installed.plan.json"; then mv "$profile/installed.plan.json" "$profile/installed.json"; fi
      cat "$profile/plan.json"
    elif test -d "$2/romfs"; then
      echo '{"v":1,"type":"error","code":"mod_tooling_missing","text":"mod tooling not built in to this builder"}'
@@ -2318,6 +2320,178 @@ fn turning_on_a_script_mod_asks_for_its_permissions_in_the_launcher() -> anyhow:
     Ok(())
 }
 
+/// The switch of an off mod with no code that lacks an unsafe permission: asked first, then allowed and turned on. It
+/// brings no code into the game, so the page announces no build.
+#[cfg(unix)]
+#[test]
+fn an_off_mod_is_allowed_its_unsafe_permission_and_turned_on_with_no_build() -> anyhow::Result<()> {
+    if in_child(
+        "mods::tests::an_off_mod_is_allowed_its_unsafe_permission_and_turned_on_with_no_build",
+        "none",
+    )? {
+        return Ok(());
+    }
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    let hash = "5c".repeat(32);
+    fs::write(
+        profile.join("permissions.json"),
+        json!({"ok":true,"result":{"format":1,"permissions":[
+            {"name":"memory.read","risk":"unsafe","told":""}]}})
+        .to_string(),
+    )?;
+    let listed = |on: bool, missing: &[&str]| {
+        let mut row = script_row("demo", on, &hash, &["memory.read"]);
+        row["trust"]["unsafe"] = json!({"required":["memory.read"],"granted":[],"missing":missing});
+        json!({"ok":true,"result":{"mods":[row]}}).to_string()
+    };
+    fs::write(
+        profile.join("installed.json"),
+        listed(false, &["memory.read"]),
+    )?;
+    fs::write(profile.join("installed.enable.json"), listed(true, &[]))?;
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None)?;
+    screen.act(home, "toggle", "", None)?;
+    assert!(
+        !profile.join("switch").exists() && !profile.join("granted").exists(),
+        "asked first"
+    );
+    screen.act(home, "confirm", "", None)?;
+    assert_eq!(
+        fs::read_to_string(profile.join("granted"))?,
+        format!("allow\ndemo\n--yes\n--sha256\n{hash}\n--permissions\nmemory.read\n")
+    );
+    assert_eq!(fs::read_to_string(profile.join("switch"))?, "enable");
+    assert!(!screen.code_changed, "no code of its own: no build");
+    Ok(())
+}
+
+/// A mod copied into the folder has no hash in the list. When its files change between the list and the switch, the
+/// question would show the old permissions beside the new files' hash, so it is refused until the list is read again.
+#[cfg(unix)]
+#[test]
+fn a_copied_mod_that_changed_since_the_list_was_read_is_not_asked_about() -> anyhow::Result<()> {
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    fs::write(
+        profile.join("permissions.json"),
+        json!({"ok":true,"result":{"format":1,"permissions":[
+            {"name":"memory.read","risk":"unsafe","told":""},
+            {"name":"memory.write","risk":"unsafe","told":""}]}})
+        .to_string(),
+    )?;
+    // The folder's mod as the builder lists it and as its `add --plan` reads it.
+    type Mod<'a> = (&'a [&'a str], &'a [&'a str], Option<&'a str>);
+    let copied = |(required, missing, code_hash): Mod, hash: &str| -> std::io::Result<()> {
+        let row = json!({"id":"demo","name":"Copied","on":false,"path":"mods/copied","in_profile":true,
+            "manifest":{"permissions":{"required":required,"optional":[]}},"code_hash":code_hash,
+            "trust":{"asks":false,"unsafe":{"required":required,"missing":missing}}});
+        fs::write(
+            profile.join("installed.json"),
+            json!({"ok":true,"result":{"mods":[row]}}).to_string(),
+        )?;
+        fs::write(
+            profile.join("plan.json"),
+            json!({"ok":true,"result":{"id":"demo","replaces":false,"same_content":false,"sha256":hash,
+                "code":code_hash.is_some(),"permissions":required}})
+            .to_string(),
+        )
+    };
+    let (old, new) = ("5c".repeat(32), "dc".repeat(32));
+    let mut screen = Screen::default();
+    let both: &[&str] = &["memory.read", "memory.write"];
+    let (read, write) = (&both[..1], &both[1..]);
+    let cases: [(&str, Mod, Mod); 3] = [
+        ("a permission more", (read, read, None), (both, both, None)),
+        (
+            "code of its own",
+            (read, read, None),
+            (read, read, Some("sha256:ab")),
+        ),
+        // (the yes to memory.read was for the old files)
+        ("a yes less", (both, write, None), (both, both, None)),
+    ];
+    for (what, before, after) in cases {
+        copied(before, &old)?;
+        screen.act(home, "installed", "", None)?;
+        copied(after, &new)?;
+        let refused = screen
+            .act(home, "toggle", "", None)
+            .map_err(|e| e.to_string());
+        assert!(
+            refused.is_err_and(|e| e.contains("could not be checked")),
+            "{what}: asked with the old list and the new files' hash"
+        );
+        assert!(screen.review.is_none());
+    }
+    assert!(!profile.join("granted").exists() && !profile.join("switch").exists());
+
+    // The refusal read the list again: the next try names both.
+    screen.act(home, "toggle", "", None)?;
+    screen.act(home, "confirm", "", None)?;
+    assert_eq!(
+        fs::read_to_string(profile.join("granted"))?,
+        format!("allow\ndemo\n--yes\n--sha256\n{new}\n--permissions\nmemory.read,memory.write\n")
+    );
+
+    // On Discover the refusal reads the profile's mods again and keeps what was found.
+    copied((read, read, None), &old)?;
+    screen.act(home, "installed", "", None)?;
+    screen.profile_mods = screen.rows.clone();
+    screen.section = Section::Discover;
+    screen.rows = vec![json!({"id":"other"}), json!({"id":"demo","name":"Found"})];
+    screen.selection = 1;
+    copied((both, both, None), &new)?;
+    assert!(screen.act(home, "toggle", "", None).is_err());
+    assert_eq!(
+        (screen.selection, &screen.rows[1]["name"]),
+        (1, &json!("Found"))
+    );
+    screen.act(home, "toggle", "", None)?;
+    assert!(screen.review.is_some());
+    Ok(())
+}
+
+/// The same before Play, for a mod with code: its files change between the list and its hash.
+#[cfg(unix)]
+#[test]
+fn preflight_refuses_a_mod_that_changed_while_it_was_read() -> anyhow::Result<()> {
+    use super::trust::pending;
+    let tmp = fixture();
+    let home = tmp.path();
+    let exe = home.join("versions/v3.2.0/Longshot.x86_64");
+    let profile = home.join("profiles/default");
+    let list = |file: &str, required: &[&str]| {
+        fs::write(
+            profile.join(file),
+            json!({"ok":true,"result":{"mods":[{"id":"me/code","name":"Code","on":true,"path":"mods/code",
+                "in_profile":true,"code_hash":"abc","warning":"Changes the game's code.",
+                "trust":{"asks":true,"unsafe":{"required":required}}}]}})
+            .to_string(),
+        )
+    };
+    fs::write(
+        profile.join("plan.json"),
+        json!({"ok":true,"result":{"id":"me/code","same_content":true,"sha256":"dc".repeat(32)}})
+            .to_string(),
+    )?;
+    list("installed.json", &["exefs"])?;
+    list("installed.plan.json", &["exefs", "memory.read"])?;
+    let refused = pending(home, &exe, &profile).map(|grants| grants.len());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("could not be checked")),
+        "{refused:?}"
+    );
+    let grants = pending(home, &exe, &profile)?;
+    assert!(grants[0].description().contains("memory.read"));
+    Ok(())
+}
+
 /// Runs the test named `name` again in a child that sees `running` as the PC's games (`none`: no game runs).
 #[cfg(unix)]
 fn in_child(name: &str, running: &str) -> anyhow::Result<bool> {
@@ -2492,6 +2666,80 @@ fn an_install_review_says_the_permissions_its_confirm_grants_with_the_code() {
     let labels: Vec<&str> = online.parts.iter().map(|p| p.label.as_str()).collect();
     assert_eq!(labels, ["THE GAME'S WARNING"]);
     assert!(online.accepts[0].grants.is_empty());
+}
+
+/// An install's review says the unsafe permissions its confirm grants beside the mod's code, a mod with no code of its
+/// own too: the warning is about the code (its `exefs`) alone.
+#[test]
+fn an_install_review_says_the_unsafe_permissions_its_confirm_grants() {
+    let screen = Screen {
+        permissions: Permissions::parse(&json!({"format":1,"permissions":[
+            {"name":"exefs","risk":"unsafe","told":""},
+            {"name":"memory.read","risk":"unsafe","told":""},
+            {"name":"actors.write","risk":"high","told":""},
+        ]})),
+        ..Screen::default()
+    };
+    for (asked, grants) in [
+        (&["memory.read"][..], &["memory.read"][..]),
+        (
+            &["exefs", "memory.read", "actors.write"],
+            &["memory.read", "actors.write"],
+        ),
+        (&["exefs"], &[]),
+    ] {
+        let mut review = super::Review::default();
+        screen.accept_code(&mut review, "me/mod", &"ab".repeat(32), asked);
+        assert_eq!(review.accepts[0].grants, grants, "{asked:?}");
+        let said = review
+            .parts
+            .iter()
+            .find(|p| p.label == "CONFIRMING ALSO GRANTS")
+            .map_or(0, |p| p.lines.len());
+        assert_eq!(said, grants.len(), "{asked:?}");
+    }
+}
+
+/// A mod that is off and requires an unsafe permission not granted yet, with no code to accept: the builder refuses to
+/// turn it on before the yes, so its switch asks for its permissions first, and the answer turns it on.
+#[test]
+fn an_off_mod_s_switch_asks_for_its_unsafe_permissions_first() {
+    let row = json!({"id":"me/reader","name":"Reader","on":false,"in_profile":true,"sha256":"5c".repeat(32),
+        "trust":{"accepted":true,"asks":false,
+            "unsafe":{"required":["memory.read"],"granted":[],"missing":["memory.read"]}},
+        "manifest":{"permissions":{"required":["memory.read","actors.write"],"optional":[]}}});
+    let tmp = tempfile::tempdir().unwrap();
+    let mut screen = Screen {
+        permissions: Permissions::parse(&json!({"format":1,"permissions":[
+            {"name":"memory.read","risk":"unsafe","told":""},
+            {"name":"actors.write","risk":"high","told":""},
+        ]})),
+        identity: Some((tmp.path().to_path_buf(), tmp.path().join("longshot"))),
+        section: Section::Installed,
+        rows: vec![row.clone()],
+        ..Screen::default()
+    };
+    assert!(screen.asks_before_on(&row));
+    screen.review_code(tmp.path(), &row).unwrap();
+    let review = screen.review.as_ref().expect("asked");
+    assert_eq!(review.title, "Allow mod permissions?");
+    assert_eq!(review.subtitle, "Reader   ·   me/reader");
+    assert_eq!(review.go, "Allow and turn on");
+    assert_eq!(review.switch_on.as_deref(), Some("me/reader"));
+    let labels: Vec<&str> = review.parts.iter().map(|p| p.label.as_str()).collect();
+    assert_eq!(labels, ["WHAT HAPPENS", "IT ASKS FOR", "CONTENT SHA-256"]);
+    assert_eq!(review.parts[1].lines.len(), 2);
+    let command: Vec<&str> = review.args.iter().filter_map(|a| a.to_str()).collect();
+    assert_eq!(command.last(), Some(&"memory.read,actors.write"));
+    // (its code accepted without its `exefs`, which only the code's own yes grants: the builder says what it needs)
+    let mut code = row.clone();
+    code["code_hash"] = json!("ab");
+    code["trust"]["unsafe"]["missing"] = json!(["exefs"]);
+    assert!(!screen.asks_before_on(&code));
+    // (granted: the switch turns it on, with nothing to ask)
+    let mut granted = row;
+    granted["trust"]["unsafe"]["missing"] = json!([]);
+    assert!(!screen.asks_before_on(&granted));
 }
 
 #[test]

@@ -252,7 +252,8 @@ impl Screen {
         self.after_grants(root)
     }
 
-    /// After a grant: Installed's rows say it (Discover keeps its catalog, with the profile's mods read again).
+    /// After a grant, or one refused: Installed's rows say it (Discover keeps its catalog, with the profile's mods read
+    /// again).
     fn after_grants(&mut self, root: &Path) -> Result<()> {
         if self.section == Section::Discover {
             let (own, _) = self.run(root, &args(&["installed"]))?;
@@ -310,10 +311,11 @@ impl Screen {
         players::ensure_idle()?;
         self.run(root, allow)?;
         let enabled = self.run(root, &args(&["enable", id]));
-        if enabled.is_ok() {
+        if let Ok((result, _)) = &enabled {
             self.note_switch(id, true);
-            // (its code goes into the game at the next build)
-            self.code_changed = true;
+            if changes_code(result) {
+                self.code_changed = true;
+            }
         }
         let read = self.reload_keeping_selection(root, Section::Installed);
         if let Err(error) = enabled {
@@ -690,16 +692,19 @@ impl Screen {
         );
         review.parts.insert(1.min(review.parts.len()), warning);
         // (what else the game would ask it for at its start, granted with its code: said here with each risk, and only
-        // what is said here is accepted with this confirm; one of the unsafe tier, or one the table does not list, is
-        // the code's)
-        let code_tier: Vec<&str> = permissions
-            .iter()
-            .copied()
-            .filter(|p| self.permissions.risk(p).is_none_or(|risk| risk == "unsafe"))
-            .collect();
+        // what is said here is accepted with this confirm. The warning is about its code, so its `exefs` alone; one the
+        // table does not list is the code's too)
+        let of = |tier: fn(Option<&str>) -> bool| -> Vec<&str> {
+            permissions
+                .iter()
+                .copied()
+                .filter(|p| tier(self.permissions.risk(p)))
+                .collect()
+        };
         let grants = super::trust::start_asks(
-            &serde_json::json!({"manifest":{"permissions":{"required":permissions}},
-                "trust":{"unsafe":{"required":code_tier}}}),
+            &serde_json::json!({"manifest":{"permissions":{"required":permissions}}, "code_hash":"",
+                "trust":{"unsafe":{"required":of(|risk| risk.is_none_or(|r| r == "unsafe")),
+                    "missing":of(|risk| risk == Some("unsafe"))}}}),
             &self.permissions,
             &[],
         );
@@ -1476,9 +1481,32 @@ impl Screen {
         }
     }
 
+    /// Whether an off mod's switch asks first: its code waits for its warning, or it requires an unsafe permission not
+    /// granted yet, which the builder refuses to turn it on without.
+    pub(super) fn asks_before_on(&self, row: &Value) -> bool {
+        let missing = names(&row["trust"]["unsafe"]["missing"]);
+        row["trust"]["asks"] == true
+            || !missing.is_empty()
+                && super::trust::start_asks(row, &self.permissions, &[])
+                    .iter()
+                    .any(|p| missing.contains(&p.as_str()))
+    }
+
     /// The game's warning for a mod whose code waits for the player's Accept (`installed`'s `warning`), then
     /// `allow <id> --yes --sha256 <the hash the warning was shown for>`.
-    fn review_code(&mut self, root: &Path, row: &Value) -> Result<()> {
+    pub(super) fn review_code(&mut self, root: &Path, row: &Value) -> Result<()> {
+        let asked = self.ask_code(root, row);
+        if asked
+            .as_ref()
+            .is_err_and(|e| e.is::<super::trust::Unchecked>())
+        {
+            // (the mod changed since the page read it: read again, so the next try asks about what is there now)
+            _ = self.after_grants(root);
+        }
+        asked
+    }
+
+    fn ask_code(&mut self, root: &Path, row: &Value) -> Result<()> {
         let w = self.words.clone();
         let (profile, exe) = self
             .identity
@@ -1487,26 +1515,22 @@ impl Screen {
         // (#284's grant: allow --sha256 binds the whole mod's content, which the builder checks again; with what the
         // game would ask it for at its start, so Allow asks once)
         let more = super::trust::start_asks_in(profile, row, &self.permissions);
-        let grant = super::trust::BuilderGrant::from_row(
-            root,
-            exe,
-            profile,
-            row,
-            &more,
-            &self.permissions,
-        )?;
-        let command = grant.command();
-        let hash = command
-            .get(4)
-            .and_then(|h| h.to_str())
-            .unwrap_or_default()
-            .to_owned();
-        let mut asked: Vec<&str> = names(&row["trust"]["unsafe"]["required"]);
-        for p in &more {
-            if !asked.contains(&p.as_str()) {
-                asked.push(p);
-            }
-        }
+        // (no code of its own waits: its permissions alone)
+        let code = row["trust"]["asks"] == true;
+        let grant = if code {
+            super::trust::BuilderGrant::from_row(root, exe, profile, row, &more, &self.permissions)?
+        } else {
+            super::trust::BuilderGrant::for_permissions(
+                root,
+                exe,
+                profile,
+                row,
+                more,
+                &self.permissions,
+            )?
+        };
+        super::trust::unchanged(root, exe, profile, &[row])?;
+        let (asked, hash) = grant.facts();
         let shown = shown_name(row);
         // (asked from an off mod's switch: the answer allows it and turns it on)
         let switch_on = (row["on"] != true).then(|| field(row, "id").to_owned());
@@ -1517,7 +1541,15 @@ impl Screen {
         };
         self.review = Some(Review {
             subject: shown.to_owned(),
-            title: if row["native"] == true {
+            // (the title of a mod with code names it)
+            subtitle: if code {
+                String::new()
+            } else {
+                format!("{}   ·   {}", super::words::clean(shown), field(row, "id"))
+            },
+            title: if !code {
+                w.t("Allow mod permissions?")
+            } else if row["native"] == true {
                 w.f("{0} brings native code", &[shown])
             } else if row["manifest"]["sites"].is_object()
                 || row["manifest"]["sites"] == true
@@ -1529,11 +1561,19 @@ impl Screen {
                 w.f("{0} changes the game's code", &[shown])
             },
             parts: {
-                let mut parts = vec![Part::new(
-                    w.t("THE GAME'S WARNING"),
-                    "text",
-                    vec![field(row, "warning").to_owned()],
-                )];
+                let mut parts = vec![if code {
+                    Part::new(
+                        w.t("THE GAME'S WARNING"),
+                        "text",
+                        vec![field(row, "warning").to_owned()],
+                    )
+                } else {
+                    Part::new(
+                        w.t("WHAT HAPPENS"),
+                        "text",
+                        vec![w.t(super::trust::ASKED_AT_START)],
+                    )
+                }];
                 if !asked.is_empty() {
                     parts.push(Part::new(
                         w.t("IT ASKS FOR"),
@@ -1552,11 +1592,11 @@ impl Screen {
                 parts.push(Part::new(
                     w.t("CONTENT SHA-256"),
                     "mono",
-                    vec![hash.clone()],
+                    vec![hash.to_owned()],
                 ));
                 parts
             },
-            args: command,
+            args: grant.command(),
             keep: w.t("Keep it off"),
             go,
             switch_on,
@@ -1912,7 +1952,7 @@ impl Screen {
                 if super::view::always_on(&row) {
                     bail!(self.words.t("This built-in mod is required: it stays on."));
                 }
-                if !self.shown_on(&row) && row["trust"]["asks"] == true {
+                if !self.shown_on(&row) && self.asks_before_on(&row) {
                     return self.review_code(root, &row);
                 }
                 self.code_pending = has_code(&row);

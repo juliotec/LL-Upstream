@@ -1407,7 +1407,7 @@ impl Screen {
             beta_marked(w, &shown_version(&self.update_of(row)), &row["update"]).into(),
         );
         // (an off mod that asks: its button says the warning comes first)
-        m.set_asks_first(mine.is_some_and(|r| r["on"] != true && r["trust"]["asks"] == true));
+        m.set_asks_first(mine.is_some_and(|r| r["on"] != true && self.asks_before_on(r)));
         // (a mod that is on but whose code waits for its warning again: its side card's button says Allow)
         m.set_asks_again(
             // (the builder's own switch: `on` counts a mod that asks as off)
