@@ -285,15 +285,16 @@ pub(super) fn unchanged(home: &Path, exe: &Path, profile: &Path, rows: &[&Value]
 /// `perms::quiet` and `Perms::granted_for`): its required permissions but those `granted` already (the profile entry's
 /// `"granted"`; of the unsafe tier those the trust file holds, all but the row's `trust.unsafe.missing`) and the `exefs`
 /// of a mod with code (its code's yes). An older builder's `mod allow` grants every unsafe one the mod requires, so each
-/// is said here, with whatever else is asked. Nothing when the game asks it nothing (a quiet mod: every permission it
-/// requires of the low risk, nothing of it off the PC), when the builder has no permissions table (one from before it),
-/// or when it needs one the launcher must not grant (a way off the PC, one of Longshot's own, one the table does not
-/// list): the game's own prompt asks for those, with the rest.
+/// is said here, with whatever else is asked. The network and the Discord status too: `mod allow` keeps the yes to the
+/// network where the builder of a sandboxed game reads it (a builder from before that asks again in its own window).
+/// Nothing when the game asks it nothing (a quiet mod: every permission it requires of the low risk, nothing of it off
+/// the PC), when the builder has no permissions table (one from before it), or when it names one of Longshot's own or
+/// requires one the table does not list: those are left to the game. Optional permissions are the game's to ask, when
+/// the mod does.
 pub(super) fn start_asks(row: &Value, table: &Permissions, granted: &[&str]) -> Vec<String> {
     let manifest = &row["manifest"];
     let required = names(&manifest["permissions"]["required"]);
     let optional = names(&manifest["permissions"]["optional"]);
-    let off_pc = |p: &&str| p.starts_with("net") || p == &"ipc" || !table.grantable(p);
     let has = |key: &str| {
         manifest[key]
             .as_array()
@@ -303,15 +304,19 @@ pub(super) fn start_asks(row: &Value, table: &Permissions, granted: &[&str]) -> 
     let unsafe_tier = names(&row["trust"]["unsafe"]["required"]);
     let unsafe_missing = names(&row["trust"]["unsafe"]["missing"]);
     let is_unsafe = |p: &&str| unsafe_tier.contains(p) || table.risk(p) == Some("unsafe");
+    let quiet = required.iter().all(|p| table.unasked(p))
+        && !optional.iter().any(|p| table.off_pc(p))
+        && !has("net")
+        && !has("ipc");
     if table.is_empty()
-        || required.iter().all(|p| table.unasked(p))
-        || has("net")
-        || has("ipc")
+        || quiet
         || required
             .iter()
             .chain(&optional)
-            .filter(|p| !is_unsafe(p))
-            .any(off_pc)
+            .any(|p| table.longshots_own(p))
+        || required
+            .iter()
+            .any(|p| !is_unsafe(p) && table.risk(p).is_none())
     {
         return Vec::new();
     }
@@ -600,10 +605,11 @@ mod shown_tests {
             row("memory.read", "unsafe", false, false),
             row("exefs", "unsafe", false, false),
             row("net:*", "high", false, true),
-            row("net.lan", "medium", false, true),
-            row("net:<origin>", "high", false, true),
+            row("net.lan", "high", false, true),
+            row("net:<origin>", "medium", false, true),
             row("discord.status", "medium", false, true),
             row("mods.host", "high", true, false),
+            row("ipc", "unsafe", true, true),
         ]}))
     }
 
@@ -639,27 +645,39 @@ mod shown_tests {
         // a quiet mod is given its low risks without asking (Longshot #4048)
         assert!(asks(&row(&["settings.read", "storage"], &[]), &[]).is_empty());
         assert!(asks(&row(&[], &[]), &[]).is_empty());
-        // a way off the PC, required or optional, by the table or by its name, is the game's to ask
+        // a way off the PC is asked with the rest (`mod allow` keeps the yes to the network for the builder too); an
+        // optional one is the game's to ask, when the mod does, and holds up nothing else
         for off in [
             "net:*",
             "net.lan",
             "net:wss://tiles.example.org",
             "discord.status",
         ] {
-            assert!(
-                asks(&row(&["actors.write", off], &[]), &[]).is_empty(),
+            assert_eq!(
+                asks(&row(&["actors.write", off], &[]), &[]),
+                ["actors.write", off]
+            );
+            assert_eq!(asks(&row(&[off], &[]), &[]), [off]);
+            assert!(asks(&row(&[off], &[]), &[off]).is_empty(), "{off}");
+            assert_eq!(
+                asks(&row(&["actors.write"], &[off]), &[]),
+                ["actors.write"],
                 "{off}"
             );
-            assert!(
-                asks(&row(&["actors.write"], &[off]), &[]).is_empty(),
-                "{off}"
-            );
+            // (a mod that may leave the PC is no quiet one: its low risks are asked too, as the game would)
+            assert_eq!(asks(&row(&["storage"], &[off]), &[]), ["storage"], "{off}");
         }
-        let mut lists_net = row(&["actors.write"], &[]);
-        lists_net["manifest"]["net"] = serde_json::json!(["wss://example.org"]);
-        assert!(asks(&lists_net, &[]).is_empty());
-        // and so are Longshot's own permissions, and one this builder does not know
+        for key in ["net", "ipc"] {
+            let mut lists = row(&["storage"], &[]);
+            lists["manifest"][key] = serde_json::json!(["wss://example.org"]);
+            assert_eq!(asks(&lists, &[]), ["storage"], "{key}");
+        }
+        // a mod with one of Longshot's own permissions, or one this builder does not know, is left to the game whole
         assert!(asks(&row(&["actors.write", "mods.host"], &[]), &[]).is_empty());
+        assert!(asks(&row(&["actors.write"], &["mods.host"]), &[]).is_empty());
+        let mut socket = row(&["actors.write", "ipc"], &[]);
+        socket["trust"]["unsafe"] = serde_json::json!({"required":["ipc"],"missing":["ipc"]});
+        assert!(asks(&socket, &[]).is_empty());
         assert!(asks(&row(&["actors.write", "new.thing"], &[]), &[]).is_empty());
         // one of the unsafe tier the trust file does not hold yet: `mod allow` grants each the mod requires, so it is
         // said with the rest, and alone too

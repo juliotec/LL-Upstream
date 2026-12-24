@@ -2138,8 +2138,8 @@ fn script_row(id: &str, on: bool, sha256: &str, required: &[&str]) -> serde_json
 
 /// A script mod whose permissions the game would ask for at its start (its risks are medium and high) is asked once in
 /// the launcher, with each permission's risk, and granted with `allow --yes --sha256 --permissions`: only what the
-/// profile has not granted yet. Other content, or a version asking for more, is asked again. A quiet mod (low risks
-/// only), one with a way off the PC or one of Longshot's own permissions, and one that is off, are left to the game.
+/// profile has not granted yet, a way off the PC too. Other content, or a version asking for more, is asked again. A
+/// quiet mod (low risks only), one with one of Longshot's own permissions, and one that is off, are left to the game.
 #[cfg(unix)]
 #[test]
 fn a_script_mod_s_permissions_are_granted_in_the_launcher_and_asked_again_when_they_change()
@@ -2169,7 +2169,6 @@ fn a_script_mod_s_permissions_are_granted_in_the_launcher_and_asked_again_when_t
     let others = || {
         vec![
             script_row("me/quiet", true, &hash, &["settings.read", "storage"]),
-            script_row("me/online", true, &hash, &["actors.write", "net:*"]),
             script_row("me/host", true, &hash, &["mods.host"]),
             script_row("me/off", false, &hash, &["actors.write"]),
         ]
@@ -2238,6 +2237,22 @@ fn a_script_mod_s_permissions_are_granted_in_the_launcher_and_asked_again_when_t
         again[0]
             .description()
             .contains("actors.remove (medium risk)")
+    );
+
+    // A way off the PC is named to the builder with the rest, which keeps the yes where a sandboxed game reads it.
+    list(vec![script_row(
+        "me/online",
+        true,
+        &hash,
+        &["actors.write", "net:*"],
+    )])?;
+    let online = pending(home, &exe, &profile)?;
+    assert_eq!(online.len(), 1, "{online:?}");
+    assert!(online[0].description().contains("net:* (high risk)"));
+    online[0].approve(home, &exe, &profile)?;
+    assert_eq!(
+        fs::read_to_string(profile.join("granted"))?,
+        format!("allow\nme/online\n--yes\n--sha256\n{hash}\n--permissions\nactors.write,net:*\n")
     );
     Ok(())
 }
@@ -2680,7 +2695,7 @@ fn a_permission_question_refused_for_a_change_is_asked_again_as_it_is_now() -> a
 }
 
 /// A code mod's install review whose confirm also grants what the game would ask it for at its start says so, each
-/// permission with its risk, and its confirm accepts only that; a mod with a way off the PC is left to the game's prompt.
+/// permission with its risk, a way off the PC too, and its confirm accepts only that.
 #[test]
 fn an_install_review_says_the_permissions_its_confirm_grants_with_the_code() {
     let screen = Screen {
@@ -2723,8 +2738,15 @@ fn an_install_review_says_the_permissions_its_confirm_grants_with_the_code() {
         &["exefs", "romfs.read", "net:*"],
     );
     let labels: Vec<&str> = online.parts.iter().map(|p| p.label.as_str()).collect();
-    assert_eq!(labels, ["THE GAME'S WARNING"]);
-    assert!(online.accepts[0].grants.is_empty());
+    assert_eq!(labels, ["THE GAME'S WARNING", "CONFIRMING ALSO GRANTS"]);
+    assert_eq!(
+        online.parts[1].lines,
+        [
+            "read the game's own files on this PC (never with the network) (high risk)",
+            "talk to any server on the internet (high risk)",
+        ]
+    );
+    assert_eq!(online.accepts[0].grants, ["romfs.read", "net:*"]);
 }
 
 /// An install's review says the unsafe permissions its confirm grants beside the mod's code, a mod with no code of its

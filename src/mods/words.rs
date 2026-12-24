@@ -256,18 +256,22 @@ impl Permissions {
             .filter(|r| !r.is_empty())
     }
 
-    /// Whether the launcher may grant it as the game's prompt would: one the builder lists, not one only Longshot's own
-    /// mods hold, and no way off the PC (the network's grants are confirmed in the builder's own window).
-    pub(super) fn grantable(&self, permission: &str) -> bool {
-        self.of(permission).is_some_and(|p| {
-            p["system"] != true && p["off_pc"] != true && self.risk(permission).is_some()
-        }) && !permission.starts_with("net")
+    /// Whether only Longshot's own mods may hold it.
+    pub(super) fn longshots_own(&self, permission: &str) -> bool {
+        self.of(permission).is_some_and(|p| p["system"] == true)
+    }
+
+    /// Whether it is a way off the PC (the network, the Discord status).
+    pub(super) fn off_pc(&self, permission: &str) -> bool {
+        self.of(permission).is_some_and(|p| p["off_pc"] == true)
     }
 
     /// Whether the game gives it without asking a mod whose every permission is such (Longshot #4048's quiet mods):
-    /// of the low risk and grantable.
+    /// of the low risk, not one of Longshot's own, and no way off the PC.
     pub(super) fn unasked(&self, permission: &str) -> bool {
-        self.risk(permission) == Some("low") && self.grantable(permission)
+        self.risk(permission) == Some("low")
+            && !self.longshots_own(permission)
+            && !self.off_pc(permission)
     }
 
     /// What the game's prompt tells the player, a pattern filled in; `None` for one the builder does not list.
