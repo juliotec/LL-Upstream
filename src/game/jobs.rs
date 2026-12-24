@@ -219,6 +219,10 @@ fn finish(ui: &MainWindow, state: &SharedWork, home_dir: &Path, result: Result<P
     let local_build = local.is_some();
     g.set_problem_link(local.map(|u| u.link.as_str().into()).unwrap_or_default());
     g.set_problem_kind(local.map(|u| u.problem_kind().into()).unwrap_or_default());
+    // An earlier check's failure is over: "Try again" would stand where "Build Longshot" belongs.
+    if matches!(result, Ok(Progress::Checked(..) | Progress::Review(_))) {
+        g.set_file_error(false);
+    }
     match result {
         Ok(Progress::ModTrust(request, grant)) => {
             if let Err(error) = super::mod_review::ready(ui, home_dir, state, request, grant) {
@@ -622,6 +626,105 @@ mod tests {
             (packs.get_open_editor().as_str(), went.get()),
             ("local.demo", 1)
         );
+        Ok(())
+    }
+
+    // Isolated as above: one Slint platform per process.
+    #[test]
+    fn a_check_that_passes_clears_the_failure_before_it() -> Result<()> {
+        let Some(root) = std::env::var_os("LONGSHOT_TEST_CHECK_RETRY") else {
+            let scratch = tempfile::tempdir()?;
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "game::jobs::tests::a_check_that_passes_clears_the_failure_before_it",
+                    "--nocapture",
+                ])
+                .env("LONGSHOT_TEST_CHECK_RETRY", scratch.path())
+                .env("HOME", scratch.path())
+                .env("XDG_DATA_HOME", scratch.path())
+                .env("APPDATA", scratch.path())
+                .env("LOCALAPPDATA", scratch.path())
+                .status()?;
+            anyhow::ensure!(status.success(), "The isolated check retry check failed.");
+            return Ok(());
+        };
+        struct Display;
+        impl Platform for Display {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+        slint::platform::set_platform(Box::new(Display)).unwrap();
+        let ui = MainWindow::new()?;
+        let home = Path::new(&root);
+        crate::players::initialize(home)?;
+        let g = ui.global::<Game>();
+        ui.set_page(crate::Page::Build);
+        g.set_step(crate::GameStep::Files);
+        g.set_track("Nightly".into());
+        let state = SharedWork::default();
+        // The same inputs each time, as "Try again" checks them (no source is chosen, so no real check starts).
+        let check = |result: Result<Progress>| {
+            super::super::autocheck::schedule(&ui, home, &state, true);
+            let revision = {
+                let mut work = state.guard();
+                work.check.active = Some(work.check.revision);
+                work.check.revision
+            };
+            g.set_busy(true);
+            deliver(&ui, &state, home, Some(revision), result);
+        };
+        let tag = "nightly-15-abcdef12";
+        let passed = || -> Result<Progress> {
+            Ok(Progress::Checked(
+                Box::new(Prepared {
+                    ctx: Context::load(home)?,
+                    game: home.join("sample.nup"),
+                    exe: home.join(tag).join(super::super::process::executable()),
+                    intent: Default::default(),
+                    tag: tag.into(),
+                }),
+                Ok(false),
+            ))
+        };
+        let failed = || {
+            assert!(g.get_step() == crate::GameStep::Files);
+            assert!(g.get_file_error() && g.get_status_error());
+        };
+        let ready = || {
+            assert!(g.get_step() == crate::GameStep::Settings);
+            assert_eq!(g.get_status(), "");
+            assert!(!g.get_file_error(), "a passed check still shows as failed");
+        };
+
+        check(Err(anyhow::anyhow!("The game file is in use.")));
+        failed();
+        check(passed());
+        ready();
+
+        // A cancelled build goes back to the files with an error too.
+        g.set_step(crate::GameStep::Building);
+        state.guard().cancel.request();
+        finish(&ui, &state, home, Err(anyhow::anyhow!("Cancelled.")));
+        failed();
+        check(passed());
+        ready();
+
+        // A commit waiting for its approval has no failed file either.
+        g.set_step(crate::GameStep::Files);
+        check(Err(anyhow::anyhow!("Service unavailable")));
+        failed();
+        check(Ok(Progress::Review(releases::Source {
+            sha: "0b701b22".repeat(5),
+            tag: "main-0b701b22".into(),
+            warning: "Unreviewed commit".into(),
+            unapproved: None,
+            label: String::new(),
+            note: None,
+        })));
+        assert_eq!(g.get_pending_tag(), "main-0b701b22");
+        assert!(!g.get_file_error());
         Ok(())
     }
 

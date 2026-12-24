@@ -181,6 +181,10 @@ pub fn drop_file(ui: &MainWindow, home: &Path, path: &Path) -> Result<()> {
     if game.get_update_target().is_empty() {
         chooser::remember_for_player(home, &path)?;
     }
+    // (an error here can be another file's, chosen before this one)
+    game.set_file_error(false);
+    game.set_status("".into());
+    game.set_status_error(false);
     if game.get_source_path().as_str() == path.to_string_lossy() {
         if game.get_step() == crate::GameStep::Files {
             game.invoke_retry_check();
@@ -189,9 +193,6 @@ pub fn drop_file(ui: &MainWindow, home: &Path, path: &Path) -> Result<()> {
     }
     game.set_source_path(path.to_string_lossy().as_ref().into());
     game.set_step(crate::GameStep::Files);
-    game.set_file_error(false);
-    game.set_status("".into());
-    game.set_status_error(false);
     Ok(())
 }
 pub(crate) use launch::wait_shortcut;

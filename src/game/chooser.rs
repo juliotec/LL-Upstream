@@ -140,6 +140,17 @@ mod tests {
             Some(path)
         );
         assert_eq!(game.get_step(), crate::GameStep::Files);
+
+        // Over a checked copy, a file that can't be used says why until the checked one is chosen again.
+        game.set_step(crate::GameStep::Settings);
+        let other = temp.path().join("notes.txt");
+        fs::write(&other, [])?;
+        assert!(!game.invoke_select_source(other.to_str().unwrap().into()));
+        assert!(game.get_file_error() && game.get_status_error());
+        assert!(game.invoke_select_source(source.to_str().unwrap().into()));
+        assert_eq!(game.get_step(), crate::GameStep::Settings);
+        assert!(!game.get_file_error() && !game.get_status_error());
+        assert_eq!(game.get_status(), "");
         assert!(!home.join("versions").exists());
         Ok(())
     }
