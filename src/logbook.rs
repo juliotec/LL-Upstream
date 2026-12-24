@@ -13,7 +13,7 @@ use std::{
     sync::{LazyLock, Mutex},
     time::SystemTime,
 };
-pub(crate) use transcript::{BuildLog, Transcript};
+pub(crate) use transcript::{BuildLog, Scrubber, Transcript};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 fn visible_build_log(ui: &MainWindow) -> BuildLog {

@@ -170,6 +170,8 @@ struct Screen {
     /// The command being run imports over mods the profile has (an update): it waits for the game to close (set by the
     /// confirm, taken by `change`).
     overwriting: bool,
+    /// The builder's change this job is at (`install`, `import`...), for the log line of its failure; or empty.
+    step: String,
 }
 
 impl Default for Screen {
@@ -224,6 +226,7 @@ impl Default for Screen {
             added_source: String::new(),
             origin_pictures: Default::default(),
             overwriting: false,
+            step: String::new(),
         }
     }
 }
@@ -382,12 +385,16 @@ impl Screen {
     /// Runs `action` as the page's job; whether it succeeded.
     fn run_job(&mut self, action: impl FnOnce(&mut Self) -> Result<()>) -> bool {
         self.deadline = Some(std::time::Instant::now() + builder::ACTION_TIMEOUT);
+        self.step.clear();
         let ok = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| action(self))) {
             Ok(Ok(())) => true,
             Ok(Err(error)) => {
                 self.message = self.say(&error);
                 // (GameBanana off: the page's state, said, not a failure)
                 self.failed = !self.gamebanana_off_seen(&error);
+                if self.failed && !error.is::<builder::Cancelled>() {
+                    crate::diagnostics::failure("Mods page action failed", &self.step, &error);
+                }
                 false
             }
             Err(_) => {

@@ -332,6 +332,7 @@ impl Screen {
         let code_pending = std::mem::take(&mut self.code_pending);
         let overwriting = std::mem::take(&mut self.overwriting);
         let action = command.first().and_then(|arg| arg.to_str());
+        self.step = action.unwrap_or_default().to_owned();
         // (an import over the profile's own mods replaces folders the game may have open)
         if !overwriting && self.while_playing(command) {
             // (the builder writes the list under the profile's edit lock, the running game takes it in and loads it at
@@ -356,7 +357,8 @@ impl Screen {
             crate::mod_store::ensure(
                 &crate::home::work(root, &settings).join("longshot-builder"),
                 &crate::home::data_folder(root, &settings),
-            )?;
+            )
+            .context("Could not prepare the mod store")?;
         }
         // (a change to the repositories waits for Longshot Mods' setup, which another page may be running, and for a
         // repository being read again in the background)

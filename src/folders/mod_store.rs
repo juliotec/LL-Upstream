@@ -17,8 +17,36 @@ fn make_link(target: &Path, link: &Path) -> Result<()> {
     Ok(())
 }
 
+fn shown(path: &Path) -> String {
+    crate::home::display(path)
+}
+
+/// Move `from` to the free name `to`; a failure names both.
+fn publish(from: &Path, to: &Path) -> Result<()> {
+    crate::fsx::rename_new(from, to)
+        .with_context(|| format!("Could not move {} to {}", shown(from), shown(to)))
+}
+
+/// [`tree::exists`]; a failure names the path.
+fn there(path: &Path) -> Result<bool> {
+    tree::exists(path).with_context(|| unread(path))
+}
+
+fn unread(path: &Path) -> String {
+    format!("Could not read {}", shown(path))
+}
+
+/// A folder of this change's own, made in `folder`.
+fn stage_in(folder: &Path) -> Result<tempfile::TempDir> {
+    tempfile::tempdir_in(folder).with_context(|| format!("Could not write to {}", shown(folder)))
+}
+
+fn make_dir(path: &Path) -> Result<()> {
+    fs::create_dir_all(path).with_context(|| format!("Could not create {}", shown(path)))
+}
+
 fn points_to(link: &Path, target: &Path) -> Result<bool> {
-    let raw = fs::read_link(link)?;
+    let raw = fs::read_link(link).with_context(|| unread(link))?;
     let path = link.parent().context("Invalid mod store path.")?.join(raw);
     Ok(crate::fsx::plain(&path) == crate::fsx::plain(target))
 }
@@ -31,22 +59,22 @@ fn switch_link(
     verify: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     let cache = alias.parent().context("Invalid builder cache.")?;
-    let stage = tempfile::tempdir_in(cache)?;
+    let stage = stage_in(cache)?;
     let next = stage.path().join("next");
     let old = stage.path().join("old");
     make_link(target, &next).with_context(|| format!(
         "The cache at {} must support directory links to keep installed mods with Longshot data.",
         cache.display()
     ))?;
-    if !tree::exists(alias)? {
-        return Ok(crate::fsx::rename_new(&next, alias)?);
+    if !there(alias)? {
+        return publish(&next, alias);
     }
-    crate::fsx::rename_new(alias, &old)?;
-    if let Err(err) = verify(&old).and_then(|()| Ok(crate::fsx::rename_new(&next, alias)?)) {
-        if let Err(restore) = crate::fsx::rename_new(&old, alias) {
+    publish(alias, &old)?;
+    if let Err(err) = verify(&old).and_then(|()| publish(&next, alias)) {
+        if let Err(restore) = publish(&old, alias) {
             let backup = stage.keep().join("old");
             bail!(
-                "Could not update the mod store: {err}. Restore {}: {restore}",
+                "Could not update the mod store: {err:#}. Restore {}: {restore:#}",
                 backup.display()
             );
         }
@@ -64,7 +92,7 @@ fn data_store(cache: &Path, data: &Path) -> Result<PathBuf> {
         !target.starts_with(&alias) && !alias.starts_with(&target),
         "Keep the mod store outside the builder cache."
     );
-    if tree::exists(&target)? {
+    if there(&target)? {
         players::require_dir(&target)?;
     }
     Ok(target)
@@ -93,8 +121,8 @@ fn validate_store(path: &Path) -> Result<()> {
     // A newer builder may keep more in its store than is named here: beside its
     // list of sources, other plain files and folders are the builder's too (#512).
     let builders = has_builder_sources(path);
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
+    for entry in fs::read_dir(path).with_context(|| unread(path))? {
+        let entry = entry.with_context(|| unread(path))?;
         let item = entry.path();
         ensure!(
             match entry.file_name().to_str() {
@@ -124,7 +152,7 @@ fn validate_store(path: &Path) -> Result<()> {
 /// Mod-only commands take `--cache` as the parent of their store. If a user has
 /// removed the regenerable cache, they can still browse all installed mods.
 pub(crate) fn read_cache(cache: &Path, data: &Path) -> Result<PathBuf> {
-    if !tree::exists(&cache.join("mods"))? && players::is_dir(&data.join("mods")) {
+    if !there(&cache.join("mods"))? && players::is_dir(&data.join("mods")) {
         validate_store(&data.join("mods"))?;
         Ok(data.to_owned())
     } else {
@@ -137,15 +165,15 @@ pub(crate) fn read_cache(cache: &Path, data: &Path) -> Result<PathBuf> {
 pub(crate) fn ensure(cache: &Path, data: &Path) -> Result<()> {
     let target = data_store(cache, data)?;
     let alias = cache.join("mods");
-    fs::create_dir_all(cache)?;
-    if !tree::exists(&alias)? {
-        if tree::exists(&target)? {
+    make_dir(cache)?;
+    if !there(&alias)? {
+        if there(&target)? {
             validate_store(&target)?;
         }
-        fs::create_dir_all(&target)?;
+        make_dir(&target)?;
         return switch_link(&alias, &target, |_| Ok(()));
     }
-    let meta = fs::symlink_metadata(&alias)?;
+    let meta = fs::symlink_metadata(&alias).with_context(|| unread(&alias))?;
     if storage::is_link(&meta) {
         ensure!(
             points_to(&alias, &target)?,
@@ -159,14 +187,16 @@ pub(crate) fn ensure(cache: &Path, data: &Path) -> Result<()> {
     let cancel = AtomicBool::new(false);
     let same = |old: &Path| -> Result<()> {
         ensure!(
-            tree::same(old, &target, &alias, &target, &[], false, &cancel)?,
+            tree::same(old, &target, &alias, &target, &[], false, &cancel).with_context(
+                || format!("Could not compare {} with {}", shown(old), shown(&target))
+            )?,
             "Both folders contain different mod stores. Choose another folder."
         );
         Ok(())
     };
-    if !tree::exists(&target)? {
-        fs::create_dir_all(data)?;
-        let stage = tempfile::tempdir_in(data)?;
+    if !there(&target)? {
+        make_dir(data)?;
+        let stage = stage_in(data)?;
         let copy = stage.path().join("mods");
         tree::copy(
             &alias,
@@ -175,11 +205,13 @@ pub(crate) fn ensure(cache: &Path, data: &Path) -> Result<()> {
             &[],
             &cancel,
             &mut tree::Copies::new(&mut |_| {}),
-        )?;
-        crate::fsx::rename_new(&copy, &target)?;
+        )
+        .with_context(|| format!("Could not copy {} to {}", shown(&alias), shown(&copy)))?;
+        publish(&copy, &target)?;
     }
     switch_link(&alias, &target, |parked| {
-        if fs::read_dir(parked)?.next().transpose()?.is_none() {
+        let first = fs::read_dir(parked).and_then(|mut entries| entries.next().transpose());
+        if first.with_context(|| unread(parked))?.is_none() {
             Ok(())
         } else {
             same(parked)
@@ -191,8 +223,8 @@ pub(crate) fn ensure(cache: &Path, data: &Path) -> Result<()> {
 pub(crate) fn repoint(cache: &Path, old_data: &Path, new_data: &Path) -> Result<()> {
     let target = data_store(cache, new_data)?;
     let alias = cache.join("mods");
-    if !tree::exists(&alias)? {
-        if tree::exists(&target)? {
+    if !there(&alias)? {
+        if there(&target)? {
             ensure(cache, new_data)?;
         }
         return Ok(());
@@ -205,19 +237,22 @@ pub(crate) fn repoint(cache: &Path, old_data: &Path, new_data: &Path) -> Result<
         .join("mods");
     let check = |path: &Path| -> Result<()> {
         ensure!(
-            storage::is_link(&fs::symlink_metadata(path)?) && points_to(path, &old_target)?,
+            storage::is_link(&fs::symlink_metadata(path).with_context(|| unread(path))?)
+                && points_to(path, &old_target)?,
             "The cache does not link to the previous mod store."
         );
         Ok(())
     };
-    if storage::is_link(&fs::symlink_metadata(&alias)?) && points_to(&alias, &target)? {
+    if storage::is_link(&fs::symlink_metadata(&alias).with_context(|| unread(&alias))?)
+        && points_to(&alias, &target)?
+    {
         return Ok(());
     }
     check(&alias)?;
-    if tree::exists(&target)? {
+    if there(&target)? {
         validate_store(&target)?;
     }
-    fs::create_dir_all(&target)?;
+    make_dir(&target)?;
     switch_link(&alias, &target, check)
 }
 
@@ -287,6 +322,46 @@ mod tests {
             b"synthetic choice"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_reached_is_named() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("file");
+        fs::write(&file, b"in the way")?;
+        let folder = tmp.path().join("folder");
+        for (cache, data) in [(&file, &folder), (&folder, &file)] {
+            let error = format!("{:#}", ensure(cache, data).unwrap_err());
+            assert!(
+                error.starts_with("Could not ") && error.contains(&shown(&file)),
+                "{error}"
+            );
+        }
+        Ok(())
+    }
+
+    /// #537: an encrypted home folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_store_is_linked_where_the_filesystem_has_no_rename_flags() -> Result<()> {
+        crate::fsx::without_rename_flags(|| {
+            let tmp = tempfile::tempdir()?;
+            let cache = tmp.path().join("cache");
+            let data = tmp.path().join("data");
+            // A first install, then a store the builder made in its cache first, then the data folder moved.
+            ensure(&cache, &data)?;
+            assert!(points_to(&cache.join("mods"), &data.join("mods"))?);
+            let (cache, data) = (tmp.path().join("cache2"), tmp.path().join("data2"));
+            fs::create_dir_all(cache.join("mods/blobs"))?;
+            fs::write(cache.join("mods/blobs/one"), b"synthetic mod")?;
+            ensure(&cache, &data)?;
+            assert_eq!(fs::read(data.join("mods/blobs/one"))?, b"synthetic mod");
+            let moved = tmp.path().join("moved");
+            fs::rename(&data, &moved)?;
+            repoint(&cache, &data, &moved)?;
+            assert_eq!(fs::read(cache.join("mods/blobs/one"))?, b"synthetic mod");
+            Ok(())
+        })
     }
 
     #[test]

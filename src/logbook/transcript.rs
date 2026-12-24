@@ -23,6 +23,11 @@ impl BuildLog {
 
 pub(crate) struct Transcript {
     file: LineWriter<fs::File>,
+    scrubber: Scrubber,
+}
+
+/// Takes the player's folders and account name out of a line before it is written to a log.
+pub(crate) struct Scrubber {
     paths: Vec<(String, &'static str)>,
     usernames: Vec<String>,
 }
@@ -44,28 +49,8 @@ impl Transcript {
         let file = tempfile::NamedTempFile::new_in(dir)?.persist(path)?;
         let mut log = Self {
             file: LineWriter::new(file),
-            paths: Vec::new(),
-            usernames: ["USER", "LOGNAME", "USERNAME"]
-                .into_iter()
-                .filter_map(|key| std::env::var(key).ok())
-                .filter(|name| !name.trim().is_empty())
-                .collect(),
+            scrubber: Scrubber::new(home, locations),
         };
-        for &(alias, path) in locations {
-            log.add_path(path, alias);
-        }
-        log.add_path(home, "<launcher>");
-        if let Some(account) = std::env::home_dir() {
-            log.add_path(&account, "~");
-            if let Some(name) = account.file_name().and_then(|name| name.to_str()) {
-                log.usernames.push(name.to_owned());
-            }
-        }
-        log.usernames.sort_unstable();
-        log.usernames.dedup();
-        // Replace more specific paths before their ancestors.
-        log.paths
-            .sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
         log.line(
             "launcher",
             &format!(
@@ -76,6 +61,50 @@ impl Transcript {
             ),
         )?;
         Ok(log)
+    }
+
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+
+    pub(crate) fn line(&mut self, source: &str, line: &str) -> std::io::Result<()> {
+        writeln!(
+            self.file,
+            "{}\t{source}\t{}",
+            chrono::Local::now().format("%H:%M:%S%.3f"),
+            self.scrubber.scrub(line)
+        )
+    }
+}
+
+impl Scrubber {
+    /// `locations`: more folders and the names written for them; the launcher's `home` and the account's are known.
+    pub(crate) fn new(home: &Path, locations: &[(&'static str, &Path)]) -> Self {
+        let mut scrubber = Self {
+            paths: Vec::new(),
+            usernames: ["USER", "LOGNAME", "USERNAME"]
+                .into_iter()
+                .filter_map(|key| std::env::var(key).ok())
+                .filter(|name| !name.trim().is_empty())
+                .collect(),
+        };
+        for &(alias, path) in locations {
+            scrubber.add_path(path, alias);
+        }
+        scrubber.add_path(home, "<launcher>");
+        if let Some(account) = std::env::home_dir() {
+            scrubber.add_path(&account, "~");
+            if let Some(name) = account.file_name().and_then(|name| name.to_str()) {
+                scrubber.usernames.push(name.to_owned());
+            }
+        }
+        scrubber.usernames.sort_unstable();
+        scrubber.usernames.dedup();
+        // Replace more specific paths before their ancestors.
+        scrubber
+            .paths
+            .sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+        scrubber
     }
 
     fn add_path(&mut self, path: &Path, alias: &'static str) {
@@ -103,11 +132,7 @@ impl Transcript {
         }
     }
 
-    pub fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
-    }
-
-    pub(crate) fn line(&mut self, source: &str, line: &str) -> std::io::Result<()> {
+    pub(crate) fn scrub(&self, line: &str) -> String {
         let mut scrubbed = std::borrow::Cow::Borrowed(line);
         for (path, alias) in &self.paths {
             if let std::borrow::Cow::Owned(replaced) =
@@ -116,12 +141,7 @@ impl Transcript {
                 scrubbed = replaced.into();
             }
         }
-        let line = scrub_usernames(&scrubbed, &self.usernames);
-        writeln!(
-            self.file,
-            "{}\t{source}\t{line}",
-            chrono::Local::now().format("%H:%M:%S%.3f")
-        )
+        scrub_usernames(&scrubbed, &self.usernames).into_owned()
     }
 }
 
@@ -216,6 +236,7 @@ mod tests {
             &[("<profile>", &profile), ("<game source>", &game)],
         )?;
         transcript
+            .scrubber
             .usernames
             .extend(["done".into(), "player-example".into()]);
         transcript.line(

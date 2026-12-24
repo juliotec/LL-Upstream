@@ -729,18 +729,6 @@ fn staged_name(entry: &Path, tag: &str, hidden: bool) -> String {
     }
 }
 
-/// Whether a filesystem refused the no-replace flag rather than the move itself:
-/// NFS and some other network filesystems answer `EINVAL`, others name it unsupported.
-#[cfg(not(windows))]
-fn no_replace_unsupported(error: &std::io::Error) -> bool {
-    // `ENOTSUP` and `EOPNOTSUPP` are the same value on Linux and macOS, so only one
-    // of them can appear in a pattern.
-    matches!(
-        error.raw_os_error(),
-        Some(libc::EINVAL) | Some(libc::ENOTSUP)
-    ) || error.kind() == std::io::ErrorKind::Unsupported
-}
-
 /// A file taken out of the slot, and the private directory holding it when the
 /// filesystem would not move it into a sibling name.
 #[cfg(not(windows))]
@@ -763,7 +751,7 @@ fn stage_aside(slot: &Path, tag: &str, force_plain: bool) -> Result<Option<Stage
         let mut refused = false;
         for _ in 0..3 {
             let candidate = slot.with_file_name(staged_name(slot, tag, true));
-            match crate::fsx::rename_new(slot, &candidate) {
+            match crate::fsx::rename_noreplace(slot, &candidate) {
                 Ok(()) => {
                     return Ok(Some(Staged {
                         path: candidate,
@@ -772,7 +760,7 @@ fn stage_aside(slot: &Path, tag: &str, force_plain: bool) -> Result<Option<Stage
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) if no_replace_unsupported(&error) => {
+                Err(error) if crate::fsx::no_replace_unsupported(&error) => {
                     refused = true;
                     break;
                 }
@@ -821,28 +809,11 @@ fn discard(staged: &Staged) -> Result<()> {
     Ok(())
 }
 
-/// Move a file onto a place without replacing what is there. A link is the
-/// no-replace primitive that also exists where the rename flag is refused.
-#[cfg(unix)]
-fn publish_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    // Through the syscall helper, not glibc's `renameat2` wrapper: the AppImage
-    // release links at glibc 2.27, which predates it.
-    match crate::fsx::rename_new(from, to) {
-        Ok(()) => Ok(()),
-        Err(error) if no_replace_unsupported(&error) => {
-            fs::hard_link(from, to)?;
-            fs::remove_file(from)?;
-            Ok(())
-        }
-        Err(error) => Err(error),
-    }
-}
-
 /// Put a staged file back where it was, never overwriting a new occupant: if one is
 /// there, the file that changed is kept under a name of its own.
 #[cfg(all(unix, not(windows)))]
 fn restore_taken(staged: &Staged, to: &Path) -> Result<()> {
-    match publish_no_replace(&staged.path, to) {
+    match crate::fsx::rename_new(&staged.path, to) {
         Ok(()) => {
             if let Some(holder) = &staged.holder {
                 let _ = fs::remove_dir(holder);
@@ -865,7 +836,7 @@ fn restore_taken(staged: &Staged, to: &Path) -> Result<()> {
 fn keep_beside(staged: &Staged, to: &Path) -> Result<()> {
     for _ in 0..3 {
         let kept = to.with_file_name(staged_name(to, "kept", false));
-        match publish_no_replace(&staged.path, &kept) {
+        match crate::fsx::rename_new(&staged.path, &kept) {
             Ok(()) => {
                 if let Some(holder) = &staged.holder {
                     let _ = fs::remove_dir(holder);

@@ -1575,6 +1575,76 @@ fn an_install_reaches_the_profile_only_through_confirm() {
     assert!(screen.review.is_none() && !installed.exists());
 }
 
+/// #537: every install from a repository failed with "Invalid argument (os error 22)" in an encrypted home folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_install_works_where_the_filesystem_has_no_rename_flags() {
+    let tmp = fixture();
+    let home = tmp.path();
+    let said = crate::fsx::without_rename_flags(|| {
+        let mut screen = Screen::default();
+        screen.act(home, "installed", "", None).unwrap();
+        screen.section = Section::Discover;
+        screen.rows = vec![json!({"id":"a/new","name":"New","latest":{"version":"2.0"}})];
+        screen.selection = 0;
+        screen.act(home, "install", "", None).unwrap();
+        let _ = screen.run_job(|screen| screen.act(home, "confirm", "", None));
+        screen.message
+    });
+    assert_eq!(said, "");
+    assert!(home.join("profiles/default/installed-mod").exists());
+}
+
+/// The log said nothing of a failed install (#537): it names the step and the file, and nothing of the player's.
+#[cfg(unix)]
+#[test]
+fn a_failed_install_is_logged_with_its_step_and_file() -> anyhow::Result<()> {
+    let tmp = fixture();
+    let home = tmp.path();
+    crate::diagnostics::start(home, false);
+    let mut screen = Screen::default();
+    screen.act(home, "installed", "", None)?;
+    screen.section = Section::Discover;
+    screen.rows = vec![json!({"id":"a/new","name":"New","latest":{"version":"2.0"}})];
+    screen.selection = 0;
+    screen.act(home, "install", "", None)?;
+    fs::create_dir_all(home.join("work/longshot-builder/mods/Other folder"))?;
+    assert!(!screen.run_job(|screen| screen.act(home, "confirm", "", None)));
+    assert!(
+        screen
+            .message
+            .starts_with("Could not prepare the mod store: Unrecognised mod store: "),
+        "{}",
+        screen.message
+    );
+    let folder = home.display().to_string();
+    crate::diagnostics::failure(
+        "Mods page action failed",
+        "",
+        &anyhow::anyhow!("Could not read https://token@example.invalid/list\nin {folder}"),
+    );
+    let log = fs::read_to_string(home.join("logs/launcher.log"))?;
+    assert!(
+        log.contains(
+            "  Mods page action failed (install): Could not prepare the mod store: \
+             Unrecognised mod store: <cache>/longshot-builder/mods/Other folder\n"
+        ),
+        "{log}"
+    );
+    assert!(
+        log.contains("  Mods page action failed: Could not read <address> in <"),
+        "{log}"
+    );
+    assert!(!log.contains(&folder), "{log}");
+    // The diagnostic report, made to be shared, says only that it failed.
+    let report = home.join("report.txt");
+    crate::diagnostics::save(&report)?;
+    let report = fs::read_to_string(report)?;
+    assert!(report.contains("  Mods page action failed\n"), "{report}");
+    assert!(!report.contains("Could not"), "{report}");
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn a_new_mod_from_a_file_is_reviewed_before_it_is_added() {

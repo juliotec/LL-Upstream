@@ -96,7 +96,7 @@ portable there.
 | `settings.json`, `builds.json` | Current stable launcher's files, read for save and mod import and cleanup |
 | `stable-saves-v1.json`, `stable-mods-v1.json`, `stable-prefs-v1.json`, `stable-source-v1.json` | Record which previous saves, mods, settings and game file were reused |
 | `launcher.lock` | Single-instance lock on Linux |
-| `logs/` | Launcher and shortcut sessions, plus the latest build and launch logs |
+| `logs/` | Launcher and shortcut sessions, with why an action on the Mods page failed, plus the latest build and launch logs |
 
 | Under the data root | Purpose |
 | --- | --- |

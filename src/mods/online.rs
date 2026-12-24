@@ -1103,6 +1103,12 @@ impl Screen {
     fn serve_install(&mut self, root: &Path, args: &Value) -> Result<Value> {
         let _progress = Progress::start();
         let cancel = self.cancel.clone();
+        self.step = if args["plan"] == true {
+            "GameBanana download"
+        } else {
+            "GameBanana install"
+        }
+        .to_owned();
         builder::serve(
             root,
             "gamebanana_install",
