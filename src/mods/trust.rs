@@ -222,13 +222,20 @@ impl BuilderGrant {
             if plan["id"] != id || (plan["same_content"] != true && plan["replaces"] != false) {
                 return Err(Unchecked.into());
             }
-            // (the plan read the permissions with the hash: they are the ones the question shows, whatever the list
-            // says before and after. Not its `code`: that leaves out a mod's `sites.toml`, which `code_hash` covers)
+            // (the plan read the permissions and, with newer builders, `code_hash` with the hash: they are the ones
+            // the question shows, whatever the list says before and after. Not its `code`: that leaves out a mod's
+            // `sites.toml`, which `code_hash` covers)
             let mut held = names(&plan["permissions"]);
             let mut shown = names(&row["manifest"]["permissions"]["required"]);
             held.sort_unstable();
             shown.sort_unstable();
             if held != shown {
+                return Err(Unchecked.into());
+            }
+            if plan
+                .get("code_hash")
+                .is_some_and(|h| h != row.get("code_hash").unwrap_or(&Value::Null))
+            {
                 return Err(Unchecked.into());
             }
             field(&plan, "sha256").to_owned()

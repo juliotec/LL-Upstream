@@ -2599,6 +2599,66 @@ fn a_copied_mod_is_asked_about_as_its_hash_was_read() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// When `add --plan` reports `code_hash` (Longshot #4627), it must match the list's `code_hash`; older builders omit the
+/// field and keep the limit.
+#[cfg(unix)]
+#[test]
+fn a_copied_mod_s_code_hash_must_match_its_plan() -> anyhow::Result<()> {
+    let tmp = fixture();
+    let home = tmp.path();
+    let profile = home.join("profiles/default");
+    fs::write(
+        profile.join("permissions.json"),
+        json!({"ok":true,"result":{"format":1,"permissions":[
+            {"name":"memory.read","risk":"unsafe","told":""}]}})
+        .to_string(),
+    )?;
+    let asked = |row_code: Option<&str>, plan_code: Option<Option<&str>>| {
+        let row = json!({"id":"demo","name":"Copied","on":false,"path":"mods/copied","in_profile":true,
+            "manifest":{"permissions":{"required":["memory.read"],"optional":[]}},"code_hash":row_code,
+            "trust":{"asks":false,"unsafe":{"required":["memory.read"],"missing":["memory.read"]}}});
+        let mut plan = json!({"id":"demo","replaces":false,"same_content":false,
+            "sha256":"dc".repeat(32),"code":false,"permissions":["memory.read"]});
+        if let Some(code_hash) = plan_code {
+            plan["code_hash"] = json!(code_hash);
+        }
+        fs::write(
+            profile.join("installed.json"),
+            json!({"ok":true,"result":{"mods":[row]}}).to_string(),
+        )?;
+        fs::write(
+            profile.join("plan.json"),
+            json!({"ok":true,"result":plan}).to_string(),
+        )?;
+        let mut screen = Screen::default();
+        screen.act(home, "installed", "", None)?;
+        screen
+            .act(home, "toggle", "", None)
+            .map(|()| screen.review.is_some())
+    };
+    for (row_code, plan_code) in [
+        (Some("sha256:ab"), Some(Some("sha256:ab"))),
+        (None, Some(None)),
+        (Some("sha256:ab"), None),
+        (None, None),
+    ] {
+        assert!(asked(row_code, plan_code)?, "{row_code:?} / {plan_code:?}");
+    }
+    for (row_code, plan_code) in [
+        (Some("sha256:ab"), Some(Some("sha256:cd"))),
+        (None, Some(Some("sha256:ab"))),
+        (Some("sha256:ab"), Some(None)),
+    ] {
+        let said = asked(row_code, plan_code).map_err(|e| e.to_string());
+        assert!(
+            said.as_ref()
+                .is_err_and(|e| e.contains("could not be checked")),
+            "{row_code:?} / {plan_code:?}: {said:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The same before Play, for a mod with code: its files change between the list and its hash.
 #[cfg(unix)]
 #[test]
