@@ -469,13 +469,17 @@ pub(super) fn check(ui: &MainWindow, home_dir: &Path, work: &SharedWork) -> Resu
             "This update changed. Check for updates again."
         );
         let exe = if let BuildIntent::Update(instance) = &intent {
-            // The new tools go into the version's own folder. Its game stays until the build.
-            releases::update_tools(&ctx, &target, &instance.folder, cancel, progress)?
+            // A release's new tools go into the version's own folder as its build starts (`execute_build`).
+            releases::update_checker(&ctx, &target, &instance.folder, cancel, progress)?
         } else {
             releases::ensure_build_destination(&ctx, &target, cancel, progress)?
         };
         let checked = (|| -> Result<_> {
-            intent.validate(&ctx.home, exe.parent().context("Invalid builder folder")?)?;
+            let destination = match intent.instance() {
+                Some(instance) => instance.folder.as_path(),
+                None => exe.parent().context("Invalid builder folder")?,
+            };
+            intent.validate(&ctx.home, destination)?;
             let _ = check_window.upgrade_in_event_loop(|ui| {
                 let g = ui.global::<Game>();
                 g.set_checking_file(true);
@@ -670,14 +674,44 @@ pub(super) fn build(ui: &MainWindow, home_dir: &Path, work: &SharedWork) -> Resu
     Ok(())
 }
 
+/// Bring an update's tools into the version's own folder, now that the player started its build.
+fn install_update_tools(
+    p: &Prepared,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(&str, Option<f32>),
+) -> Result<()> {
+    let folder = p.exe.parent().context("Invalid builder folder")?;
+    p.intent.validate(&p.ctx.home, folder)?;
+    // (the release it was when Update was opened, or this one already when the build is tried again)
+    let tag = versions::selected(&p.ctx.home, Some(folder))?.tag;
+    ensure!(
+        tag == p.tag || p.intent.instance().is_some_and(|v| v.tag == tag),
+        "The selected version changed. Open the build again."
+    );
+    let target = Target::Release(p.tag.clone());
+    releases::update_tools(&p.ctx, &target, folder, cancel, progress)?;
+    Ok(())
+}
+
 fn execute_build(
-    p: Prepared,
+    mut p: Prepared,
     options: &Options,
     settings: &Value,
     cancel: &Cancel,
     progress: &mut dyn FnMut(&str, Option<f32>),
     monitor: &mut super::forecast::Monitor,
 ) -> Result<()> {
+    // An update builds in the version's own folder, whose tools are still the earlier ones when the downloaded
+    // builder checked the game file (`releases::update_checker`).
+    let own = p
+        .intent
+        .instance()
+        .map(|version| version.folder.join(super::process::executable()))
+        .filter(|own| *own != p.exe);
+    let new_tools = own.is_some();
+    if let Some(own) = own {
+        p.exe = own;
+    }
     let destination = p.exe.parent().context("Invalid builder folder")?;
     let mut locations = vec![
         ("<game source>", p.game.as_path()),
@@ -743,16 +777,25 @@ fn execute_build(
             if options.shaders { "yes" } else { "no" },
         ),
     );
-    build_and_register(
-        &p,
-        options,
-        settings,
-        cancel,
-        progress,
-        monitor,
-        &mut record,
-    )
-    .inspect_err(|error| record("launcher", &format!("[ERROR] {error:#}")))
+    let tools = if new_tools {
+        record("launcher", "[INFO] Putting the new builder in place");
+        install_update_tools(&p, cancel, progress)
+    } else {
+        Ok(())
+    };
+    tools
+        .and_then(|()| {
+            build_and_register(
+                &p,
+                options,
+                settings,
+                cancel,
+                progress,
+                monitor,
+                &mut record,
+            )
+        })
+        .inspect_err(|error| record("launcher", &format!("[ERROR] {error:#}")))
 }
 
 fn build_and_register(
@@ -1421,6 +1464,416 @@ fi
         assert_eq!(record["previousTags"], json!(["nightly-1-aaaaaaaa"]));
         assert_eq!(fs::read_dir(root.join("versions"))?.count(), 1);
         assert_eq!(versions::selected(root, None)?.folder, version);
+        Ok(())
+    }
+
+    const OLD: &str = "nightly-1-aaaaaaaa";
+    const NEW: &str = "nightly-2-bbbbbbbb";
+
+    /// A builder that names itself in what it builds and plays. Its build fails while the version holds `fail`.
+    fn update_builder(tag: &str) -> String {
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = mod ] && [ "$6" = installed ]; then
+    echo '{"ok":true,"result":{"mods":[]}}'
+elif [ "$1" = mod ]; then
+    echo '{"ok":true,"result":{}}'
+elif [ "$1" = info ]; then
+    printf '{"v":1,"type":"info","protocol":2,"capabilities":{},"build":{"present":true,"up_to_date":true,"folder":"%s/builds/default"}}\n' "$PWD"
+elif [ "$1" = check ]; then
+    echo '{"v":1,"type":"check","ok":true}'
+elif [ "$1" = build ]; then
+    test ! -e fail
+    echo TAG >builds/default/game.bin
+    printf '{"v":1,"type":"done","folder":"%s/builds/default"}\n' "$PWD"
+elif [ "$1" = play ]; then
+    echo TAG >played
+fi
+"#
+        .replace("TAG", tag)
+    }
+
+    /// Nightly 1 installed with its game, and nightly 2's builder downloaded: (the version, its game source).
+    fn update_fixture(root: &Path) -> Result<(versions::Version, PathBuf)> {
+        use crate::game::process::executable;
+        use sha2::{Digest, Sha256};
+
+        players::initialize(root)?;
+        home::patch_settings(root, &json!({"checkUpdates":false}))?;
+        let ctx = Context::load(root)?;
+        let folder = crate::game::library::new_build(root, &ctx.settings, OLD)?;
+        for (folder, tag) in [
+            (folder.clone(), OLD),
+            (releases::download_folder(&ctx, NEW)?, NEW),
+        ] {
+            fs::create_dir_all(&folder)?;
+            let (exe, script) = (folder.join(executable()), update_builder(tag));
+            fs::write(&exe, &script)?;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755))?;
+            home::write_json(
+                &folder.join(releases::RELEASE_RECORD),
+                &json!({"v":1,"version":tag,"platform":releases::PLATFORM,"program":executable(),"full":{
+                    "size":script.len(),"sha256":format!("{:x}", Sha256::digest(&script))}}),
+            )?;
+        }
+        let build = folder.join("builds/default");
+        fs::create_dir_all(&build)?;
+        fs::write(build.join("game.bin"), format!("{OLD}\n"))?;
+        let game = root.join("my copy.nup");
+        fs::write(&game, [])?;
+        let game = game.canonicalize()?;
+        versions::register(root, OLD, &game, &build, &[])?;
+        let version = versions::selected(root, Some(&folder))?;
+        let profile = players::current_dir(root)?.join("profile.json");
+        let mut record = home::read_json(&profile)?;
+        record["version"] = json!(version.id);
+        record["game"] = json!(game);
+        home::write_json(&profile, &record)?;
+        Ok((version, game))
+    }
+
+    /// Every file of a version, with what it holds.
+    fn contents(folder: &Path) -> Result<std::collections::BTreeMap<PathBuf, Vec<u8>>> {
+        let mut files = std::collections::BTreeMap::new();
+        let mut folders = vec![folder.to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    files.insert(path.clone(), fs::read(path)?);
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    /// The Build page itself, as Update opens it: the file check it starts on its own leaves the version the nightly it
+    /// is, ready to play, and only the build makes it the new one. In a process of its own: one Slint platform each.
+    #[test]
+    fn opening_update_and_leaving_keeps_the_version_and_building_updates_it() -> Result<()> {
+        use crate::{GameStep, Page};
+        use slint::platform::{
+            EventLoopProxy, Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        };
+        use std::{
+            collections::VecDeque,
+            rc::Rc,
+            sync::Mutex,
+            time::{Duration, Instant},
+        };
+
+        let Some(root) = std::env::var_os("LONGSHOT_TEST_OPEN_UPDATE") else {
+            let scratch = tempfile::tempdir()?;
+            let mut child = std::process::Command::new(std::env::current_exe()?);
+            for name in ["HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA"] {
+                child.env(name, scratch.path());
+            }
+            let status = child
+                .args([
+                    "--exact",
+                    "game::wizard::tests::opening_update_and_leaving_keeps_the_version_and_building_updates_it",
+                    "--nocapture",
+                ])
+                .env("LONGSHOT_TEST_OPEN_UPDATE", scratch.path())
+                .status()?;
+            ensure!(status.success(), "The isolated update check failed.");
+            return Ok(());
+        };
+
+        type Event = Box<dyn FnOnce() + Send>;
+        static EVENTS: Mutex<VecDeque<Event>> = Mutex::new(VecDeque::new());
+        struct Events;
+        impl EventLoopProxy for Events {
+            fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+                Ok(())
+            }
+            fn invoke_from_event_loop(&self, event: Event) -> Result<(), slint::EventLoopError> {
+                EVENTS.guard().push_back(event);
+                Ok(())
+            }
+        }
+        struct Display;
+        impl Platform for Display {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+            fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+                Some(Box::new(Events))
+            }
+        }
+        slint::platform::set_platform(Box::new(Display)).unwrap();
+
+        let root = Path::new(&root).join("launcher");
+        let root = root.as_path();
+        let (version, _) = update_fixture(root)?;
+        let ui = MainWindow::new()?;
+        let g = ui.global::<Game>();
+        let work = SharedWork::default();
+        let (weak, home, shared) = (ui.as_weak(), root.to_owned(), work.clone());
+        g.on_prepare_tools(move || super::super::preload::start(&weak.unwrap(), &home, &shared));
+        let settle = |there: &dyn Fn() -> bool| -> Result<()> {
+            let limit = Instant::now() + Duration::from_secs(60);
+            // (the check of this PC too: a process that ends while it is in the graphics driver crashes)
+            let checking = crate::i18n::now("Checking this PC…");
+            while !there()
+                || g.get_busy()
+                || g.get_searching()
+                || g.get_requirements() == checking.as_str()
+            {
+                ensure!(
+                    Instant::now() < limit && !g.get_status_error() && !g.get_tools_failed(),
+                    "The Build page did not get there: {} {}",
+                    g.get_status(),
+                    g.get_tools_note()
+                );
+                slint::platform::update_timers_and_animations();
+                let event = EVENTS.guard().pop_front();
+                match event {
+                    Some(event) => event(),
+                    None => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+            Ok(())
+        };
+        let update = || -> Result<()> {
+            open(
+                &ui,
+                root,
+                &work,
+                Install::Update {
+                    play_after: false,
+                    target: Some((version.clone(), NEW.into())),
+                },
+            )?;
+            // (the page asks for the file check again by itself once the builder is downloaded)
+            settle(&|| g.get_tools_ready())?;
+            super::super::autocheck::schedule(&ui, root, &work, false);
+            settle(&|| g.get_step() == GameStep::Settings)
+        };
+
+        let before = contents(&version.folder)?;
+        update()?;
+        ui.set_page(Page::Home);
+        let listed = versions::listed(root)?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].tag, OLD, "opening Update relabelled the version");
+        assert!(
+            contents(&version.folder)? == before,
+            "opening Update changed the version's files"
+        );
+        // Play starts the nightly that was there.
+        let session = versions::play(root, Some(&version.folder), None, |_| {
+            bail!("Nothing asks for an approval.")
+        })?
+        .context("Play did not start")?;
+        crate::game::wait_shortcut(session)?;
+        let played = version.folder.join("played");
+        assert_eq!(fs::read_to_string(&played)?, format!("{OLD}\n"));
+        fs::remove_file(played)?;
+
+        update()?;
+        super::super::mod_review::build(&ui, root, &work)?;
+        settle(&|| g.get_step() == GameStep::Ready)?;
+        let listed = versions::listed(root)?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].tag.as_str(), &listed[0].id, &listed[0].folder),
+            (NEW, &version.id, &version.folder)
+        );
+        assert_eq!(
+            fs::read_to_string(version.folder.join("builds/default/game.bin"))?,
+            format!("{NEW}\n")
+        );
+        assert_eq!(
+            fs::read_to_string(version.folder.join(super::super::process::executable()))?,
+            update_builder(NEW)
+        );
+        Ok(())
+    }
+
+    fn update_options() -> Options {
+        Options {
+            dlss: false,
+            fsr: false,
+            xess: false,
+            language: "en-US".into(),
+            shaders: false,
+            nvidia_cache: None,
+            streamline: false,
+        }
+    }
+
+    /// The build of an update whose game file was checked, as the Build page starts it.
+    fn build_update(prepared: &Prepared, cancel: &Cancel) -> Result<()> {
+        execute_build(
+            prepared.clone(),
+            &update_options(),
+            &json!({}),
+            cancel,
+            &mut |_, _| {},
+            &mut super::super::forecast::Monitor::new(None, &json!({}), false, true),
+        )
+    }
+
+    /// [`update_fixture`]'s version with its file check done.
+    fn checked_update(root: &Path) -> Result<(versions::Version, Prepared)> {
+        let (version, game) = update_fixture(root)?;
+        let ctx = Context::load(root)?;
+        let exe = releases::update_checker(
+            &ctx,
+            &Target::Release(NEW.into()),
+            &version.folder,
+            &Cancel::default(),
+            &mut |_, _| {},
+        )?;
+        assert_ne!(exe.parent(), Some(version.folder.as_path()));
+        let intent = BuildIntent::Update(version.clone());
+        let prepared = Prepared {
+            ctx,
+            game,
+            exe,
+            tag: NEW.into(),
+            intent,
+        };
+        Ok((version, prepared))
+    }
+
+    #[test]
+    fn an_update_that_fails_after_its_build_started_is_the_new_release_and_can_be_retried()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (version, prepared) = checked_update(temp.path())?;
+        let game = version.folder.join("builds/default/game.bin");
+        fs::write(version.folder.join("fail"), [])?;
+        build_update(&prepared, &Cancel::default()).unwrap_err();
+        assert_eq!(versions::listed(temp.path())?[0].tag, NEW);
+        assert_eq!(fs::read_to_string(&game)?, format!("{OLD}\n"));
+        // The version has the new tools now: Update again checks with them.
+        assert_eq!(
+            releases::update_checker(
+                &prepared.ctx,
+                &Target::Release(NEW.into()),
+                &version.folder,
+                &Cancel::default(),
+                &mut |_, _| {},
+            )?,
+            version.folder.join(super::super::process::executable())
+        );
+
+        fs::remove_file(version.folder.join("fail"))?;
+        build_update(&prepared, &Cancel::default())?;
+        assert_eq!(fs::read_to_string(&game)?, format!("{NEW}\n"));
+        assert_eq!(versions::listed(temp.path())?[0].id, version.id);
+        Ok(())
+    }
+
+    #[test]
+    fn an_update_stopped_before_its_tools_are_in_place_changes_nothing() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (version, prepared) = checked_update(temp.path())?;
+        let before = contents(&version.folder)?;
+        let cancel = Cancel::default();
+        cancel.request();
+        build_update(&prepared, &cancel).unwrap_err();
+        assert!(contents(&version.folder)? == before);
+        assert_eq!(versions::listed(temp.path())?[0].tag, OLD);
+        Ok(())
+    }
+
+    #[test]
+    fn an_update_never_runs_a_downloaded_builder_that_is_not_the_releases() -> Result<()> {
+        use crate::game::process::executable;
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let (version, prepared) = checked_update(root)?;
+        // (a good copy in another version, so that getting it again needs no network)
+        let other = crate::game::library::new_build(root, &prepared.ctx.settings, NEW)?;
+        crate::game::fake_version(&other)?;
+        let download = prepared.exe.parent().unwrap();
+        for name in [executable(), releases::RELEASE_RECORD] {
+            fs::copy(download.join(name), other.join(name))?;
+        }
+        versions::register(
+            root,
+            NEW,
+            &prepared.game,
+            &other.join("builds/default"),
+            &[],
+        )?;
+        let check = || {
+            releases::update_checker(
+                &prepared.ctx,
+                &Target::Release(NEW.into()),
+                &version.folder,
+                &Cancel::default(),
+                &mut |_, _| {},
+            )
+        };
+        // The same size, so only its hash tells.
+        fs::write(&prepared.exe, update_builder("nightly-3-cccccccc"))?;
+        assert_eq!(check()?, prepared.exe);
+        assert_eq!(fs::read_to_string(&prepared.exe)?, update_builder(NEW));
+        // An installed copy is no way around it: the download is the one used, not that version's own program.
+        fs::remove_file(&prepared.exe)?;
+        assert_eq!(check()?, prepared.exe);
+        assert_eq!(versions::selected(root, Some(&version.folder))?.tag, OLD);
+        Ok(())
+    }
+
+    #[test]
+    fn an_update_that_waited_does_not_replace_another_release_installed_since() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (version, prepared) = checked_update(temp.path())?;
+        let newer = "nightly-3-cccccccc";
+        versions::retag(&version.folder, newer)?;
+        let before = contents(&version.folder)?;
+        let error = build_update(&prepared, &Cancel::default()).unwrap_err();
+        assert!(error.to_string().contains("changed"), "{error:#}");
+        assert!(contents(&version.folder)? == before);
+        assert_eq!(versions::listed(temp.path())?[0].tag, newer);
+        Ok(())
+    }
+
+    #[test]
+    fn an_update_of_a_version_removed_since_its_check_does_not_bring_it_back() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (version, prepared) = checked_update(temp.path())?;
+        fs::remove_dir_all(&version.folder)?;
+        let error = build_update(&prepared, &Cancel::default()).unwrap_err();
+        assert!(error.to_string().contains("changed"), "{error:#}");
+        assert!(!version.folder.exists());
+        assert!(versions::listed(temp.path())?.is_empty());
+        Ok(())
+    }
+
+    /// In a process of its own, whose environment names the running game.
+    #[test]
+    fn an_update_of_a_version_played_since_its_check_changes_nothing() -> Result<()> {
+        let Some(root) = std::env::var_os("LONGSHOT_TEST_UPDATE_IN_USE") else {
+            let scratch = tempfile::tempdir()?;
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "game::wizard::tests::an_update_of_a_version_played_since_its_check_changes_nothing",
+                    "--nocapture",
+                ])
+                .env("LONGSHOT_TEST_UPDATE_IN_USE", scratch.path())
+                .env("LONGSHOT_TEST_PLAYER_PROCESSES", "longshot")
+                .status()?;
+            ensure!(status.success(), "The isolated check failed.");
+            return Ok(());
+        };
+        let root = Path::new(&root);
+        let (version, prepared) = checked_update(root)?;
+        let before = contents(&version.folder)?;
+        let error = build_update(&prepared, &Cancel::default()).unwrap_err();
+        assert!(error.to_string().contains("Close longshot"), "{error:#}");
+        assert!(contents(&version.folder)? == before);
+        assert_eq!(versions::listed(root)?[0].tag, OLD);
         Ok(())
     }
 

@@ -277,7 +277,11 @@ fn finish(ui: &MainWindow, state: &SharedWork, home_dir: &Path, result: Result<P
             g.set_confirming_removal(false);
             // A stopped or unstarted build whose folder was just removed cannot be retried.
             let mut work = state.guard();
-            if work.prepared.as_ref().is_some_and(|p| !p.exe.exists()) {
+            if work.prepared.as_ref().is_some_and(|p| {
+                // (an update's `exe` can be the downloaded builder, which outlives the version)
+                !p.installed_folder()
+                    .is_some_and(|folder| folder.join(super::process::executable()).exists())
+            }) {
                 work.prepared = None;
                 g.set_step(crate::GameStep::Files);
             }
@@ -520,6 +524,25 @@ mod tests {
         built();
         built();
         assert_eq!(calls.get(), 1);
+
+        // An update waits with the downloaded builder. Removing another version keeps it; removing its own ends it.
+        let updating = home.join("versions/nightly-13-abcdef00");
+        crate::game::fake_listed_version(&updating, "nightly-13-abcdef00")?;
+        let downloaded = home.join("downloaded");
+        crate::game::fake_version(&downloaded)?;
+        requested(&profile, tag);
+        {
+            let version = crate::game::versions::selected(home, Some(&updating))?;
+            let mut work = state.guard();
+            let p = work.prepared.as_mut().unwrap();
+            p.intent = crate::game::wizard::BuildIntent::Update(version);
+            p.exe = downloaded.join(super::super::process::executable());
+        }
+        finish(&ui, &state, home, Ok(Progress::Removed(None)));
+        assert!(state.guard().prepared.is_some());
+        fs::remove_dir_all(&updating)?;
+        finish(&ui, &state, home, Ok(Progress::Removed(None)));
+        assert!(state.guard().prepared.is_none());
 
         // The ordinary profile, playing pack and inspected version are
         // distinct. Only the pack's completed build can start it.

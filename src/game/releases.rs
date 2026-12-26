@@ -492,20 +492,36 @@ fn bootstrap(
 /// Re-verify a prefetched executable using the release record kept with it. Otherwise
 /// let the signed fetch path restore it in the newly chosen library.
 fn copy_prefetch(source: &Path, dest: &Path, tag: &str, cancel: &Cancel) -> Result<bool> {
+    let Some((copy, record)) = verified_copy(source, dest, tag, cancel)? else {
+        return Ok(false);
+    };
+    home::write_json(&dest.join(RELEASE_RECORD), &record)?;
+    copy.persist(dest.join(executable()))?;
+    Ok(true)
+}
+
+/// A temporary copy, in `dest`, of the executable in `source` with its release record; None when it is not the one
+/// that record names.
+fn verified_copy(
+    source: &Path,
+    dest: &Path,
+    tag: &str,
+    cancel: &Cancel,
+) -> Result<Option<(tempfile::NamedTempFile, Value)>> {
     use sha2::{Digest, Sha256};
     use std::io::Seek;
     let Ok(record) = home::read_json(&source.join(RELEASE_RECORD)) else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(expected) = record["full"]["sha256"].as_str() else {
-        return Ok(false);
+        return Ok(None);
     };
     let size = record["full"]["size"].as_u64().unwrap_or_default();
     let Ok(mut from) = fs::File::open(source.join(executable())) else {
-        return Ok(false);
+        return Ok(None);
     };
     let Ok(metadata) = from.metadata() else {
-        return Ok(false);
+        return Ok(None);
     };
     if record["version"] != tag
         || record["platform"] != PLATFORM
@@ -514,7 +530,7 @@ fn copy_prefetch(source: &Path, dest: &Path, tag: &str, cancel: &Cancel) -> Resu
         || !metadata.is_file()
         || metadata.len() != size
     {
-        return Ok(false);
+        return Ok(None);
     }
     cancel.check()?;
     let mut copy = tempfile::NamedTempFile::new_in(dest)?;
@@ -527,12 +543,12 @@ fn copy_prefetch(source: &Path, dest: &Path, tag: &str, cancel: &Cancel) -> Resu
     };
     if !matches(copy.as_file_mut())? {
         #[cfg(not(windows))]
-        return Ok(false);
+        return Ok(None);
         #[cfg(windows)]
         {
             super::windowed::restore_console_copy(copy.as_file_mut())?;
             if !matches(copy.as_file_mut())? {
-                return Ok(false);
+                return Ok(None);
             }
         }
     }
@@ -541,9 +557,7 @@ fn copy_prefetch(source: &Path, dest: &Path, tag: &str, cancel: &Cancel) -> Resu
     copy.as_file().set_permissions(metadata.permissions())?;
     cancel.check()?;
     copy.as_file().sync_all()?;
-    home::write_json(&dest.join(RELEASE_RECORD), &record)?;
-    copy.persist(dest.join(executable()))?;
-    Ok(true)
+    Ok(Some((copy, record)))
 }
 
 pub(super) fn download_folder(ctx: &Context, tag: &str) -> Result<PathBuf> {
@@ -725,14 +739,9 @@ pub(super) fn ensure_build_destination(
     builder_for(ctx, target, true, cancel, notify)
 }
 
-fn builder_for(
-    ctx: &Context,
-    target: &Target,
-    game_build: bool,
-    cancel: &Cancel,
-    notify: &mut dyn FnMut(&str, Option<f32>),
-) -> Result<PathBuf> {
-    let _lease = super::prune::fetch_lease(&ctx.home, cancel)?;
+/// Holds the cache and versions folders for a download, once they are still the ones `ctx` was read with.
+fn folders_lease(ctx: &Context, cancel: &Cancel) -> Result<home::FileLease> {
+    let lease = super::prune::fetch_lease(&ctx.home, cancel)?;
     let current = crate::home::settings(&ctx.home)?;
     ensure!(
         crate::home::work(&ctx.home, &current).join("longshot-builder") == ctx.cache
@@ -740,6 +749,17 @@ fn builder_for(
                 == super::install_root(&ctx.home, &ctx.settings),
         "The selected folders changed. Retry with the new location."
     );
+    Ok(lease)
+}
+
+fn builder_for(
+    ctx: &Context,
+    target: &Target,
+    game_build: bool,
+    cancel: &Cancel,
+    notify: &mut dyn FnMut(&str, Option<f32>),
+) -> Result<PathBuf> {
+    let _lease = folders_lease(ctx, cancel)?;
     if !game_build {
         ensure!(
             matches!(target, Target::Release(_)),
@@ -761,6 +781,33 @@ fn builder_for(
         super::prune::remember(folder);
     }
     result
+}
+
+/// The builder that checks the game file for an update of the version in `folder`. A release's is the downloaded one,
+/// verified again before it runs, and downloaded again when it is not the release's: the version stays the release it
+/// is until its build starts, which calls [`update_tools`]. A commit's builder, which the player has approved by now,
+/// is compiled into the version's own folder.
+pub(super) fn update_checker(
+    ctx: &Context,
+    target: &Target,
+    folder: &Path,
+    cancel: &Cancel,
+    notify: &mut dyn FnMut(&str, Option<f32>),
+) -> Result<PathBuf> {
+    if matches!(target, Target::Release(_))
+        && home::read_json(&folder.join(RELEASE_RECORD))?["version"] != target.tag()
+    {
+        let tag = target.tag();
+        let _lease = folders_lease(ctx, cancel)?;
+        let download = download_folder(ctx, tag)?;
+        let exe = download.join(executable());
+        if exe.is_file() && verified_copy(&download, &download, tag, cancel)?.is_none() {
+            fs::remove_file(&exe)
+                .context("The downloaded builder is damaged and could not be removed.")?;
+        }
+        return release_into(ctx, tag, download, cancel, notify);
+    }
+    update_tools(ctx, target, folder, cancel, notify)
 }
 
 /// Update a version in place: the target's tools go into the version's own folder,
