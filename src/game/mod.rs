@@ -11,6 +11,7 @@ mod forecast;
 pub(crate) mod languages;
 mod licenses;
 mod listing;
+pub(crate) mod mfg_streamline;
 mod preload;
 mod prune;
 pub(crate) use requirements::disk as available_bytes;

@@ -432,6 +432,23 @@ export component SettingsPage inherits HorizontalLayout {
                                             clicked => { Preferences.mfg-remove(); }
                                         }
                                     }
+                                    // (added, but Play places nothing: the version played does not take Streamline. Its
+                                    // dialog, the one the DLSS card opens, from here)
+                                    if Preferences.mfg-streamline-line != "": HorizontalLayout {
+                                        spacing: 14px;
+                                        cross-axis-alignment: center;
+
+                                        Hint {
+                                            horizontal-stretch: 1;
+                                            text: Locale.fill(Locale.t(Preferences.mfg-streamline-line), Preferences.mfg-streamline-version, "");
+                                            color: Ink.gold;
+                                        }
+                                        if Preferences.mfg-streamline-offer: Action {
+                                            label: Locale.t("Turn on Streamline…");
+                                            enabled: !Preferences.mfg-busy && !Game.busy && !Game.playing;
+                                            clicked => { Preferences.mfg-streamline(); }
+                                        }
+                                    }
                                     HorizontalLayout {
                                         spacing: 14px;
                                         cross-axis-alignment: center;

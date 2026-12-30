@@ -2678,5 +2678,10 @@
   "Show test settings": "显示测试设置",
   "Reset": "重置",
   "More about {0}": "关于 {0} 的更多信息",
-  "{0} (changed)": "{0}（已更改）"
+  "{0} (changed)": "{0}（已更改）",
+  "Not used yet: Frame Generation through NVIDIA Streamline is off for the version you play ({0}).": "尚未使用：你玩的版本（{0}）关闭了通过 NVIDIA Streamline 进行帧生成。",
+  "Not used: Stable versions do not offer Frame Generation through NVIDIA Streamline. Choose a Nightly version to use MFG Unlocker.": "未使用：稳定版不提供通过 NVIDIA Streamline 进行帧生成。请选择 Nightly 版本以使用 MFG Unlocker。",
+  "Turn on Streamline…": "开启 Streamline…",
+  "You added MFG Unlocker. On RTX 20 and 30 cards it runs DLSS Frame Generation only through Streamline.": "你已添加 MFG Unlocker。在 RTX 20 和 30 显卡上，它只能通过 Streamline 运行 DLSS 帧生成。",
+  "Not used yet: the version you play ({0}) is too old to add NVIDIA Streamline. Update it to use MFG Unlocker.": "尚未使用：你玩的版本（{0}）太旧，无法添加 NVIDIA Streamline。请更新该版本以使用 MFG Unlocker。"
 }

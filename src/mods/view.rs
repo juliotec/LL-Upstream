@@ -3644,6 +3644,65 @@ mod settings_page_tests {
         }
     }
 
+    /// The NVIDIA DLSS and Streamline dialogs with the player's MFG Unlocker added (src/game/mfg_streamline.rs): the line they
+    /// add wraps, so their Close and accept stay inside them in every language.
+    #[test]
+    fn the_dlss_dialogs_buttons_stay_inside_it_with_mfg_unlocker_added() {
+        use crate::{Game, Page};
+        let mut faults = Vec::new();
+        for &language in crate::game::LANGS {
+            let _ = slint::platform::set_platform(Box::new(TestDisplay));
+            let ui = MainWindow::new().unwrap();
+            let window = WINDOW.with(|w| w.borrow().clone()).unwrap();
+            window.set_size(slint::PhysicalSize::new(1280, 800));
+            let locale = ui.global::<crate::Locale>();
+            locale.set_language(language.into());
+            crate::i18n::bind_messages(&locale);
+            let g = ui.global::<Game>();
+            g.set_windows(true);
+            g.set_license_text(
+                "The builder downloads NVIDIA's DLSS SDK v310.9.16. Its runtime files stay on this PC with your build."
+                    .into(),
+            );
+            g.set_license_installed(true);
+            g.set_streamline_support(1);
+            g.set_streamline_offered(true);
+            g.set_mfg_added(true);
+            ui.set_page(Page::Versions);
+            ui.show().unwrap();
+            // DLSS's with DLSS off (opened before Streamline's), then on (with the link to Streamline's); Streamline's.
+            for (key, active) in [("dlss", false), ("dlss", true), ("streamline", false)] {
+                g.set_license_active(active);
+                g.set_license(key.into());
+                slint::platform::update_timers_and_animations();
+                let (texts, _) = shown_texts(&window);
+                let line = locale.invoke_t(
+                    "You added MFG Unlocker. On RTX 20 and 30 cards it runs DLSS Frame Generation only through Streamline."
+                        .into(),
+                );
+                if !texts.iter().any(|t| t.text == line.as_str()) {
+                    faults.push(format!(
+                        "{language}, {key}, on: {active}: no line about MFG Unlocker"
+                    ));
+                }
+                let accept = if active { "Disable" } else { "Enable" };
+                for label in ["Close", accept] {
+                    let label = locale.invoke_t(label.into());
+                    // (an edge only where the dialog's own view cuts it off: none found fails, never passes)
+                    match texts.iter().find(|t| t.text == label.as_str()) {
+                        Some(button) if button.edge < f32::MAX && button.right <= button.edge => {}
+                        found => faults.push(format!(
+                            "{language}, {key}, on: {active}: {label}: {found:?}"
+                        )),
+                    }
+                }
+                g.set_license("".into());
+            }
+            ui.hide().unwrap();
+        }
+        assert!(faults.is_empty(), "{faults:#?}");
+    }
+
     #[test]
     fn a_long_word_or_heading_does_not_make_a_laid_out_page_wider_than_its_panel() {
         let word = "Laternenhelligkeitsvoreinstellungsauswahlliste";

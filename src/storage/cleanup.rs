@@ -62,6 +62,8 @@ impl Plan {
             Vec::new()
         };
         let mut mfg_done = false;
+        // (the launcher's settings reset: its file goes, and nothing writes it again after)
+        let resets_preferences = self.entries.values().any(|kind| *kind == Kind::Preferences);
         // (a build from source holding its folder: nothing is removed until it is done)
         let mut _locks = Vec::new();
         for (path, kind) in &self.entries {
@@ -104,6 +106,13 @@ impl Plan {
                     mfg_done = true;
                     if let Some(folder) = &self.mfg {
                         remove_mfg(&games, folder)?;
+                        // (a copy added again is asked about once more at a start, as after Settings' Remove; a reset of
+                        // the settings takes that record with its file, which must not be written again: #382 F1)
+                        if !resets_preferences
+                            && let Err(error) = game::mfg_streamline::forget(&self.root)
+                        {
+                            eprintln!("MFG Unlocker: {error:#}");
+                        }
                     }
                 }
                 _ => {}
@@ -619,11 +628,17 @@ mod tests {
         fs::write(&players_own, b"MZ the player's own")?;
         // (the launcher's copy itself is gone, as after a Remove that could not take a placed one away)
         let folder = tmp.path().join("local/Longshot/mfg");
+        // (the record that Streamline's dialog opened once: the settings' reset takes it with the file)
+        crate::home::patch_settings(&root, &json!({ game::mfg_streamline::ASKED: true }))?;
         let reviewed = plan_with(&root, false, true, None, Some(&folder))?;
         assert_eq!(reviewed.entries.get(&placed), Some(&Kind::Mfg));
         assert!(!reviewed.entries.contains_key(&players_own));
+        let settings = root.join(crate::home::SETTINGS_FILE);
+        assert_eq!(reviewed.entries.get(&settings), Some(&Kind::Preferences));
         reviewed.execute()?;
         assert!(!placed.exists() && !game.join(mfg::RECORD).exists());
+        // Removed settings stay removed: nothing writes them again after the reset (#382 F1).
+        assert!(!settings.exists());
         assert!(players_own.is_file(), "the player's file stays");
         assert!(
             !plan_with(&root, false, true, None, Some(&folder))?

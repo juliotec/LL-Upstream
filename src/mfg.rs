@@ -990,11 +990,17 @@ pub(crate) fn before_play(game: &Path, streamline: bool) {
         return;
     };
     let _work = exclusive();
-    let source = added(&folder)
-        .filter(|_| streamline && for_gpus(&dlss5::gpus()))
-        .map(|(path, _)| path);
+    let copy = added(&folder).map(|(path, _)| path);
+    // (the GPUs read only when a copy is added)
+    let gpu = copy.is_some() && for_gpus(&dlss5::gpus());
+    let source = copy.as_deref().filter(|_| streamline && gpu);
     let shown = crate::home::display(game);
-    match sync(game, source.as_deref()) {
+    if gpu && !streamline {
+        eprintln!(
+            "MFG Unlocker: not placed in {shown}: this version does not take Frame Generation through NVIDIA Streamline (off, its licence not accepted, a builder too old for it, or a Stable version)"
+        );
+    }
+    match sync(game, source) {
         Ok(Placement::Placed) => eprintln!("MFG Unlocker: placed as {PROXY} in {shown}"),
         Ok(Placement::TakenAway) => eprintln!("MFG Unlocker: taken away from {shown}"),
         Ok(Placement::NotOurs) => eprintln!(

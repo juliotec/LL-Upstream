@@ -56,7 +56,11 @@ impl Version {
 
     /// Whether this version's builds take Streamline: it is offered here, DLSS is on, the player checked it
     /// and accepted its licence.
-    pub(super) fn takes_streamline(&self, settings: &Value, windows: bool) -> Result<bool> {
+    pub(in crate::game) fn takes_streamline(
+        &self,
+        settings: &Value,
+        windows: bool,
+    ) -> Result<bool> {
         Ok(streamline_taken(
             licenses::streamline_offered(windows, Channel::from_prefix(&self.tag)),
             self.modules()?.contains(&"dlss"),
@@ -104,7 +108,7 @@ pub(in crate::game) fn set_streamline(home_dir: &Path, folder: &Path, on: bool) 
     set_streamline_on(home_dir, folder, on, cfg!(windows))
 }
 
-pub(super) fn set_streamline_on(
+pub(in crate::game) fn set_streamline_on(
     home_dir: &Path,
     folder: &Path,
     on: bool,

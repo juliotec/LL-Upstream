@@ -2831,5 +2831,10 @@
   "Show test settings": "Pokaż ustawienia testowe",
   "Reset": "Przywróć",
   "More about {0}": "Więcej o {0}",
-  "{0} (changed)": "{0} (zmieniono)"
+  "{0} (changed)": "{0} (zmieniono)",
+  "Not used yet: Frame Generation through NVIDIA Streamline is off for the version you play ({0}).": "Jeszcze nieużywany: generowanie klatek przez NVIDIA Streamline jest wyłączone w wersji, w którą grasz ({0}).",
+  "Not used: Stable versions do not offer Frame Generation through NVIDIA Streamline. Choose a Nightly version to use MFG Unlocker.": "Nieużywany: wersje stabilne nie oferują generowania klatek przez NVIDIA Streamline. Wybierz wersję Nightly, aby używać MFG Unlocker.",
+  "Turn on Streamline…": "Włącz Streamline…",
+  "You added MFG Unlocker. On RTX 20 and 30 cards it runs DLSS Frame Generation only through Streamline.": "Dodano MFG Unlocker. Na kartach RTX 20 i 30 uruchamia on DLSS Frame Generation tylko przez Streamline.",
+  "Not used yet: the version you play ({0}) is too old to add NVIDIA Streamline. Update it to use MFG Unlocker.": "Jeszcze nieużywany: wersja, w którą grasz ({0}), jest zbyt stara, by dodać NVIDIA Streamline. Zaktualizuj ją, aby używać MFG Unlocker."
 }

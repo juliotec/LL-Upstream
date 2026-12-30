@@ -2678,5 +2678,10 @@
   "Show test settings": "테스트 설정 표시",
   "Reset": "초기화",
   "More about {0}": "{0} 자세히",
-  "{0} (changed)": "{0} (변경됨)"
+  "{0} (changed)": "{0} (변경됨)",
+  "Not used yet: Frame Generation through NVIDIA Streamline is off for the version you play ({0}).": "아직 사용되지 않음: 플레이하는 버전({0})에서 NVIDIA Streamline을 통한 프레임 생성이 꺼져 있습니다.",
+  "Not used: Stable versions do not offer Frame Generation through NVIDIA Streamline. Choose a Nightly version to use MFG Unlocker.": "사용되지 않음: 안정판 버전은 NVIDIA Streamline을 통한 프레임 생성을 제공하지 않습니다. MFG Unlocker를 사용하려면 Nightly 버전을 선택하세요.",
+  "Turn on Streamline…": "Streamline 켜기…",
+  "You added MFG Unlocker. On RTX 20 and 30 cards it runs DLSS Frame Generation only through Streamline.": "MFG Unlocker를 추가했습니다. RTX 20 및 30 카드에서는 Streamline을 통해서만 DLSS 프레임 생성을 실행합니다.",
+  "Not used yet: the version you play ({0}) is too old to add NVIDIA Streamline. Update it to use MFG Unlocker.": "아직 사용되지 않음: 플레이하는 버전({0})이 오래되어 NVIDIA Streamline을 추가할 수 없습니다. MFG Unlocker를 사용하려면 버전을 업데이트하세요."
 }

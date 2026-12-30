@@ -223,6 +223,9 @@ export global Game {
     // 0: the installation's builder not known yet, 1: it can place Streamline, 2: it can't (older).
     in property <int> streamline-support;
     in property <bool> streamline-checked;
+    // (Windows) the player's MFG Unlocker is added in Settings (src/game/mfg_streamline.rs): on RTX 20 and 30 GPUs it runs
+    // DLSS Frame Generation only through Streamline, which DLSS's and Streamline's dialogs then say.
+    in property <bool> mfg-added;
     in property <bool> license-installed;
     in-out property <bool> fsr;
     in-out property <bool> xess;

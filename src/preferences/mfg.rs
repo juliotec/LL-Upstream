@@ -4,9 +4,14 @@
 //! folder's record still holds one. The work runs off the window's thread, one Add or Remove at a time. An Add may run
 //! while Longshot runs or builds: it writes only the launcher's own copy, which no game holds (each game holds the copy
 //! placed beside it, from the next Play). Remove waits until Longshot is closed, as it deletes those copies too. A file
-//! GitHub's release lists could not be asked of is added only after the player says so in a dialog
+//! GitHub's release lists could not be asked of is added only after the player says so in a dialog. While the copy is
+//! added and the version played does not take Streamline, the section says so and opens Streamline's dialog
+//! ([`crate::game::mfg_streamline`]): by itself after an Add, and from its Turn on Streamline
 use crate::{
-    Dlss5Note, Dlss5Row, Locale, MainWindow, Preferences, i18n,
+    Dlss5Note, Dlss5Row, Locale, MainWindow, Preferences,
+    dlss5::Gpu,
+    game::mfg_streamline::{self, Selected, Why},
+    i18n,
     mfg::{self, Failure, How, Official},
 };
 use slint::ComponentHandle;
@@ -46,14 +51,36 @@ pub(crate) fn bind(ui: &MainWindow) {
             remove(&ui);
         }
     });
+    let weak = ui.as_weak();
+    p.on_mfg_streamline(move || {
+        if let Some(ui) = weak.upgrade() {
+            turn_on_streamline(&ui);
+        }
+    });
+}
+
+/// Turn on Streamline: its dialog for the version played, the one its DLSS card opens. None opened (the launcher busy,
+/// or the line out of date): the section is read again
+fn turn_on_streamline(ui: &MainWindow) {
+    match crate::home::resolve().and_then(|home| mfg_streamline::open(ui, &home)) {
+        Ok(true) => {}
+        Ok(false) => check(ui),
+        Err(error) => {
+            eprintln!("MFG Unlocker: Streamline's dialog could not open: {error:#}");
+            check(ui);
+        }
+    }
 }
 
 /// What is in place: the copy's version (none: its version resource can't be read) and bytes (none: none added), and
-/// whether a game folder's record still holds a copy Play placed
-#[derive(Clone, Copy)]
+/// whether a game folder's record still holds a copy Play placed; whether Play places it for this PC's GPU, and what the
+/// version played does with Streamline, without which Play places nothing
+#[derive(Clone)]
 struct InPlace {
     copy: Option<(Option<[u16; 4]>, u64)>,
     placed: bool,
+    gpu: bool,
+    selected: Selected,
 }
 
 /// The game folders where Play may have placed a copy, or why they could not be listed
@@ -61,16 +88,27 @@ fn games() -> anyhow::Result<Vec<PathBuf>> {
     crate::game::game_folders(&crate::home::resolve()?)
 }
 
-fn in_place(folder: &Path) -> InPlace {
+fn in_place(folder: &Path, gpus: &[Gpu]) -> InPlace {
     InPlace {
         copy: mfg::added(folder)
             .map(|(path, bytes)| (mfg::product(&path).map(|p| p.version), bytes)),
         // (a list that can't be read: Remove stays offered, and says why when it is used)
         placed: games().map_or(true, |games| !mfg::placed_in(&games).is_empty()),
+        gpu: mfg::for_gpus(gpus),
+        // (no version, or its record can't be read: nothing to say of Streamline)
+        selected: crate::home::resolve()
+            .and_then(|home| mfg_streamline::selected(&home))
+            .unwrap_or(Selected::Nothing),
     }
 }
 
 fn show_row(ui: &MainWindow, found: InPlace) {
+    let p = ui.global::<Preferences>();
+    let (streamline, version, offer) =
+        mfg_streamline::line(found.copy.is_some(), found.gpu, &found.selected).unwrap_or_default();
+    p.set_mfg_streamline_line(streamline.into());
+    p.set_mfg_streamline_version(version.into());
+    p.set_mfg_streamline_offer(offer);
     let (line, value) = match found.copy {
         None => (i18n::key("Not added."), String::new()),
         Some((version, bytes)) => (
@@ -85,7 +123,7 @@ fn show_row(ui: &MainWindow, found: InPlace) {
             },
         ),
     };
-    ui.global::<Preferences>().set_mfg_row(Dlss5Row {
+    p.set_mfg_row(Dlss5Row {
         title: "MFG Unlocker".into(),
         about: i18n::key(
             "A community mod (NVIDIA GPU only), made neither by NVIDIA nor by Longshot. It lets DLSS Frame Generation run on RTX 30 GPUs (on RTX 20 as an experiment) and make more than one frame on RTX 40 GPUs.",
@@ -122,7 +160,7 @@ fn check(ui: &MainWindow) {
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let gpus = crate::dlss5::gpus();
-        let found = in_place(&folder);
+        let found = in_place(&folder, &gpus);
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let p = ui.global::<Preferences>();
             // (a copy added or placed before shows on any GPU, so it can be removed)
@@ -193,7 +231,7 @@ fn run(ui: &MainWindow, waiting: &Waiting, file: PathBuf, unchecked_ok: Option<S
     let language = ui.global::<Locale>().get_language().to_string();
     let (weak, waiting) = (ui.as_weak(), waiting.clone());
     std::thread::spawn(move || {
-        let (said, question) = {
+        let (said, question, worked) = {
             let _work = mfg::exclusive();
             add_one(&weak, &folder, &file, unchecked_ok.as_deref())
         };
@@ -209,25 +247,36 @@ fn run(ui: &MainWindow, waiting: &Waiting, file: PathBuf, unchecked_ok: Option<S
                 crate::home::display(&file)
             )
         });
-        let found = in_place(&folder);
+        let found = in_place(&folder, &crate::dlss5::gpus());
+        // (the copy in place, but Play would place nothing: the version played does not take Streamline)
+        let opens = worked
+            && mfg_streamline::opens(
+                Why::Added,
+                found.copy.is_some(),
+                found.gpu,
+                &found.selected,
+                false,
+            );
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let p = ui.global::<Preferences>();
             p.set_mfg_busy(false);
             p.set_mfg_notes(super::model(said));
             p.set_mfg_confirm(question.unwrap_or_default().into());
             show_row(&ui, found);
+            // (once nothing is busy: Streamline's dialog for that version, over Versions)
+            mfg_streamline::after_add(&ui, opens);
         });
     });
 }
 
-/// One file added: what happened, what GitHub's release lists said of it, and (when they could not be asked) the file's
-/// SHA-256 and why, for the question to the player
+/// One file added: what happened, what GitHub's release lists said of it, (when they could not be asked) the file's
+/// SHA-256 and why, for the question to the player, and whether the file is the launcher's copy now
 fn add_one(
     weak: &slint::Weak<MainWindow>,
     folder: &Path,
     file: &Path,
     unchecked_ok: Option<&str>,
-) -> (Vec<Dlss5Note>, Option<(String, String)>) {
+) -> (Vec<Dlss5Note>, Option<(String, String)>, bool) {
     // (the share copied, on the line once per whole percent)
     let mut shown = -1;
     let official = |sha256: &str| mfg::official(sha256, &mfg::fetch);
@@ -247,6 +296,7 @@ fn add_one(
             }
         },
     );
+    let worked = added.is_ok();
     let said = match added {
         Ok(added) if added.how == How::Copied => {
             let mut said = vec![note(
@@ -283,7 +333,7 @@ fn add_one(
             String::new(),
             false,
         )],
-        Err(Failure::Unchecked(file)) => return (Vec::new(), Some((file.sha256, file.why))),
+        Err(Failure::Unchecked(file)) => return (Vec::new(), Some((file.sha256, file.why)), false),
         Err(Failure::Refused(why)) => vec![note(why.key(), why.value(), true)],
         Err(Failure::Failed(error)) => {
             eprintln!(
@@ -297,7 +347,7 @@ fn add_one(
             )]
         }
     };
-    (said, None)
+    (said, None, worked)
 }
 
 /// The copies Play placed taken away from every version's game folder, then the launcher's copy, only once they all went
@@ -324,7 +374,7 @@ fn remove(ui: &MainWindow) {
                 remove_all(&folder)
             }
         };
-        let found = in_place(&folder);
+        let found = in_place(&folder, &crate::dlss5::gpus());
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let p = ui.global::<Preferences>();
             p.set_mfg_busy(false);
@@ -358,11 +408,19 @@ fn remove_all(folder: &Path) -> Dlss5Note {
         ));
     }
     match mfg::remove(folder) {
-        Ok(_) => note(
-            i18n::key("Removed. The file you added it from is not touched."),
-            String::new(),
-            false,
-        ),
+        Ok(_) => {
+            // (a later start may open Streamline's dialog by itself again, once a copy is added again)
+            if let Err(error) =
+                crate::home::resolve().and_then(|home| mfg_streamline::forget(&home))
+            {
+                eprintln!("MFG Unlocker: {error:#}");
+            }
+            note(
+                i18n::key("Removed. The file you added it from is not touched."),
+                String::new(),
+                false,
+            )
+        }
         Err(Failure::Refused(why)) => note(why.key(), why.value(), true),
         Err(Failure::Unchecked(_)) => failed(String::new()),
         Err(Failure::Failed(error)) => {

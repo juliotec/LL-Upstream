@@ -181,6 +181,12 @@ export component ModuleDialog inherits ModalLayer {
                 Note {
                     text: Locale.t(Game.license-text);
                 }
+                // (MFG Unlocker added: RTX 20 and 30 GPUs need Streamline too, whatever the texts say. In DLSS's dialog too,
+                // where Streamline is offered: accepting DLSS leads on to Streamline's, and its link names RTX 40 alone. A
+                // line, as it wraps: a longer link would push Close and the accept out of the dialog.)
+                if Game.mfg-added && (root.streamline || (Game.license == "dlss" && Game.streamline-offered)): Note {
+                    text: Locale.t("You added MFG Unlocker. On RTX 20 and 30 cards it runs DLSS Frame Generation only through Streamline.");
+                }
 
                 if root.streamline-link: GameAction {
                     property <int> asked: root.streamline-focus;

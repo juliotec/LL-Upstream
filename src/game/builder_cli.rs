@@ -375,12 +375,16 @@ fn nanos(time: Option<SystemTime>) -> Option<u128> {
 /// by a launcher that kept only the protocol) is left out: that builder is asked once more, rather than taken for one
 /// that can do nothing.
 fn load_known(ctx: &Context) {
+    load_known_at(&ctx.home);
+}
+
+fn load_known_at(home: &Path) {
     let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
-    if loaded.as_deref() == Some(ctx.home.as_path()) {
+    if loaded.as_deref() == Some(home) {
         return;
     }
-    *loaded = Some(ctx.home.clone());
-    let Ok(file) = crate::home::read_json(&ctx.home.join(KNOWN_FILE)) else {
+    *loaded = Some(home.to_owned());
+    let Ok(file) = crate::home::read_json(&home.join(KNOWN_FILE)) else {
         return;
     };
     let mut known = PROTOCOLS.lock().unwrap_or_else(|e| e.into_inner());
@@ -721,6 +725,13 @@ pub(super) fn known_protocol(exe: &Path) -> Option<Option<u64>> {
 /// Whether `exe` can do `name`, when an earlier `info` of it said, without asking it.
 pub(super) fn known_can(exe: &Path, name: &str) -> Option<bool> {
     known(exe).map(|k| k.capabilities.iter().any(|c| c == name))
+}
+
+/// [`known_can`], with what this launcher home's earlier runs learned ([`load_known`]); the builder is never asked here,
+/// so none when it never was
+pub(super) fn known_can_at(home: &Path, exe: &Path, name: &str) -> Option<bool> {
+    load_known_at(home);
+    known_can(exe, name)
 }
 
 fn known(exe: &Path) -> Option<Known> {

@@ -303,8 +303,12 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
                 ui.set_notice(format!("{error:#}").into());
             }
             navigate(&ui, &nav_root, page);
-            if leaving_chooser && let Err(error) = game::first_run(&ui, &nav_root) {
-                ui.set_notice(format!("{error:#}").into());
+            if leaving_chooser {
+                if let Err(error) = game::first_run(&ui, &nav_root) {
+                    ui.set_notice(format!("{error:#}").into());
+                }
+                // (as at a start without "Who's playing?")
+                game::mfg_streamline::at_start(&ui, &nav_root);
             }
         }
     });
@@ -336,6 +340,8 @@ fn window(root: PathBuf, folder: Option<PathBuf>) -> Result<()> {
         }));
     if !choose_profile {
         game::first_run(&ui, &root)?;
+        // (Windows) MFG Unlocker added, but the version played does not take Streamline: its dialog, once
+        game::mfg_streamline::at_start(&ui, &root);
     }
     ui.global::<Game>().on_show_home(with_window!(ui, |ui| {
         ui.invoke_navigate(Page::Home);

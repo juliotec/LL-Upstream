@@ -572,6 +572,11 @@ fn show_license(
     g.set_license_installed(version.is_some());
     g.set_streamline_offered(offered);
     g.set_streamline_checked(checked);
+    // (Windows) the player's MFG Unlocker added in Settings: it runs DLSS Frame Generation on RTX 20 and 30 GPUs only
+    // through Streamline, which the dialogs then say
+    g.set_mfg_added(
+        crate::mfg::folder().is_some_and(|folder| crate::mfg::added(&folder).is_some()),
+    );
     *target.borrow_mut() = version;
     g.set_license_active(if streamline { checked } else { active });
     let (library, kept_by) = library.unzip();
@@ -1453,6 +1458,103 @@ mod module_tests {
             [None, Some(true), Some(false)].map(streamline_support),
             [0, 1, 2]
         );
+        Ok(())
+    }
+
+    /// MFG Unlocker added and the version played without Streamline (src/game/mfg_streamline.rs): its dialog opens over
+    /// Versions with that version shown, DLSS's first while DLSS is off for it, as the DLSS card opens them; nothing opens
+    /// while the launcher is busy or another dialog is open, or once the version takes Streamline.
+    #[test]
+    fn mfg_unlocker_opens_streamlines_dialog_for_the_version_played() -> Result<()> {
+        use super::super::mfg_streamline::open;
+        struct Display;
+        impl Platform for Display {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+        slint::platform::set_platform(Box::new(Display)).unwrap();
+        let scratch = tempfile::tempdir()?;
+        let home = scratch.path();
+        let tag = "nightly-32-12345678";
+        crate::game::fake_listed_version(&home.join("versions").join(tag), tag)?;
+        let other_tag = "nightly-34-abcdef01";
+        crate::game::fake_listed_version(&home.join("versions").join(other_tag), other_tag)?;
+        let profile = home.join("profiles/default");
+        std::fs::create_dir_all(&profile)?;
+        home::write_json(
+            &home.join("settings.json"),
+            &json!({"format":2,"currentProfile":"default"}),
+        )?;
+        home::write_json(
+            &profile.join("profile.json"),
+            &json!({"v":1,"name":"Player","version":tag}),
+        )?;
+
+        let ui = MainWindow::new()?;
+        let game = ui.global::<Game>();
+        let session = Rc::new(Bindings {
+            window: ui.as_weak(),
+            home: home.into(),
+            work: Default::default(),
+        });
+        bind_upscalers(&game, &session);
+        bind_library(&game, &session);
+        // (main.rs's navigate, in short: the page, and the library read again)
+        let (weak, root) = (ui.as_weak(), home.to_owned());
+        ui.on_navigate(move |page| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_page(page);
+                refresh(&ui, &root);
+            }
+        });
+        refresh(&ui, home);
+        // Another version was shown on Versions before: the one played is shown now.
+        let other_index = game
+            .get_version_rows()
+            .iter()
+            .position(|row| row.tag == other_tag)
+            .unwrap() as i32;
+        game.invoke_inspect_version(other_index);
+        ui.set_page(crate::Page::Settings);
+        if !cfg!(windows) {
+            // No Streamline outside Windows: nothing opens.
+            assert!(!open(&ui, home)?);
+            assert_eq!(ui.get_page(), crate::Page::Settings);
+            return Ok(());
+        }
+        // While a game runs: nothing opens, and the page stays.
+        game.set_playing(true);
+        assert!(!open(&ui, home)?);
+        assert_eq!(ui.get_page(), crate::Page::Settings);
+        game.set_playing(false);
+        // DLSS off for the version played: DLSS's dialog, over Versions with that version shown.
+        assert!(open(&ui, home)?, "{}", game.get_status());
+        assert_eq!(ui.get_page(), crate::Page::Versions);
+        assert_eq!(inspected_version(&ui, home)?.tag, tag);
+        assert_eq!(game.get_license(), "dlss");
+        // Another dialog is open: nothing more opens.
+        assert!(!open(&ui, home)?);
+        // Its accept leads on to Streamline's, as from the card.
+        game.invoke_accept_license();
+        assert_eq!(game.get_license(), "streamline", "{}", game.get_status());
+        assert_eq!(inspected_version(&ui, home)?.modules()?, ["dlss"]);
+        // Close: Streamline stays off, and the next open is Streamline's own dialog.
+        game.set_license("".into());
+        assert!(!inspected_version(&ui, home)?.streamline());
+        ui.set_page(crate::Page::Settings);
+        assert!(open(&ui, home)?, "{}", game.get_status());
+        assert_eq!(game.get_license(), "streamline");
+        assert!(game.get_license_required());
+        game.set_streamline_support(1);
+        game.invoke_accept_license();
+        assert!(game.get_license().is_empty(), "{}", game.get_status());
+        assert!(versions::selected(home, None)?.streamline());
+        assert_eq!(home::settings(home)?["streamlineLicense"], true);
+        // The version played takes Streamline: nothing opens.
+        ui.set_page(crate::Page::Settings);
+        assert!(!open(&ui, home)?);
+        assert_eq!(ui.get_page(), crate::Page::Settings);
         Ok(())
     }
 }

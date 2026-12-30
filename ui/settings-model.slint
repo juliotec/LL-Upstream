@@ -161,10 +161,16 @@ export global Preferences {
     in property <string> mfg-folder;
     // (the question about a file GitHub's release lists could not be asked of: empty, no question)
     in property <string> mfg-confirm;
+    // (the copy added, but the version played does not take Streamline, so Play places nothing: why, with the version's
+    // tag for {0}, and whether Turn on Streamline opens its dialog; empty, nothing to say. src/game/mfg_streamline.rs)
+    in property <string> mfg-streamline-line;
+    in property <string> mfg-streamline-version;
+    in property <bool> mfg-streamline-offer;
     callback mfg-check();
     callback mfg-add();
     callback mfg-answer(bool);
     callback mfg-remove();
+    callback mfg-streamline();
     callback navigate(Page);
     pure callback bundled-license(int) -> string;
 }

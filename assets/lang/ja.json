@@ -2678,5 +2678,10 @@
   "Show test settings": "テスト用の設定を表示",
   "Reset": "リセット",
   "More about {0}": "{0} の詳細",
-  "{0} (changed)": "{0}（変更あり）"
+  "{0} (changed)": "{0}（変更あり）",
+  "Not used yet: Frame Generation through NVIDIA Streamline is off for the version you play ({0}).": "まだ使われていません：プレイするバージョン（{0}）で NVIDIA Streamline によるフレーム生成がオフです。",
+  "Not used: Stable versions do not offer Frame Generation through NVIDIA Streamline. Choose a Nightly version to use MFG Unlocker.": "使われていません：安定版のバージョンには NVIDIA Streamline によるフレーム生成がありません。MFG Unlocker を使うには Nightly のバージョンを選んでください。",
+  "Turn on Streamline…": "Streamline をオンにする…",
+  "You added MFG Unlocker. On RTX 20 and 30 cards it runs DLSS Frame Generation only through Streamline.": "MFG Unlocker を追加しました。RTX 20 と 30 のカードでは、Streamline を通してのみ DLSS フレーム生成を動かします。",
+  "Not used yet: the version you play ({0}) is too old to add NVIDIA Streamline. Update it to use MFG Unlocker.": "まだ使われていません：プレイするバージョン（{0}）は古いため、NVIDIA Streamline を追加できません。MFG Unlocker を使うにはバージョンを更新してください。"
 }
