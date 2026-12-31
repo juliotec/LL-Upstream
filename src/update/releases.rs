@@ -53,7 +53,7 @@ pub struct ListedAsset {
 }
 
 fn agent(family: ureq::config::IpFamily) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::http::config()
         .https_only(true)
         .ip_family(family)
         .timeout_connect(Some(Duration::from_secs(15)))

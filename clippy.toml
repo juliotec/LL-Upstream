@@ -1,0 +1,9 @@
+# Every HTTP client starts from src/http.rs, which checks certificates against the system's store.
+disallowed-methods = [
+    { path = "ureq::agent", reason = "use crate::http::config()" },
+    { path = "ureq::get", reason = "use crate::http::config()" },
+    { path = "ureq::post", reason = "use crate::http::config()" },
+    { path = "ureq::head", reason = "use crate::http::config()" },
+    { path = "ureq::Agent::new_with_defaults", reason = "use crate::http::config()" },
+    { path = "ureq::Agent::config_builder", reason = "use crate::http::config()" },
+]

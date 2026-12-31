@@ -24,6 +24,7 @@ use folders::mod_store;
 mod game;
 mod graphics_driver;
 mod home;
+mod http;
 mod i18n;
 mod live;
 mod logbook;

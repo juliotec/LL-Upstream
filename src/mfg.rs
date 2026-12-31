@@ -397,7 +397,7 @@ fn official_by(
 
 /// A page's text from the web: HTTPS only, at most 4 MiB, within time
 pub(crate) fn fetch(url: &str, time: Duration) -> anyhow::Result<String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http::config()
         .https_only(true)
         .proxy(crate::proxy::current()?)
         .timeout_global(Some(time))

@@ -136,7 +136,7 @@ pub(super) fn fallback(preview: &str, status: std::process::ExitStatus) -> Resul
 }
 
 pub(super) fn send(preview: &str) -> Result<()> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http::config()
         .max_redirects(0)
         .http_status_as_error(false)
         .proxy(crate::proxy::current()?)

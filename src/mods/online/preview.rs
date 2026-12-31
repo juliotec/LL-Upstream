@@ -21,7 +21,7 @@ type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
 fn agent(timeout: Duration) -> Option<ureq::Agent> {
     let proxy = crate::proxy::current().ok()?;
-    let agent = ureq::Agent::config_builder()
+    let agent = crate::http::config()
         .max_redirects(0)
         .http_status_as_error(false)
         .proxy(proxy)

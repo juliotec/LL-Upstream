@@ -162,11 +162,8 @@ fn not_open_why(forge: Option<&Value>) -> NotOpenWhy {
 
 fn request(url: &str) -> Result<ureq::RequestBuilder<ureq::typestate::WithoutBody>> {
     let proxy = crate::proxy::current()?;
-    Ok(ureq::get(url)
-        .config()
-        .proxy(proxy)
-        .build()
-        .header("Accept", "application/json"))
+    let agent: ureq::Agent = crate::http::config().proxy(proxy).build().into();
+    Ok(agent.get(url).header("Accept", "application/json"))
 }
 
 /// A pull request's description from the forge (Beanstalk's list has none). Best effort: empty when it can't say.
